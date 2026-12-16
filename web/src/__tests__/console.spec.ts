@@ -1466,4 +1466,92 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     app.unmount()
     host.remove()
   })
+
+  it('decouples SettingsView module loaders so one endpoint failure does not block others and supports retry', async () => {
+    const pinia = createPinia()
+    const mcpSpy = vi
+      .spyOn(api, 'getMcpInfo')
+      .mockRejectedValueOnce(new Error('MCP endpoint offline'))
+      .mockResolvedValueOnce({
+        enabled: true,
+        endpoint: 'http://127.0.0.1:8080/mcp',
+        token_masked: 'pc_***',
+        has_token: true,
+        header_name: 'Authorization',
+        header_hint: 'Bearer <token>',
+      })
+    const khSpy = vi.spyOn(api, 'listKnownHosts').mockResolvedValue({ known_hosts: [] })
+    const dcSpy = vi.spyOn(api, 'getDiscoveryConfig').mockResolvedValue({
+      enabled: true,
+      auto_connect_authorized: true,
+      selected_interfaces: [],
+      initial_window_sec: 10,
+      query_interval_sec: 30,
+      http_probe_timeout_sec: 3,
+      health_check_interval_sec: 15,
+      failure_threshold: 3,
+      max_concurrent_health_checks: 4,
+      max_concurrent_ssh: 4,
+      max_concurrent_auto_vnc: 4,
+    })
+    const ifSpy = vi.spyOn(api, 'listDiscoveryInterfaces').mockResolvedValue({ interfaces: [] })
+    const stSpy = vi.spyOn(api, 'getDiscoveryStatus').mockResolvedValue(dummyDiscoveryStatus)
+    const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue({
+      ssh_port: 22,
+      ssh_user: 'pi-ok',
+      auth_type: 'key',
+      ssh_key_path: '',
+      has_password: false,
+      vnc_port: 5900,
+      x11_display: ':0',
+      xauthority_path: '/home/pi-ok/.Xauthority',
+      use_as_sudo: true,
+    })
+    const impSpy = vi.spyOn(api, 'getDefaultCredentialsImpact').mockResolvedValue({
+      total_devices: 0,
+      inherited_devices: 0,
+      auth_failed_count: 0,
+      active_ssh_count: 0,
+      active_streaming_count: 0,
+      active_streaming_names: [],
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, SettingsView },
+      template: '<NMessageProvider><SettingsView /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+    await nextTick()
+
+    expect(host.textContent).toContain('MCP endpoint offline')
+    // Independent modules still render cleanly
+    expect(host.textContent).toContain('全局默认账户与凭据')
+    expect((host.querySelector('input[placeholder="anisoprint"]') as HTMLInputElement)?.value).toBe('pi-ok')
+
+    const retryBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === '重试') as HTMLButtonElement
+    expect(retryBtn).toBeTruthy()
+    retryBtn.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+    await nextTick()
+
+    expect(host.textContent).not.toContain('MCP endpoint offline')
+    expect(host.textContent).toContain('http://127.0.0.1:8080/mcp')
+
+    mcpSpy.mockRestore()
+    khSpy.mockRestore()
+    dcSpy.mockRestore()
+    ifSpy.mockRestore()
+    stSpy.mockRestore()
+    credSpy.mockRestore()
+    impSpy.mockRestore()
+    app.unmount()
+    host.remove()
+  })
 })

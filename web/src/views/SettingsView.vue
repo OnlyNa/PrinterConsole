@@ -34,6 +34,15 @@ const store = useConsoleStore()
 const message = useMessage()
 const activeTab = ref<SettingsTab>('all')
 
+const mcpLoading = ref(false)
+const mcpError = ref('')
+const hostsLoading = ref(false)
+const hostsError = ref('')
+const discLoading = ref(false)
+const discError = ref('')
+const credLoading = ref(false)
+const credError = ref('')
+
 const mcpInfo = ref<MCPInfo | null>(null)
 const knownHosts = ref<KnownHostRecord[]>([])
 const discConfig = ref<DiscoveryConfig | null>(null)
@@ -127,26 +136,77 @@ const authOptions: { label: string; value: AuthType }[] = [
   { label: 'SSH Agent', value: 'agent' },
 ]
 
+async function loadMcpModule() {
+  mcpLoading.value = true
+  mcpError.value = ''
+  try {
+    mcpInfo.value = await api.getMcpInfo()
+  } catch (err: any) {
+    mcpError.value = err?.message || '读取 MCP 配置失败'
+  } finally {
+    mcpLoading.value = false
+  }
+}
+
+async function loadKnownHostsModule() {
+  hostsLoading.value = true
+  hostsError.value = ''
+  try {
+    const kh = await api.listKnownHosts()
+    knownHosts.value = kh.known_hosts ?? []
+  } catch (err: any) {
+    hostsError.value = err?.message || '读取已信任主机指纹失败'
+  } finally {
+    hostsLoading.value = false
+  }
+}
+
+async function loadDiscoveryModule() {
+  discLoading.value = true
+  discError.value = ''
+  try {
+    const [dc, ifRes, st] = await Promise.all([
+      api.getDiscoveryConfig(),
+      api.listDiscoveryInterfaces().catch(() => ({ interfaces: [] as NetworkInterfaceInfo[] })),
+      api.getDiscoveryStatus().catch(() => null),
+    ])
+    discBaseline.value = cloneDisc(dc)
+    discConfig.value = cloneDisc(dc)
+    interfaces.value = ifRes.interfaces ?? []
+    if (st) store.discoveryStatus = st
+  } catch (err: any) {
+    discError.value = err?.message || '读取局域网发现配置失败'
+  } finally {
+    discLoading.value = false
+  }
+}
+
+async function loadCredentialsModule() {
+  credLoading.value = true
+  credError.value = ''
+  try {
+    const [cc, impact] = await Promise.all([
+      api.getDefaultCredentials(),
+      api.getDefaultCredentialsImpact().catch(() => null),
+    ])
+    credBaseline.value = cloneCred(cc)
+    credConfig.value = cloneCred(cc)
+    store.defaultCredentials = cloneCred(cc)
+    credImpact.value = impact
+  } catch (err: any) {
+    credError.value = err?.message || '读取全局默认凭据失败'
+  } finally {
+    credLoading.value = false
+  }
+}
+
 async function load() {
-  const [m, kh, dc, ifRes, st, cc, impact] = await Promise.all([
-    api.getMcpInfo(),
-    api.listKnownHosts(),
-    api.getDiscoveryConfig(),
-    api.listDiscoveryInterfaces(),
-    api.getDiscoveryStatus(),
-    api.getDefaultCredentials(),
-    api.getDefaultCredentialsImpact().catch(() => null),
+  await Promise.allSettled([
+    loadMcpModule(),
+    loadKnownHostsModule(),
+    loadDiscoveryModule(),
+    loadCredentialsModule(),
   ])
-  mcpInfo.value = m
-  knownHosts.value = kh.known_hosts ?? []
-  discBaseline.value = cloneDisc(dc)
-  discConfig.value = cloneDisc(dc)
-  interfaces.value = ifRes.interfaces ?? []
-  store.discoveryStatus = st
-  credBaseline.value = cloneCred(cc)
-  credConfig.value = cloneCred(cc)
-  store.defaultCredentials = cloneCred(cc)
-  credImpact.value = impact
 }
 
 onMounted(load)
@@ -255,7 +315,7 @@ async function saveDiscoveryConfig() {
     const updated = await api.updateDiscoveryConfig(discConfig.value)
     discBaseline.value = cloneDisc(updated)
     discConfig.value = cloneDisc(updated)
-    await load()
+    await loadDiscoveryModule()
     message.success('Moonraker 自动发现配置已保存')
   } catch (err: any) {
     message.error(err?.message || '保存配置失败')
@@ -430,6 +490,15 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
       </div>
 
       <div class="setting-group">
+        <NAlert v-if="mcpError" type="warning" size="small" :bordered="false" style="margin: 8px 12px">
+          <NSpace align="center" justify="space-between">
+            <span>{{ mcpError }}</span>
+            <NButton size="tiny" secondary :loading="mcpLoading" @click="loadMcpModule">重试</NButton>
+          </NSpace>
+        </NAlert>
+        <div v-else-if="mcpLoading && !mcpInfo" class="setting-row">
+          <div class="row-text"><div class="row-desc">正在加载 MCP 配置...</div></div>
+        </div>
         <div class="setting-row">
           <div class="row-text">
             <div class="row-title">允许 AI 客户端访问</div>
@@ -552,6 +621,16 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
       <div class="section-head">
         <span class="section-heading">全局默认账户与凭据</span>
         <span class="section-sub">自动发现导入设备及新增设备的默认 SSH / VNC 参数，密码经系统凭据库加密存储</span>
+      </div>
+
+      <NAlert v-if="credError" type="warning" size="small" :bordered="false">
+        <NSpace align="center" justify="space-between">
+          <span>{{ credError }}</span>
+          <NButton size="tiny" secondary :loading="credLoading" @click="loadCredentialsModule">重试</NButton>
+        </NSpace>
+      </NAlert>
+      <div v-else-if="credLoading && !credConfig" class="setting-group">
+        <div class="setting-row"><div class="row-text"><div class="row-desc">正在加载默认凭据配置...</div></div></div>
       </div>
 
       <div v-if="credConfig" class="setting-group">
@@ -713,6 +792,15 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
       </div>
 
       <div class="setting-group">
+        <NAlert v-if="discError" type="warning" size="small" :bordered="false" style="margin: 8px 12px">
+          <NSpace align="center" justify="space-between">
+            <span>{{ discError }}</span>
+            <NButton size="tiny" secondary :loading="discLoading" @click="loadDiscoveryModule">重试</NButton>
+          </NSpace>
+        </NAlert>
+        <div v-else-if="discLoading && !discConfig" class="setting-row">
+          <div class="row-text"><div class="row-desc">正在加载发现配置...</div></div>
+        </div>
         <div v-if="store.discoveryStatus?.warning" class="setting-row warning-row">
           <div class="row-text">
             <div class="row-title">发现服务提示</div>
@@ -835,7 +923,16 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
       </div>
 
       <div class="setting-group">
-        <div v-if="knownHosts.length === 0" class="setting-row">
+        <NAlert v-if="hostsError" type="warning" size="small" :bordered="false" style="margin: 8px 12px">
+          <NSpace align="center" justify="space-between">
+            <span>{{ hostsError }}</span>
+            <NButton size="tiny" secondary :loading="hostsLoading" @click="loadKnownHostsModule">重试</NButton>
+          </NSpace>
+        </NAlert>
+        <div v-else-if="hostsLoading && knownHosts.length === 0" class="setting-row">
+          <div class="row-text"><div class="row-desc">正在加载已信任主机指纹...</div></div>
+        </div>
+        <div v-else-if="knownHosts.length === 0" class="setting-row">
           <div class="row-text">
             <div class="row-title">暂无已记录的主机指纹</div>
             <div class="row-desc">首次通过 SSH 连接新打印机并确认指纹后，主机公钥指纹将记录在此处用于防篡改校验。</div>
