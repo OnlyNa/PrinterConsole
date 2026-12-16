@@ -284,6 +284,17 @@ export interface DefaultCredentialsConfig {
   use_as_sudo: boolean
 }
 
+export type DefaultCredentialsSyncMode = 'new_only' | 'retry_auth_failed' | 'sync_all_inherited'
+
+export interface DefaultCredentialsImpact {
+  total_devices: number
+  inherited_devices: number
+  active_ssh_count: number
+  active_streaming_count: number
+  auth_failed_count: number
+  active_streaming_names?: string[]
+}
+
 export interface DefaultCredentialsInput {
   ssh_port: number
   ssh_user: string
@@ -296,6 +307,7 @@ export interface DefaultCredentialsInput {
   xauthority_path: string
   use_as_sudo?: boolean
   apply_to_existing?: boolean
+  sync_mode?: DefaultCredentialsSyncMode
 }
 
 export interface TerminalServerEvent {

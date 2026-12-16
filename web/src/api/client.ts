@@ -6,6 +6,7 @@ import type {
   DeviceLogFile,
   DeviceView,
   DefaultCredentialsConfig,
+  DefaultCredentialsImpact,
   DefaultCredentialsInput,
   DiscoveredDeviceRecord,
   DiscoveryConfig,
@@ -168,6 +169,7 @@ export const api = {
     request<{ audit_logs: AuditRecord[] }>(`/api/v1/audit?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`),
   getMcpInfo: () => request<MCPInfo>('/api/v1/settings/mcp'),
   getDefaultCredentials: () => request<DefaultCredentialsConfig>('/api/v1/settings/credentials'),
+  getDefaultCredentialsImpact: () => request<DefaultCredentialsImpact>('/api/v1/settings/credentials/impact'),
   updateDefaultCredentials: (input: DefaultCredentialsInput) =>
     request<DefaultCredentialsConfig>('/api/v1/settings/credentials', {
       method: 'PUT',

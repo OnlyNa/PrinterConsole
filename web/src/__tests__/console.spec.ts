@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import SettingsView from '../views/SettingsView.vue'
 import { useConsoleStore } from '../stores/console'
 import type { DeviceView } from '../types'
 
@@ -312,5 +313,109 @@ describe('console store', () => {
     expect(res.skippedOffline).toBe(1)
     expect(connectSpy).toHaveBeenCalledTimes(1)
     expect(connectSpy).toHaveBeenCalledWith('dev-1')
+  })
+
+  it('defaults default-credentials sync_mode to new_only in SettingsView', async () => {
+    vi.spyOn(api, 'getMcpInfo').mockResolvedValue({
+      enabled: true,
+      endpoint: '/mcp',
+      token: 'tok-1234',
+      header_name: 'Authorization',
+      header_hint: 'Bearer <token>',
+    })
+    vi.spyOn(api, 'listKnownHosts').mockResolvedValue({ known_hosts: [] })
+    vi.spyOn(api, 'getDiscoveryConfig').mockResolvedValue({
+      enabled: true,
+      auto_connect_authorized: true,
+      selected_interfaces: [],
+      initial_window_sec: 5,
+      query_interval_sec: 15,
+      http_probe_timeout_sec: 3,
+      health_check_interval_sec: 10,
+      failure_threshold: 3,
+      max_concurrent_health_checks: 4,
+      max_concurrent_ssh: 4,
+      max_concurrent_auto_vnc: 4,
+    })
+    vi.spyOn(api, 'listDiscoveryInterfaces').mockResolvedValue({ interfaces: [] })
+    vi.spyOn(api, 'getDiscoveryStatus').mockResolvedValue({
+      running: true,
+      enabled: true,
+      auto_connect_authorized: true,
+      active_interfaces: [],
+      discovered_total: 0,
+      unmanaged_count: 0,
+      conflict_count: 0,
+    })
+    const credCfg = {
+      ssh_port: 22,
+      ssh_user: 'anisoprint',
+      auth_type: 'key' as const,
+      ssh_key_path: '',
+      has_password: false,
+      vnc_port: 5900,
+      x11_display: ':0',
+      xauthority_path: '/home/anisoprint/.Xauthority',
+      use_as_sudo: true,
+    }
+    vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue(credCfg)
+    vi.spyOn(api, 'getDefaultCredentialsImpact').mockResolvedValue({
+      total_devices: 2,
+      inherited_devices: 2,
+      active_ssh_count: 1,
+      active_streaming_count: 1,
+      auth_failed_count: 0,
+      active_streaming_names: ['SK3-01'],
+    })
+    const updateSpy = vi.spyOn(api, 'updateDefaultCredentials').mockResolvedValue(credCfg)
+    vi.spyOn(api, 'listDevices').mockResolvedValue({ devices: [] })
+    vi.spyOn(api, 'listDiscoveredDevices').mockResolvedValue({
+      devices: [],
+      status: {
+        running: true,
+        enabled: true,
+        auto_connect_authorized: true,
+        active_interfaces: [],
+        discovered_total: 0,
+        unmanaged_count: 0,
+        conflict_count: 0,
+      },
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { NMessageProvider } = await import('naive-ui')
+    const Wrapper = {
+      components: { NMessageProvider, SettingsView },
+      template: '<NMessageProvider><SettingsView /></NMessageProvider>',
+    }
+    const app = createApp(Wrapper)
+    app.use(pinia)
+    app.mount(host)
+
+    await new Promise((r) => setTimeout(r, 30))
+    await nextTick()
+
+    expect(host.textContent).toContain('仅用于新增设备')
+    expect(host.textContent).toContain('正在传输画面 1 路')
+
+    const saveBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('保存全局默认凭据'),
+    ) as HTMLButtonElement
+    expect(saveBtn).toBeTruthy()
+    saveBtn.click()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sync_mode: 'new_only',
+        apply_to_existing: false,
+      }),
+    )
+
+    app.unmount()
+    host.remove()
   })
 })

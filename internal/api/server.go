@@ -129,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/settings/mcp", s.handleMCPInfo)
 	mux.HandleFunc("PUT /api/v1/settings/mcp", s.handleUpdateMCP)
 	mux.HandleFunc("GET /api/v1/settings/credentials", s.handleGetDefaultCredentials)
+	mux.HandleFunc("GET /api/v1/settings/credentials/impact", s.handleGetDefaultCredentialsImpact)
 	mux.HandleFunc("PUT /api/v1/settings/credentials", s.handleUpdateDefaultCredentials)
 
 	mux.HandleFunc("GET /ws/v1/vnc/{device_id}", s.handleVNCWebSocket)
@@ -780,6 +781,15 @@ func (s *Server) handleUpdateMCP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetDefaultCredentials(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, s.svc.GetDefaultCredentials(r.Context()))
+}
+
+func (s *Server) handleGetDefaultCredentialsImpact(w http.ResponseWriter, r *http.Request) {
+	impact, err := s.svc.GetDefaultCredentialsImpact(r.Context())
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, impact)
 }
 
 func (s *Server) handleUpdateDefaultCredentials(w http.ResponseWriter, r *http.Request) {

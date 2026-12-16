@@ -10,6 +10,7 @@ import (
 	"printer-console/internal/config"
 	"printer-console/internal/device"
 	"printer-console/internal/discovery"
+	"printer-console/internal/security"
 	"printer-console/internal/storage"
 )
 
@@ -24,7 +25,11 @@ func newTestService(t *testing.T) *Service {
 	cfg.DataDir = t.TempDir()
 	cfg.DBPath = ":memory:"
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	svc := NewService(cfg, st, nil, log)
+	sec, err := security.NewSecretStore(cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(cfg, st, sec, log)
 	t.Cleanup(func() { svc.Close() })
 	return svc
 }
@@ -91,5 +96,126 @@ func TestCreateDevicePreventsDuplicatesAndAuthorizeBindsSynchronously(t *testing
 	}
 	if v1.Device.ID != v2.Device.ID {
 		t.Fatalf("expected repeated authorize to return same device %s, got %s", v1.Device.ID, v2.Device.ID)
+	}
+}
+
+func TestUpdateDefaultCredentialsSyncModesAndImpact(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+
+	// Device A: inherits default credentials, currently streaming.
+	autoFalse := false
+	devA, err := svc.CreateDevice(ctx, device.DeviceInput{
+		Name:        "Inherited-Streaming",
+		Host:        "192.168.10.10",
+		SSHPort:     22,
+		SSHUser:     "anisoprint",
+		AuthType:    device.AuthKey,
+		AutoConnect: &autoFalse,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.monitor.UpdateStatus(devA.Device.ID, func(st *device.DeviceStatus) {
+		st.StreamState = device.StreamStreaming
+		st.ActiveWebStreams = 1
+	})
+
+	// Device B: inherits default credentials, currently AUTH_FAILED.
+	devB, err := svc.CreateDevice(ctx, device.DeviceInput{
+		Name:        "Inherited-AuthFailed",
+		Host:        "192.168.10.11",
+		SSHPort:     22,
+		SSHUser:     "anisoprint",
+		AuthType:    device.AuthKey,
+		AutoConnect: &autoFalse,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.monitor.UpdateStatus(devB.Device.ID, func(st *device.DeviceStatus) {
+		st.SSHState = device.SSHAuthFailed
+	})
+
+	// Device C: has custom credential (must never be overwritten by sync).
+	devC, err := svc.CreateDevice(ctx, device.DeviceInput{
+		Name:        "Custom-Cred",
+		Host:        "192.168.10.12",
+		SSHPort:     22,
+		SSHUser:     "customuser",
+		AuthType:    device.AuthPassword,
+		Password:    "secret-c",
+		AutoConnect: &autoFalse,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	impact, err := svc.GetDefaultCredentialsImpact(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if impact.TotalDevices != 3 || impact.InheritedDevices != 2 || impact.ActiveStreamingCount != 1 || impact.AuthFailedCount != 1 {
+		t.Fatalf("unexpected impact preview: %+v", impact)
+	}
+
+	// 1. new_only with a new password must NOT overwrite existing devices even with password set.
+	_, err = svc.UpdateDefaultCredentials(ctx, device.DefaultCredentialsInput{
+		SSHPort:        2222,
+		SSHUser:        "operator",
+		AuthType:       device.AuthPassword,
+		Password:       "new-global-pw",
+		VNCPort:        5900,
+		X11Display:     ":0",
+		XauthorityPath: "/home/operator/.Xauthority",
+		SyncMode:       device.SyncModeNewOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotA, _ := svc.GetDevice(ctx, devA.Device.ID)
+	if gotA.Device.SSHUser != "anisoprint" || gotA.Device.SSHPort != 22 {
+		t.Fatalf("new_only modified existing device A: %+v", gotA.Device)
+	}
+
+	// 2. retry_auth_failed must not overwrite device A either.
+	_, err = svc.UpdateDefaultCredentials(ctx, device.DefaultCredentialsInput{
+		SSHPort:        2222,
+		SSHUser:        "operator",
+		AuthType:       device.AuthPassword,
+		VNCPort:        5900,
+		X11Display:     ":0",
+		XauthorityPath: "/home/operator/.Xauthority",
+		SyncMode:       device.SyncModeRetryAuthFailed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotA2, _ := svc.GetDevice(ctx, devA.Device.ID)
+	if gotA2.Device.SSHUser != "anisoprint" {
+		t.Fatalf("retry_auth_failed unexpectedly modified device A user: %+v", gotA2.Device)
+	}
+
+	// 3. sync_all_inherited updates devA and devB, leaves devC untouched.
+	_, err = svc.UpdateDefaultCredentials(ctx, device.DefaultCredentialsInput{
+		SSHPort:        2222,
+		SSHUser:        "operator",
+		AuthType:       device.AuthPassword,
+		VNCPort:        5901,
+		X11Display:     ":0",
+		XauthorityPath: "/home/operator/.Xauthority",
+		SyncMode:       device.SyncModeAllInherited,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotA3, _ := svc.GetDevice(ctx, devA.Device.ID)
+	gotB3, _ := svc.GetDevice(ctx, devB.Device.ID)
+	gotC3, _ := svc.GetDevice(ctx, devC.Device.ID)
+	if gotA3.Device.SSHUser != "operator" || gotA3.Device.SSHPort != 2222 || gotB3.Device.VNCPort != 5901 {
+		t.Fatalf("sync_all_inherited did not update inherited devices: A=%+v B=%+v", gotA3.Device, gotB3.Device)
+	}
+	if gotC3.Device.SSHUser != "customuser" || gotC3.Device.SSHPort != 22 {
+		t.Fatalf("sync_all_inherited overwrote custom-credential device C: %+v", gotC3.Device)
 	}
 }

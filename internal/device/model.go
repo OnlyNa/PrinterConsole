@@ -206,6 +206,22 @@ const (
 	DefaultCredentialSecretRef   = "cred:global-default"
 )
 
+const (
+	SyncModeNewOnly         = "new_only"
+	SyncModeRetryAuthFailed = "retry_auth_failed"
+	SyncModeAllInherited    = "sync_all_inherited"
+)
+
+// DefaultCredentialsImpact summarizes which existing devices would be affected by a default credential update.
+type DefaultCredentialsImpact struct {
+	TotalDevices         int      `json:"total_devices"`
+	InheritedDevices     int      `json:"inherited_devices"`
+	ActiveSSHCount       int      `json:"active_ssh_count"`
+	ActiveStreamingCount int      `json:"active_streaming_count"`
+	AuthFailedCount      int      `json:"auth_failed_count"`
+	ActiveStreamingNames []string `json:"active_streaming_names,omitempty"`
+}
+
 // DefaultCredentialsConfig defines shared SSH/VNC defaults applied to newly discovered
 // or manually added printers and optionally used as a fallback credential.
 type DefaultCredentialsConfig struct {
@@ -234,6 +250,7 @@ type DefaultCredentialsInput struct {
 	XauthorityPath  string   `json:"xauthority_path"`
 	UseAsSudo       *bool    `json:"use_as_sudo,omitempty"`
 	ApplyToExisting bool     `json:"apply_to_existing,omitempty"`
+	SyncMode        string   `json:"sync_mode,omitempty"`
 }
 
 func DefaultCredentialsDefaults() DefaultCredentialsConfig {

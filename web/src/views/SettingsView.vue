@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
+  NAlert,
   NButton,
-  NCheckbox,
   NCode,
   NInput,
   NInputNumber,
   NModal,
+  NRadio,
+  NRadioGroup,
   NSelect,
   NSpace,
   NSwitch,
@@ -18,6 +20,8 @@ import { useConsoleStore } from '../stores/console'
 import type {
   AuthType,
   DefaultCredentialsConfig,
+  DefaultCredentialsImpact,
+  DefaultCredentialsSyncMode,
   DiscoveryConfig,
   KnownHostRecord,
   MCPInfo,
@@ -35,7 +39,9 @@ const knownHosts = ref<KnownHostRecord[]>([])
 const discConfig = ref<DiscoveryConfig | null>(null)
 const credConfig = ref<DefaultCredentialsConfig | null>(null)
 const credPassword = ref('')
-const applyCredToExisting = ref(true)
+const credSyncMode = ref<DefaultCredentialsSyncMode>('new_only')
+const credImpact = ref<DefaultCredentialsImpact | null>(null)
+const confirmSyncModalOpen = ref(false)
 const savingCred = ref(false)
 const interfaces = ref<NetworkInterfaceInfo[]>([])
 const savingDisc = ref(false)
@@ -59,13 +65,14 @@ const authOptions: { label: string; value: AuthType }[] = [
 ]
 
 async function load() {
-  const [m, kh, dc, ifRes, st, cc] = await Promise.all([
+  const [m, kh, dc, ifRes, st, cc, impact] = await Promise.all([
     api.getMcpInfo(),
     api.listKnownHosts(),
     api.getDiscoveryConfig(),
     api.listDiscoveryInterfaces(),
     api.getDiscoveryStatus(),
     api.getDefaultCredentials(),
+    api.getDefaultCredentialsImpact().catch(() => null),
   ])
   mcpInfo.value = m
   knownHosts.value = kh.known_hosts ?? []
@@ -74,6 +81,7 @@ async function load() {
   store.discoveryStatus = st
   credConfig.value = cc
   store.defaultCredentials = cc
+  credImpact.value = impact
 }
 
 onMounted(load)
@@ -99,7 +107,7 @@ async function toggleMcpEnabled(val: boolean) {
   }
 }
 
-async function saveCredentialsConfig() {
+async function executeSaveCredentials() {
   if (!credConfig.value) return
   savingCred.value = true
   try {
@@ -113,16 +121,39 @@ async function saveCredentialsConfig() {
       x11_display: credConfig.value.x11_display,
       xauthority_path: credConfig.value.xauthority_path,
       use_as_sudo: credConfig.value.use_as_sudo,
-      apply_to_existing: applyCredToExisting.value,
+      apply_to_existing: credSyncMode.value === 'sync_all_inherited',
+      sync_mode: credSyncMode.value,
     })
     credConfig.value = res
     credPassword.value = ''
-    message.success('全局默认账户凭据已保存' + (applyCredToExisting.value ? '并同步至现有未自定义密码的设备' : ''))
+    confirmSyncModalOpen.value = false
+    credImpact.value = await api.getDefaultCredentialsImpact().catch(() => credImpact.value)
+    const suffix =
+      credSyncMode.value === 'sync_all_inherited'
+        ? '，并已同步至未单独配置凭据的设备'
+        : credSyncMode.value === 'retry_auth_failed'
+          ? '，并已触发认证失败设备重连'
+          : '（未修改或断开已有设备连接）'
+    message.success(`全局默认账户凭据已保存${suffix}`)
   } catch (err: any) {
     message.error(err?.message || '保存全局凭据失败')
   } finally {
     savingCred.value = false
   }
+}
+
+async function saveCredentialsConfig() {
+  if (!credConfig.value) return
+  credImpact.value = await api.getDefaultCredentialsImpact().catch(() => credImpact.value)
+  if (
+    credSyncMode.value === 'sync_all_inherited' &&
+    credImpact.value &&
+    (credImpact.value.active_streaming_count > 0 || credImpact.value.active_ssh_count > 0)
+  ) {
+    confirmSyncModalOpen.value = true
+    return
+  }
+  await executeSaveCredentials()
 }
 
 async function clearSavedDefaultPassword() {
@@ -140,6 +171,7 @@ async function clearSavedDefaultPassword() {
       xauthority_path: credConfig.value.xauthority_path,
       use_as_sudo: credConfig.value.use_as_sudo,
       apply_to_existing: false,
+      sync_mode: 'new_only',
     })
     credConfig.value = res
     credPassword.value = ''
@@ -432,15 +464,57 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           </div>
         </div>
 
-        <div class="setting-footer">
-          <NCheckbox v-model:checked="applyCredToExisting">
-            保存时同步更新现有未单独设置凭据的设备，并自动重试认证失败设备
-          </NCheckbox>
+        <div class="setting-footer cred-sync-footer">
+          <div class="cred-sync-box">
+            <div class="cred-sync-title">保存后对现有设备的影响范围</div>
+            <NRadioGroup v-model:value="credSyncMode">
+              <NSpace vertical size="small">
+                <NRadio value="new_only">
+                  仅用于新增设备（默认，不中断任何现有连接与画面）
+                </NRadio>
+                <NRadio value="retry_auth_failed">
+                  仅重试认证失败设备（{{ credImpact?.auth_failed_count ?? 0 }} 台，不触碰正常在线连接）
+                </NRadio>
+                <NRadio value="sync_all_inherited">
+                  更新所有未单独配置凭据的设备（共 {{ credImpact?.inherited_devices ?? 0 }} 台，将断开并重建其当前 SSH/画面）
+                </NRadio>
+              </NSpace>
+            </NRadioGroup>
+            <div v-if="credImpact" class="cred-impact-hint">
+              当前已管理 {{ credImpact.total_devices }} 台：未单独配置凭据 {{ credImpact.inherited_devices }} 台，
+              其中 SSH 已连接 {{ credImpact.active_ssh_count }} 台、正在传输画面 {{ credImpact.active_streaming_count }} 路
+              <template v-if="credImpact.active_streaming_names?.length">
+                （{{ credImpact.active_streaming_names.slice(0, 4).join('、') }}{{ credImpact.active_streaming_names.length > 4 ? ' 等' : '' }}）
+              </template>
+            </div>
+          </div>
           <NButton size="small" type="primary" :loading="savingCred" @click="saveCredentialsConfig">
             保存全局默认凭据
           </NButton>
         </div>
       </div>
+
+      <NModal
+        v-model:show="confirmSyncModalOpen"
+        preset="card"
+        title="确认同步更新现有设备凭据"
+        style="width: 480px; max-width: 94vw"
+      >
+        <NAlert type="warning" :bordered="false" style="margin-bottom: 10px">
+          将更新 <strong>{{ credImpact?.inherited_devices ?? 0 }}</strong> 台未单独配置凭据的设备参数，
+          可能中断当前 <strong>{{ credImpact?.active_streaming_count ?? 0 }}</strong> 路实时画面和
+          <strong>{{ credImpact?.active_ssh_count ?? 0 }}</strong> 个活跃 SSH 会话。
+        </NAlert>
+        <div v-if="credImpact?.active_streaming_names?.length" class="cred-impact-hint">
+          当前正在传输画面的设备：{{ credImpact.active_streaming_names.join('、') }}
+        </div>
+        <template #footer>
+          <NSpace justify="end">
+            <NButton @click="confirmSyncModalOpen = false">取消</NButton>
+            <NButton type="warning" :loading="savingCred" @click="executeSaveCredentials">确认更新并重连</NButton>
+          </NSpace>
+        </template>
+      </NModal>
     </section>
 
     <!-- Section 3: Moonraker mDNS Discovery -->
@@ -918,6 +992,30 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
   font-size: 12px;
   color: var(--pc-muted);
   line-height: 1.55;
+}
+
+.cred-sync-footer {
+  align-items: flex-end;
+}
+
+.cred-sync-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 280px;
+}
+
+.cred-sync-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pc-text);
+}
+
+.cred-impact-hint {
+  font-size: 12px;
+  color: var(--pc-muted);
+  line-height: 1.5;
 }
 
 @media (max-width: 780px) {

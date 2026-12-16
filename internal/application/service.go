@@ -844,7 +844,51 @@ func (s *Service) GetDefaultCredentials(ctx context.Context) device.DefaultCrede
 	return cfg
 }
 
+func (s *Service) GetDefaultCredentialsImpact(ctx context.Context) (device.DefaultCredentialsImpact, error) {
+	var out device.DefaultCredentialsImpact
+	if s.store == nil {
+		return out, nil
+	}
+	devs, err := s.store.ListDevices(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.TotalDevices = len(devs)
+	for _, d := range devs {
+		if d.CredentialRef != "" {
+			continue
+		}
+		out.InheritedDevices++
+		if s.ssh != nil && s.ssh.IsConnected(d.ID) {
+			out.ActiveSSHCount++
+		}
+		st := s.monitor.GetStatus(d.ID)
+		if st.ActiveWebStreams > 0 || st.StreamState == device.StreamStreaming || st.HasAISession {
+			out.ActiveStreamingCount++
+			out.ActiveStreamingNames = append(out.ActiveStreamingNames, d.Name)
+		}
+		if st.SSHState == device.SSHAuthFailed {
+			out.AuthFailedCount++
+		}
+	}
+	return out, nil
+}
+
 func (s *Service) UpdateDefaultCredentials(ctx context.Context, in device.DefaultCredentialsInput) (device.DefaultCredentialsConfig, error) {
+	syncMode := strings.TrimSpace(in.SyncMode)
+	if syncMode == "" {
+		if in.ApplyToExisting {
+			syncMode = device.SyncModeAllInherited
+		} else {
+			syncMode = device.SyncModeNewOnly
+		}
+	}
+	switch syncMode {
+	case device.SyncModeNewOnly, device.SyncModeRetryAuthFailed, device.SyncModeAllInherited:
+	default:
+		return device.DefaultCredentialsConfig{}, fmt.Errorf("unsupported sync_mode: %s", syncMode)
+	}
+
 	cur := s.GetDefaultCredentials(ctx)
 
 	if in.SSHPort > 0 {
@@ -859,7 +903,9 @@ func (s *Service) UpdateDefaultCredentials(ctx context.Context, in device.Defaul
 		}
 		cur.AuthType = in.AuthType
 	}
-	cur.SSHKeyPath = strings.TrimSpace(in.SSHKeyPath)
+	if cur.AuthType == device.AuthKey || strings.TrimSpace(in.SSHKeyPath) != "" {
+		cur.SSHKeyPath = strings.TrimSpace(in.SSHKeyPath)
+	}
 	if in.VNCPort > 0 {
 		cur.VNCPort = in.VNCPort
 	}
@@ -907,12 +953,18 @@ func (s *Service) UpdateDefaultCredentials(ctx context.Context, in device.Defaul
 		return device.DefaultCredentialsConfig{}, err
 	}
 
-	if in.ApplyToExisting {
+	switch syncMode {
+	case device.SyncModeAllInherited:
 		if devs, err := s.store.ListDevices(ctx); err == nil {
 			for _, d := range devs {
 				if d.CredentialRef != "" {
 					continue
 				}
+				st := s.monitor.GetStatus(d.ID)
+				wasActive := (s.ssh != nil && s.ssh.IsConnected(d.ID)) ||
+					st.ActiveWebStreams > 0 ||
+					st.StreamState == device.StreamStreaming ||
+					st.HasAISession
 				d.SSHPort = cur.SSHPort
 				d.SSHUser = cur.SSHUser
 				d.AuthType = cur.AuthType
@@ -921,34 +973,41 @@ func (s *Service) UpdateDefaultCredentials(ctx context.Context, in device.Defaul
 				d.X11Display = cur.X11Display
 				d.XauthorityPath = cur.XauthorityPath
 				_ = s.store.UpdateDevice(ctx, d)
-				s.ssh.CloseDevice(d.ID)
-				st := s.monitor.GetStatus(d.ID)
-				if d.AutoConnect && (st.SSHState == device.SSHAuthFailed || st.SSHState == device.SSHDisconnected || st.SSHState == device.SSHError) {
+				if s.ssh != nil {
+					s.ssh.CloseDevice(d.ID)
+				}
+				if d.AutoConnect && (wasActive || st.SSHState == device.SSHAuthFailed || st.SSHState == device.SSHDisconnected || st.SSHState == device.SSHError) {
 					s.scheduleAutoConnect(d.ID)
 				}
 			}
 		}
-	} else if in.Password != "" {
-		// Even without overwriting SSHUser/AuthType, unblock AUTH_FAILED devices that have no custom password.
+	case device.SyncModeRetryAuthFailed:
 		if devs, err := s.store.ListDevices(ctx); err == nil {
 			for _, d := range devs {
 				if d.CredentialRef != "" {
 					continue
 				}
-				s.ssh.CloseDevice(d.ID)
 				st := s.monitor.GetStatus(d.ID)
-				if d.AutoConnect && st.SSHState == device.SSHAuthFailed {
+				if st.SSHState != device.SSHAuthFailed {
+					continue
+				}
+				if s.ssh != nil {
+					s.ssh.CloseDevice(d.ID)
+				}
+				if d.AutoConnect {
 					s.scheduleAutoConnect(d.ID)
 				}
 			}
 		}
+	case device.SyncModeNewOnly:
+		// Intentionally do not modify or disconnect any existing devices.
 	}
 
 	s.audit.Record(ctx, storage.AuditRecord{
 		ActorType:     "web",
 		ClientID:      "web-operator",
 		Action:        "settings.default_credentials.update",
-		ParamsSummary: fmt.Sprintf("user=%s auth=%s has_pw=%v apply_existing=%v", cur.SSHUser, cur.AuthType, cur.HasPassword, in.ApplyToExisting),
+		ParamsSummary: fmt.Sprintf("user=%s auth=%s has_pw=%v sync_mode=%s", cur.SSHUser, cur.AuthType, cur.HasPassword, syncMode),
 		Result:        "ok",
 	})
 	return s.GetDefaultCredentials(ctx), nil
