@@ -1,7 +1,14 @@
+<script lang="ts">
+export const RECONNECT_TIER_BRIEF_SEC = 3
+export const RECONNECT_TIER_MEDIUM_SEC = 15
+export const RECONNECT_TIER_LONG_SEC = 60
+</script>
+
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import RFB from '@novnc/novnc'
 import { vncWsUrl } from '../api/client'
+import type { ReconnectMeta } from '../types'
 
 const props = withDefaults(
   defineProps<{
@@ -30,12 +37,19 @@ const emit = defineEmits<{
   (e: 'desktop-name', name: string): void
   (e: 'dimensions', w: number, h: number): void
   (e: 'first-frame', w: number, h: number): void
+  (e: 'reconnect-meta', meta: ReconnectMeta | null): void
 }>()
 
 const stageRef = ref<HTMLElement | null>(null)
+const frozenFrameUrl = ref<string | null>(null)
 let rfb: RFB | null = null
 let reconnectTimer: number | null = null
+let metaTickTimer: number | null = null
 let reconnectAttempt = 0
+let disconnectedAt = 0
+let nextRetryAt = 0
+let lastReason = ''
+let retryPaused = false
 let frameCheckTimer: number | null = null
 let stageObserver: MutationObserver | null = null
 let hasFirstFrame = false
@@ -44,6 +58,38 @@ let lastReportedH = 0
 let connectCount = 0
 let connectStartMs = 0
 let lastFirstFrameMs = 0
+
+function clearMetaTicker() {
+  if (metaTickTimer !== null) {
+    clearInterval(metaTickTimer)
+    metaTickTimer = null
+  }
+}
+
+function emitReconnectMeta() {
+  if (!disconnectedAt) {
+    emit('reconnect-meta', null)
+    return
+  }
+  const now = Date.now()
+  emit('reconnect-meta', {
+    disconnectedAt,
+    elapsedSec: Math.max(0, Math.floor((now - disconnectedAt) / 1000)),
+    attempt: reconnectAttempt,
+    nextRetryInSec: retryPaused ? 0 : Math.max(0, Math.ceil((nextRetryAt - now) / 1000)),
+    reason: lastReason,
+    paused: retryPaused,
+  })
+}
+
+function resetReconnectState() {
+  clearMetaTicker()
+  disconnectedAt = 0
+  nextRetryAt = 0
+  lastReason = ''
+  retryPaused = false
+  emit('reconnect-meta', null)
+}
 
 function clearFrameWatchers() {
   if (frameCheckTimer !== null) {
@@ -67,6 +113,7 @@ function inspectCanvasFrame(instance: RFB) {
   }
   if (!hasFirstFrame) {
     hasFirstFrame = true
+    frozenFrameUrl.value = null
     if (connectStartMs > 0) {
       lastFirstFrameMs = Math.max(1, Date.now() - connectStartMs)
     }
@@ -148,6 +195,7 @@ function openConnection() {
     if (rfb !== instance) return
     clearReconnectTimer()
     reconnectAttempt = 0
+    resetReconnectState()
     emit('state', 'connected')
     startFrameWatchers(instance)
   })
@@ -160,44 +208,77 @@ function openConnection() {
 
   instance.addEventListener('disconnect', (e: CustomEvent<{ clean: boolean; reason?: string }>) => {
     if (rfb !== instance) return
+    if (hasFirstFrame) {
+      const snap = capturePngDataUrl()
+      if (snap) frozenFrameUrl.value = snap
+    }
     clearFrameWatchers()
     hasFirstFrame = false
     rfb = null
     if (!props.active) {
+      resetReconnectState()
+      frozenFrameUrl.value = null
       emit('state', 'idle')
       return
     }
     const reason = e.detail?.reason || '连接已断开'
-    if (props.autoReconnect && props.active) {
+    lastReason = reason
+    if (!disconnectedAt) {
+      disconnectedAt = Date.now()
+    }
+    if (props.autoReconnect && props.active && !retryPaused) {
       reconnectAttempt += 1
       const base = Math.min(15000, 1000 * Math.pow(2, Math.min(reconnectAttempt, 4)))
       const jitter = Math.floor(Math.random() * 500)
-      emit('state', 'reconnecting', `${reason}，${Math.round((base + jitter) / 1000)}s 后重连`)
+      const delay = base + jitter
+      nextRetryAt = Date.now() + delay
+      emitReconnectMeta()
+      clearMetaTicker()
+      metaTickTimer = window.setInterval(emitReconnectMeta, 1000)
+      emit('state', 'reconnecting', `${reason}，${Math.round(delay / 1000)}s 后重连`)
       clearReconnectTimer()
       reconnectTimer = window.setTimeout(() => {
-        if (props.active) openConnection()
-      }, base + jitter)
+        if (props.active && !retryPaused) openConnection()
+      }, delay)
     } else {
+      emitReconnectMeta()
       emit('state', 'error', reason)
     }
   })
 }
 
 function connectNow() {
+  retryPaused = false
   reconnectAttempt = 0
+  clearReconnectTimer()
   openConnection()
+}
+
+function stopRetry() {
+  retryPaused = true
+  clearReconnectTimer()
+  clearMetaTicker()
+  if (!disconnectedAt) disconnectedAt = Date.now()
+  emitReconnectMeta()
+  emit('state', 'error', lastReason ? `${lastReason}（已停止自动重试）` : '已停止自动重试')
 }
 
 function disconnect() {
   reconnectAttempt = 0
+  resetReconnectState()
+  frozenFrameUrl.value = null
   cleanupRfb()
   emit('state', 'idle')
 }
 
 function capturePngDataUrl(): string | null {
   const canvas = stageRef.value?.querySelector('canvas') as HTMLCanvasElement | null
-  if (!canvas) return null
-  return canvas.toDataURL('image/png')
+  if (!canvas || canvas.width === 0 || canvas.height === 0) return null
+  try {
+    return canvas.toDataURL('image/png')
+  } catch {
+    return null
+  }
 }
 
 function blurInput() {
@@ -208,7 +289,7 @@ function getMetrics() {
   return { connectCount, lastFirstFrameMs }
 }
 
-defineExpose({ connectNow, disconnect, capturePngDataUrl, blurInput, getMetrics })
+defineExpose({ connectNow, stopRetry, disconnect, capturePngDataUrl, blurInput, getMetrics })
 
 watch(
   () => props.active,
@@ -261,7 +342,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="stageRef" class="vnc-stage" :class="{ interactive: !viewOnly }" />
+  <div ref="stageRef" class="vnc-stage" :class="{ interactive: !viewOnly }">
+    <img v-if="frozenFrameUrl" :src="frozenFrameUrl" class="vnc-frozen-frame" alt="上一帧画面" />
+  </div>
 </template>
 
 <style scoped>
@@ -290,5 +373,14 @@ onBeforeUnmount(() => {
 }
 .vnc-stage.interactive {
   cursor: crosshair;
+}
+.vnc-frozen-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 1;
 }
 </style>

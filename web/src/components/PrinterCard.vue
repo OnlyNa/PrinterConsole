@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NPopover, NProgress, NSpace, NSpin, NTag, NTooltip, useMessage } from 'naive-ui'
-import VncScreen from './VncScreen.vue'
+import VncScreen, { RECONNECT_TIER_BRIEF_SEC, RECONNECT_TIER_LONG_SEC, RECONNECT_TIER_MEDIUM_SEC } from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
-import type { DeviceView } from '../types'
+import type { DeviceView, ReconnectMeta } from '../types'
 
 const store = useConsoleStore()
 const message = useMessage()
@@ -28,9 +28,13 @@ const emit = defineEmits<{
   (e: 'update:selected', checked: boolean): void
 }>()
 
+const vncRef = ref<InstanceType<typeof VncScreen> | null>(null)
 const localState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle')
 const hasFirstFrame = ref(false)
 const localDetail = ref('')
+const reconnectMeta = ref<ReconnectMeta | null>(null)
+const diagRunning = ref(false)
+const diagMessage = ref('')
 const dims = ref<{ w: number; h: number } | null>(null)
 const showInlineInstall = ref(false)
 const inlineSudoPassword = ref('')
@@ -117,8 +121,26 @@ const isBlocked = computed(
 const isManualDisconnected = computed(() => store.isManualDisconnected(props.view.device.id))
 const autoStreamTarget = computed(() => store.isAutoStreamTarget(props.view))
 
+const isReconnectingStage = computed(
+  () =>
+    props.streamActive &&
+    !isBlocked.value &&
+    !isInstallingVnc.value &&
+    !showInlineInstall.value &&
+    (localState.value === 'reconnecting' || Boolean(reconnectMeta.value?.paused)),
+)
+
+const reconnectTier = computed<'brief' | 'medium' | 'detailed' | 'actionable'>(() => {
+  const m = reconnectMeta.value
+  if (!m) return 'medium'
+  if (m.paused || m.elapsedSec >= RECONNECT_TIER_LONG_SEC) return 'actionable'
+  if (m.elapsedSec >= RECONNECT_TIER_MEDIUM_SEC) return 'detailed'
+  if (m.elapsedSec >= RECONNECT_TIER_BRIEF_SEC) return 'medium'
+  return 'brief'
+})
+
 const isConnectingStage = computed(() => {
-  if (isBlocked.value || isInstallingVnc.value || showInlineInstall.value) return false
+  if (isBlocked.value || isInstallingVnc.value || showInlineInstall.value || isReconnectingStage.value) return false
   if (props.streamActive && (localState.value !== 'connected' || !hasFirstFrame.value)) return true
   if (!props.streamActive && autoStreamTarget.value) return true
   return false
@@ -227,8 +249,24 @@ function onScreenState(val: 'idle' | 'connecting' | 'connected' | 'reconnecting'
 
 function onFirstFrame(w: number, h: number) {
   hasFirstFrame.value = true
+  reconnectMeta.value = null
+  diagMessage.value = ''
   dims.value = { w, h }
   store.setLocalStreamState(props.view.device.id, 'live_frame')
+}
+
+async function runDiagnostic() {
+  diagRunning.value = true
+  try {
+    const res = await store.testDevice(props.view.device.id)
+    diagMessage.value = res.ok
+      ? `诊断通过 (${res.status.summary_status})`
+      : res.error || res.status.last_error || '远端暂不可达'
+  } catch (err: any) {
+    diagMessage.value = err?.message || '诊断请求失败'
+  } finally {
+    diagRunning.value = false
+  }
 }
 
 function onDims(w: number, h: number) {
@@ -362,6 +400,7 @@ onBeforeUnmount(() => {
     <div class="screen-box" @dblclick="emit('open-control', view.device.id)">
       <VncScreen
         v-if="streamActive"
+        ref="vncRef"
         :device-id="view.device.id"
         :session-id="sessionId"
         :active="streamActive"
@@ -372,10 +411,19 @@ onBeforeUnmount(() => {
         @state="onScreenState"
         @dimensions="onDims"
         @first-frame="onFirstFrame"
+        @reconnect-meta="(m) => (reconnectMeta = m)"
       />
 
+      <div v-if="isReconnectingStage && reconnectTier === 'brief'" class="brief-stale-badge">
+        非实时 · 后台恢复中
+      </div>
+
       <Transition name="overlay-fade">
-        <div v-if="!streamActive || localState !== 'connected' || !hasFirstFrame" class="screen-overlay">
+        <div
+          v-if="!streamActive || ((localState !== 'connected' || !hasFirstFrame) && !(isReconnectingStage && reconnectTier === 'brief'))"
+          class="screen-overlay"
+          :class="{ 'is-translucent': isReconnectingStage && reconnectTier === 'medium' }"
+        >
           <template v-if="isInstallingVnc">
             <div class="overlay-badge">
               <span class="status-dot" :style="{ backgroundColor: statusColor }" />
@@ -423,6 +471,35 @@ onBeforeUnmount(() => {
                   开始安装并连接
                 </NButton>
               </NSpace>
+            </div>
+          </template>
+
+          <template v-else-if="isReconnectingStage">
+            <div class="connecting-stage">
+              <NSpin v-if="!reconnectMeta?.paused" size="small" />
+              <div class="overlay-badge">
+                <span class="status-dot" :class="{ 'pulse-dot': !reconnectMeta?.paused }" :style="{ backgroundColor: statusColor }" />
+                <span>{{ reconnectMeta?.paused ? '已停止自动重连' : '画面已中断，正在重连' }}</span>
+              </div>
+              <p v-if="reconnectTier === 'detailed' || reconnectTier === 'actionable'" class="connecting-hint">
+                {{ reconnectMeta?.reason || localDetail || '连接已中断' }} · 已等待 {{ reconnectMeta?.elapsedSec ?? 0 }}s
+                <template v-if="reconnectMeta && !reconnectMeta.paused">
+                  · 第 {{ reconnectMeta.attempt }} 次 · {{ reconnectMeta.nextRetryInSec }}s 后重试
+                </template>
+              </p>
+              <p v-if="diagMessage" class="overlay-err">{{ diagMessage }}</p>
+              <div v-if="reconnectTier === 'actionable'" class="overlay-actions" @dblclick.stop>
+                <NButton size="small" type="primary" @click.stop="vncRef?.connectNow()">立即重连</NButton>
+                <NButton size="small" secondary :loading="diagRunning" @click.stop="runDiagnostic">查看诊断</NButton>
+                <NButton
+                  v-if="!reconnectMeta?.paused"
+                  size="small"
+                  quaternary
+                  @click.stop="vncRef?.stopRetry()"
+                >
+                  停止重试
+                </NButton>
+              </div>
             </div>
           </template>
 
@@ -716,5 +793,22 @@ onBeforeUnmount(() => {
 .inline-install-hint {
   font-size: 12px;
   color: var(--pc-muted);
+}
+.brief-stale-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--pc-amber);
+  pointer-events: none;
+}
+.screen-overlay.is-translucent {
+  background: rgba(11, 14, 20, 0.58);
 }
 </style>

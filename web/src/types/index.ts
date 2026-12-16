@@ -275,6 +275,15 @@ export interface DeviceLogFile {
 export type StatusFilter = 'all' | 'streaming' | 'attention' | 'offline'
 export type AttentionCategory = 'all' | 'security' | 'untrusted' | 'vnc_missing' | 'auth_failed' | 'other'
 
+export interface ReconnectMeta {
+  disconnectedAt: number
+  elapsedSec: number
+  attempt: number
+  nextRetryInSec: number
+  reason: string
+  paused: boolean
+}
+
 export interface DefaultCredentialsConfig {
   needs_setup?: boolean
   ssh_port: number

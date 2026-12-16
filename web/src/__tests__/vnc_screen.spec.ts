@@ -67,6 +67,7 @@ vi.mock('@novnc/novnc', () => ({
 }))
 
 import VncScreen from '../components/VncScreen.vue'
+import type { ReconnectMeta } from '../types'
 
 interface StateLog {
   state: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'
@@ -249,6 +250,49 @@ describe('VncScreen reconnect lifecycle', () => {
     vi.advanceTimersByTime(50)
 
     expect(firstFrames).toEqual([{ w: 800, h: 480 }])
+
+    app.unmount()
+    host.remove()
+  })
+
+  it('tracks reconnect elapsed duration, countdown, and halts timers on stopRetry()', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const vncRef = ref<InstanceType<typeof VncScreen> | null>(null)
+    const metas: Array<ReconnectMeta | null> = []
+
+    const app = createApp({
+      setup() {
+        return () =>
+          h(VncScreen, {
+            ref: vncRef,
+            deviceId: 'dev-meta',
+            sessionId: 'tab-1',
+            active: true,
+            autoReconnect: true,
+            onReconnectMeta: (m: ReconnectMeta | null) => metas.push(m),
+          })
+      },
+    })
+    app.mount(host)
+    await nextTick()
+
+    instances[0].emit('connect')
+    instances[0].emit('disconnect', { clean: false, reason: '网络超时' })
+
+    expect(metas.at(-1)?.attempt).toBe(1)
+    expect(metas.at(-1)?.reason).toBe('网络超时')
+    expect(metas.at(-1)?.paused).toBe(false)
+
+    vi.advanceTimersByTime(1000)
+    expect((metas.at(-1)?.elapsedSec ?? 0) >= 1).toBe(true)
+
+    const countBeforeStop = instances.length
+    vncRef.value?.stopRetry()
+    expect(metas.at(-1)?.paused).toBe(true)
+
+    vi.advanceTimersByTime(20_000)
+    expect(instances).toHaveLength(countBeforeStop)
 
     app.unmount()
     host.remove()

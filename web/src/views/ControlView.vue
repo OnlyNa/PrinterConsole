@@ -5,6 +5,7 @@ import { downloadFileWithProgress } from '../api/client'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import VncScreen from '../components/VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
+import type { ReconnectMeta } from '../types'
 
 const store = useConsoleStore()
 const message = useMessage()
@@ -16,6 +17,7 @@ const qualityLevel = ref(6)
 const compressionLevel = ref(2)
 const streamState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle')
 const streamDetail = ref('')
+const reconnectMeta = ref<ReconnectMeta | null>(null)
 const dims = ref<{ w: number; h: number } | null>(null)
 const acquiring = ref(false)
 const isFullscreen = ref(false)
@@ -341,9 +343,34 @@ onBeforeUnmount(() => {
           :compression-level="compressionLevel"
           @state="handleStreamState"
           @dimensions="(w, h) => (dims = { w, h })"
+          @reconnect-meta="(m) => (reconnectMeta = m)"
         />
         <div v-if="streamState !== 'connected'" class="stage-banner">
-          <span>{{ streamState === 'connecting' ? '正在建立 SSH VNC 画面通道...' : streamDetail || streamState }}</span>
+          <span>
+            {{
+              streamState === 'connecting'
+                ? '正在建立 SSH VNC 画面通道...'
+                : reconnectMeta
+                  ? `${reconnectMeta.reason || '连接中断'} · 已等待 ${reconnectMeta.elapsedSec}s${reconnectMeta.paused ? '（已停止重试）' : ` · ${reconnectMeta.nextRetryInSec}s 后重连`}`
+                  : streamDetail || streamState
+            }}
+          </span>
+          <button
+            v-if="streamState === 'reconnecting' || streamState === 'error'"
+            type="button"
+            class="banner-action-btn"
+            @click="vncRef?.connectNow()"
+          >
+            立即重连
+          </button>
+          <button
+            v-if="streamState === 'reconnecting' && reconnectMeta && !reconnectMeta.paused"
+            type="button"
+            class="banner-action-btn"
+            @click="vncRef?.stopRetry()"
+          >
+            停止重试
+          </button>
         </div>
       </div>
 
@@ -633,11 +660,27 @@ onBeforeUnmount(() => {
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--pc-surface);
   border: 1px solid var(--pc-border-strong);
   color: var(--pc-text);
   font-size: 12px;
+}
+.banner-action-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pc-border-strong);
+  background: var(--pc-surface-alt);
+  color: var(--pc-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.banner-action-btn:hover {
+  background: var(--pc-hover);
 }
 </style>
