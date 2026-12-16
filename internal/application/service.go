@@ -392,6 +392,30 @@ func (s *Service) CreateDevice(ctx context.Context, in device.DeviceInput) (*Dev
 }
 
 func (s *Service) createDeviceLocked(ctx context.Context, in device.DeviceInput) (*DeviceView, error) {
+	defaults := s.GetDefaultCredentials(ctx)
+	inheritedUser := false
+	if in.SSHPort <= 0 && defaults.SSHPort > 0 {
+		in.SSHPort = defaults.SSHPort
+	}
+	if strings.TrimSpace(in.SSHUser) == "" && defaults.SSHUser != "" {
+		in.SSHUser = defaults.SSHUser
+		inheritedUser = true
+	}
+	if in.AuthType == "" && defaults.AuthType != "" {
+		in.AuthType = defaults.AuthType
+	}
+	if strings.TrimSpace(in.SSHKeyPath) == "" && in.AuthType == device.AuthKey && defaults.AuthType == device.AuthKey && defaults.SSHKeyPath != "" {
+		in.SSHKeyPath = defaults.SSHKeyPath
+	}
+	if in.VNCPort <= 0 && defaults.VNCPort > 0 {
+		in.VNCPort = defaults.VNCPort
+	}
+	if strings.TrimSpace(in.X11Display) == "" && defaults.X11Display != "" {
+		in.X11Display = defaults.X11Display
+	}
+	if strings.TrimSpace(in.XauthorityPath) == "" && defaults.XauthorityPath != "" && (inheritedUser || strings.TrimSpace(in.SSHUser) == defaults.SSHUser) {
+		in.XauthorityPath = defaults.XauthorityPath
+	}
 	if err := in.NormalizeAndValidate(); err != nil {
 		return nil, err
 	}

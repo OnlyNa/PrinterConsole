@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import DiscoveryModal from '../components/DiscoveryModal.vue'
 import LogExportDrawer from '../components/LogExportDrawer.vue'
 import SettingsView from '../views/SettingsView.vue'
 import DevicesView from '../views/DevicesView.vue'
@@ -940,5 +941,88 @@ describe('console store', () => {
     store.searchQuery = 'alpha'
     expect(store.unmanagedDiscovered).toHaveLength(2)
     expect(store.unmanagedConflictCount).toBe(1)
+  })
+
+  it('inherits store defaultCredentials in DiscoveryModal SSH scan import', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.defaultCredentials = {
+      ssh_port: 2222,
+      ssh_user: 'klipper',
+      auth_type: 'password',
+      ssh_key_path: '',
+      has_password: true,
+      vnc_port: 5902,
+      x11_display: ':1',
+      xauthority_path: '/home/klipper/.Xauthority',
+      use_as_sudo: true,
+    }
+    const listSubnetsSpy = vi.spyOn(api, 'listSubnets').mockResolvedValue({
+      subnets: [{ interface: 'eth0', ip: '192.168.1.2', cidr: '192.168.1.0/24' }],
+    })
+    const startScanSpy = vi.spyOn(api, 'startScan').mockResolvedValue({
+      task_id: 'scan-1',
+      cidr: '192.168.1.0/24',
+      status: 'done',
+      scanned: 1,
+      total: 1,
+      candidates: [
+        {
+          host: '192.168.1.88',
+          ssh_port: 2222,
+          hostname: 'printer-88',
+          ssh_banner: 'SSH-2.0-OpenSSH',
+        },
+      ],
+    })
+    const createSpy = vi.spyOn(api, 'createDevice').mockResolvedValue(makeView('dev-88', 'printer-88'))
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, DiscoveryModal },
+      template: '<NMessageProvider><DiscoveryModal :show="true" /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+    await nextTick()
+
+    expect(document.body.textContent).toContain('用户 klipper')
+    const scanBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('开始扫描'),
+    ) as HTMLButtonElement
+    scanBtn.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    await nextTick()
+
+    const checkbox = document.body.querySelector('.n-checkbox') as HTMLElement
+    checkbox.click()
+    await nextTick()
+
+    const importBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('导入已选'),
+    ) as HTMLButtonElement
+    importBtn.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(createSpy.mock.calls[0][0]).toMatchObject({
+      host: '192.168.1.88',
+      ssh_user: 'klipper',
+      auth_type: 'password',
+      vnc_port: 5902,
+      x11_display: ':1',
+      xauthority_path: '/home/klipper/.Xauthority',
+    })
+
+    listSubnetsSpy.mockRestore()
+    startScanSpy.mockRestore()
+    createSpy.mockRestore()
+    app.unmount()
+    host.remove()
   })
 })

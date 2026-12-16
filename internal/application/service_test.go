@@ -219,3 +219,46 @@ func TestUpdateDefaultCredentialsSyncModesAndImpact(t *testing.T) {
 		t.Fatalf("sync_all_inherited overwrote custom-credential device C: %+v", gotC3.Device)
 	}
 }
+
+func TestCreateDeviceInheritsGlobalDefaultCredentials(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+
+	_, err := svc.UpdateDefaultCredentials(ctx, device.DefaultCredentialsInput{
+		SSHPort:        2222,
+		SSHUser:        "klipper",
+		AuthType:       device.AuthPassword,
+		Password:       "secret-pass",
+		VNCPort:        5902,
+		X11Display:     ":1",
+		XauthorityPath: "/home/klipper/.Xauthority",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Omitted credential fields should inherit global default credentials.
+	v1, err := svc.CreateDevice(ctx, device.DeviceInput{
+		Name: "Inherited-Printer",
+		Host: "10.0.0.51",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1.Device.SSHUser != "klipper" || v1.Device.SSHPort != 2222 || v1.Device.AuthType != device.AuthPassword || v1.Device.VNCPort != 5902 || v1.Device.X11Display != ":1" || v1.Device.XauthorityPath != "/home/klipper/.Xauthority" {
+		t.Fatalf("expected inherited defaults, got %+v", v1.Device)
+	}
+
+	// Explicit custom SSHUser should preserve its own /home/<user>/.Xauthority fallback when xauthority_path is omitted.
+	v2, err := svc.CreateDevice(ctx, device.DeviceInput{
+		Name:    "CustomUser-Printer",
+		Host:    "10.0.0.52",
+		SSHUser: "pi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.Device.SSHUser != "pi" || v2.Device.XauthorityPath != "/home/pi/.Xauthority" || v2.Device.VNCPort != 5902 {
+		t.Fatalf("expected custom user xauthority + inherited VNC port, got %+v", v2.Device)
+	}
+}

@@ -19,7 +19,17 @@ const sshPort = ref(22)
 const task = ref<ScanTask | null>(null)
 const selectedHosts = ref<string[]>([])
 const adding = ref(false)
+const batchGroupName = ref('局域网发现')
+const sshUserOverride = ref('')
+const vncPortOverride = ref<number | null>(null)
 let pollTimer: number | null = null
+
+const activeDefaultsLabel = computed(() => {
+  const def = store.defaultCredentials
+  if (!def) return '尚未加载全局默认凭据（后端将自动套用当前默认配置）'
+  const authLabel = def.auth_type === 'password' ? '密码认证' : def.auth_type === 'agent' ? 'SSH Agent' : 'SSH 私钥'
+  return `用户 ${def.ssh_user || 'anisoprint'} · 端口 ${def.ssh_port || 22} · ${authLabel} · VNC ${def.vnc_port || 5900}`
+})
 
 const subnetOptions = computed(() =>
   subnets.value.map((s) => ({
@@ -40,6 +50,12 @@ watch(
       stopPoll()
       return
     }
+    if (!store.defaultCredentials) {
+      await store.loadDefaultCredentials().catch(() => {})
+    }
+    if (store.defaultCredentials?.ssh_port) {
+      sshPort.value = store.defaultCredentials.ssh_port
+    }
     try {
       const res = await api.listSubnets()
       subnets.value = res.subnets ?? []
@@ -50,6 +66,7 @@ watch(
       // ignore
     }
   },
+  { immediate: true },
 )
 
 watch(
@@ -125,18 +142,23 @@ async function addSelected() {
     for (const host of selectedHosts.value) {
       const cand = task.value.candidates.find((c) => c.host === host)
       if (!cand) continue
+      const def = store.defaultCredentials
+      const effectiveUser = sshUserOverride.value.trim() || def?.ssh_user || ''
+      const effectiveAuth = def?.auth_type || undefined
+      const effectiveVncPort = vncPortOverride.value && vncPortOverride.value > 0 ? vncPortOverride.value : def?.vnc_port || 0
+      const useInheritedXauth = !sshUserOverride.value.trim() || sshUserOverride.value.trim() === def?.ssh_user
       await store.createDevice({
         name: cand.hostname || `Printer-${cand.host.split('.').pop()}`,
         host: cand.host,
-        ssh_port: cand.ssh_port,
-        ssh_user: 'anisoprint',
-        auth_type: 'key',
-        ssh_key_path: '',
-        vnc_port: 5900,
-        x11_display: ':0',
-        xauthority_path: '/home/anisoprint/.Xauthority',
+        ssh_port: cand.ssh_port || def?.ssh_port || 0,
+        ssh_user: effectiveUser,
+        auth_type: effectiveAuth ?? 'key',
+        ssh_key_path: effectiveAuth === 'key' ? (def?.ssh_key_path || '') : '',
+        vnc_port: effectiveVncPort,
+        x11_display: def?.x11_display || '',
+        xauthority_path: useInheritedXauth ? (def?.xauthority_path || '') : '',
         use_noxdamage: true,
-        group_name: '局域网发现',
+        group_name: batchGroupName.value.trim() || '局域网发现',
         notes: cand.ssh_banner || '',
         sort_order: 0,
         ai_mode: 'READ_ONLY',
@@ -207,8 +229,17 @@ const columns: DataTableColumns<CandidateDevice> = [
     @update:show="emit('update:show', $event)"
   >
     <NAlert type="info" :bordered="false" style="margin-bottom: 12px">
-      仅扫描您授权管理的网段。TCP/SSH 端口开放仅代表候选主机，平台不会批量尝试任何默认密码。
+      <div>仅扫描您授权管理的网段。TCP/SSH 端口开放仅代表候选主机，平台不会批量尝试任何默认密码。</div>
+      <div style="margin-top: 4px; font-size: 12px; opacity: 0.9">
+        当前全局默认凭据：{{ activeDefaultsLabel }}
+      </div>
     </NAlert>
+
+    <NSpace align="center" style="margin-bottom: 10px" wrap>
+      <NInput v-model:value="batchGroupName" size="small" placeholder="导入分组（默认：局域网发现）" style="width: 170px" />
+      <NInput v-model:value="sshUserOverride" size="small" placeholder="覆盖 SSH 用户（留空继承默认）" style="width: 210px" />
+      <NInputNumber v-model:value="vncPortOverride" size="small" :min="1" :max="65535" placeholder="覆盖 VNC 端口" style="width: 150px" />
+    </NSpace>
 
     <NSpace align="center" style="margin-bottom: 12px" wrap>
       <NSelect
