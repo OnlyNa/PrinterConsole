@@ -474,4 +474,92 @@ describe('console store', () => {
     expect(store.devices[0].status.control_mode).toBe('WEB_CONTROL')
     expect(store.isMyControl(store.devices[0].status)).toBe(true)
   })
+
+  it('excludes sensitive commands from terminal history, supports clearing history, and syncs header on device switch', async () => {
+    let latestSocket: any = null
+    class MockWebSocket {
+      static OPEN = 1
+      static CONNECTING = 0
+      readyState = 1
+      onmessage: ((ev: MessageEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: (() => void) | null = null
+      constructor(public url: string) {
+        latestSocket = this
+      }
+      send() {}
+      close() {
+        this.readyState = 3
+      }
+    }
+    vi.stubGlobal('WebSocket', MockWebSocket)
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+
+    const v1 = makeView('dev-a', 'East-01')
+    v1.device.host = '192.168.10.10'
+    const v2 = makeView('dev-b', 'West-02')
+    v2.device.host = '192.168.10.20'
+    v2.device.ssh_user = 'klipper'
+
+    const { ref } = await import('vue')
+    const currentView = ref(v1)
+    const app = createApp({
+      components: { DeviceTerminalPanel },
+      setup: () => ({ currentView }),
+      template: '<DeviceTerminalPanel :dev-view="currentView" session-id="tab-1" />',
+    })
+    app.use(pinia)
+    app.mount(host)
+
+    latestSocket.onmessage({
+      data: JSON.stringify({ type: 'init', cwd: '/home/anisoprint', ssh_user: 'anisoprint', host: '192.168.10.10' }),
+    })
+    await nextTick()
+    expect(host.textContent).toContain('East-01')
+    expect(host.textContent).toContain('anisoprint@192.168.10.10')
+
+    const input = host.querySelector('.term-input') as HTMLInputElement
+    for (const cmd of [
+      'df -h',
+      'curl -H "Authorization: Bearer super-secret-token" http://localhost/mcp',
+      'echo mysecret | sudo -S systemctl restart klipper',
+      'export API_TOKEN=abc12345',
+    ]) {
+      input.value = cmd
+      input.dispatchEvent(new Event('input'))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await nextTick()
+    }
+
+    const stored = localStorage.getItem('pc-term-history:dev-a') || ''
+    expect(stored).toContain('df -h')
+    expect(stored).not.toContain('super-secret-token')
+    expect(stored).not.toContain('mysecret')
+    expect(stored).not.toContain('abc12345')
+
+    // Switch device -> header immediately shows West-02 & klipper@192.168.10.20 (no stale dev-a info)
+    currentView.value = v2
+    await nextTick()
+    expect(host.textContent).toContain('West-02')
+    expect(host.textContent).toContain('klipper@192.168.10.20')
+
+    // Clear history on dev-a
+    currentView.value = v1
+    await nextTick()
+    const clearHistBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('清空历史'),
+    ) as HTMLButtonElement
+    expect(clearHistBtn).toBeTruthy()
+    clearHistBtn.click()
+    await nextTick()
+    expect(localStorage.getItem('pc-term-history:dev-a')).toBeNull()
+
+    app.unmount()
+    host.remove()
+    vi.unstubAllGlobals()
+  })
 })

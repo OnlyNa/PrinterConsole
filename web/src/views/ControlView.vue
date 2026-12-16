@@ -357,6 +357,7 @@ onBeforeUnmount(() => {
         />
         <div class="terminal-pane" :style="{ '--term-width': `${terminalWidth}px` }">
           <DeviceTerminalPanel
+            :key="devView.device.id"
             :dev-view="devView"
             :session-id="store.tabSessionId"
             @close="terminalOpen = false"

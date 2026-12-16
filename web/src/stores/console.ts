@@ -404,6 +404,11 @@ export const useConsoleStore = defineStore('console', () => {
     delete rememberedStreams.value[id]
     delete manualDisconnected.value[id]
     saveStreamPrefs()
+    try {
+      localStorage.removeItem(`pc-term-history:${id}`)
+    } catch {
+      // ignore
+    }
     delete heldLeases.value[id]
     await api.deleteDevice(id)
     devices.value = devices.value.filter((v) => v.device.id !== id)

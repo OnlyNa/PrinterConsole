@@ -24,6 +24,22 @@ interface TerminalEntry {
 
 const MAX_LINES = 5000
 const MAX_HISTORY = 100
+const HISTORY_ENABLED_KEY = 'pc-term-history-enabled'
+
+const SENSITIVE_PATTERNS: RegExp[] = [
+  /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[:=]/i,
+  /\bauthorization\s*:\s*bearer\b/i,
+  /\bbearer\s+[a-z0-9._-]{6,}/i,
+  /\bsshpass\b/i,
+  /\bsudo\s+-[a-z]*S\b/i,
+  /\|\s*sudo\b/i,
+  /\bcurl\b[^\n]*\s(-u|--user)\s+/i,
+  /\bexport\s+[A-Z0-9_]*(PASS|TOKEN|SECRET|KEY)[A-Z0-9_]*=/i,
+]
+
+function isSensitiveCommand(cmd: string): boolean {
+  return SENSITIVE_PATTERNS.some((re) => re.test(cmd))
+}
 
 const PRESETS: TerminalPreset[] = [
   { label: '服务状态', command: 'systemctl status klipper moonraker --no-pager' },
@@ -57,6 +73,9 @@ const followScroll = ref(true)
 const history = ref<string[]>([])
 const historyIndex = ref(-1)
 const draftBeforeHistory = ref('')
+const historyEnabled = ref(localStorage.getItem(HISTORY_ENABLED_KEY) !== 'false')
+const historyNotice = ref('')
+let historyNoticeTimer: number | null = null
 
 const outputRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLInputElement | null>(null)
@@ -100,9 +119,50 @@ function loadHistory(deviceId: string) {
   draftBeforeHistory.value = ''
 }
 
+function setHistoryNotice(msg: string) {
+  historyNotice.value = msg
+  if (historyNoticeTimer !== null) {
+    clearTimeout(historyNoticeTimer)
+    historyNoticeTimer = null
+  }
+  if (msg) {
+    historyNoticeTimer = window.setTimeout(() => {
+      historyNotice.value = ''
+      historyNoticeTimer = null
+    }, 4000)
+  }
+}
+
+function toggleHistoryEnabled() {
+  historyEnabled.value = !historyEnabled.value
+  try {
+    localStorage.setItem(HISTORY_ENABLED_KEY, historyEnabled.value ? 'true' : 'false')
+  } catch {
+    // ignore
+  }
+  setHistoryNotice(historyEnabled.value ? '已开启命令历史记录' : '已关闭命令历史记录（新命令不写入本地）')
+}
+
+function clearHistory() {
+  history.value = []
+  historyIndex.value = -1
+  draftBeforeHistory.value = ''
+  try {
+    localStorage.removeItem(historyStorageKey(props.devView.device.id))
+  } catch {
+    // ignore
+  }
+  setHistoryNotice('已清空当前设备命令历史')
+}
+
 function pushHistory(cmd: string) {
   const trimmed = cmd.trim()
   if (!trimmed) return
+  if (!historyEnabled.value) return
+  if (isSensitiveCommand(trimmed)) {
+    setHistoryNotice('检测到敏感参数，该命令未写入本地历史')
+    return
+  }
   const deduped = [trimmed, ...history.value.filter((item) => item !== trimmed)].slice(0, MAX_HISTORY)
   history.value = deduped
   historyIndex.value = -1
@@ -398,6 +458,10 @@ watch(
     entries.value = []
     commandInput.value = ''
     cwd.value = '~'
+    remoteUser.value = ''
+    remoteHost.value = ''
+    followScroll.value = true
+    historyNotice.value = ''
     loadHistory(id)
     connectSocket()
   },
@@ -409,6 +473,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (historyNoticeTimer !== null) {
+    clearTimeout(historyNoticeTimer)
+    historyNoticeTimer = null
+  }
   disconnectSocket()
 })
 </script>
@@ -418,18 +486,32 @@ onBeforeUnmount(() => {
     <div class="term-head">
       <div class="term-head-left">
         <span class="term-dot" :class="[connState, { running: isRunning }]" />
-        <span class="term-title">命令行</span>
+        <span class="term-title" :title="devView.device.name">{{ devView.device.name }}</span>
         <span class="term-host mono truncate">
           {{ remoteUser || devView.device.ssh_user }}@{{ remoteHost || devView.device.host }}
         </span>
       </div>
       <div class="term-head-actions">
         <span class="term-state-badge">{{ statusLabel }}</span>
+        <button
+          type="button"
+          class="term-icon-btn"
+          :class="{ active: historyEnabled }"
+          title="切换是否在本地保存命令历史"
+          @click="toggleHistoryEnabled"
+        >
+          {{ historyEnabled ? '历史:开' : '历史:关' }}
+        </button>
+        <button type="button" class="term-icon-btn" title="清空已保存的本地命令历史" @click="clearHistory">
+          清空历史
+        </button>
         <button type="button" class="term-icon-btn" title="清屏 (Ctrl+L)" @click="clearOutput">清屏</button>
         <button type="button" class="term-icon-btn" title="重新连接 SSH 终端" @click="connectSocket">重连</button>
         <button type="button" class="term-icon-btn" title="收起命令行面板" @click="emit('close')">关闭</button>
       </div>
     </div>
+
+    <div v-if="historyNotice" class="term-notice-bar">{{ historyNotice }}</div>
 
     <div class="term-presets">
       <button
@@ -579,7 +661,10 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 600;
   color: var(--pc-text);
-  flex-shrink: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .term-host {
@@ -620,6 +705,19 @@ onBeforeUnmount(() => {
   color: var(--pc-text);
   border-color: var(--pc-border-strong);
   background: var(--pc-hover);
+}
+.term-icon-btn.active {
+  color: var(--pc-green);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.term-notice-bar {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--pc-amber);
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.25);
 }
 
 .term-presets {
