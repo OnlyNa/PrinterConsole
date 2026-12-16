@@ -127,7 +127,7 @@ func TestExportLogsViaMoonrakerHTTPFallback(t *testing.T) {
 
 func TestMoonrakerBaseURLRoutePrefix(t *testing.T) {
 	dev := &device.Device{
-		Host:          "192.168.1.50",
+		Host:                 "192.168.1.50",
 		MoonrakerPort:        7125,
 		MoonrakerRoutePrefix: "printer2",
 	}

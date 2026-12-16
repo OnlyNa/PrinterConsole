@@ -10,7 +10,7 @@ import LogExportDrawer from '../components/LogExportDrawer.vue'
 import SettingsView from '../views/SettingsView.vue'
 import DevicesView from '../views/DevicesView.vue'
 import { useConsoleStore } from '../stores/console'
-import type { DeviceView } from '../types'
+import type { DeviceView, DiscoveredDeviceRecord, DiscoveryServiceStatus } from '../types'
 
 vi.mock('@novnc/novnc', () => ({
   default: class extends EventTarget {
@@ -899,44 +899,58 @@ describe('console store', () => {
     host.remove()
   })
 
+function makeDiscovered(id: string, overrides: Partial<DiscoveredDeviceRecord> = {}): DiscoveredDeviceRecord {
+  return {
+    discovery_id: id,
+    service_name: `sk3-${id}`,
+    hostname: `${id}.local`,
+    primary_ip: '192.168.1.10',
+    ipv4_addresses: ['192.168.1.10'],
+    ipv6_addresses: [],
+    port: 7125,
+    discovery_source: 'mdns',
+    moonraker_reachable: true,
+    moonraker_auth_required: false,
+    discovery_state: 'DISCOVERED',
+    network_state: 'ONLINE',
+    identity_conflict: false,
+    ttl: 120,
+    first_seen: new Date().toISOString(),
+    last_seen: new Date().toISOString(),
+    ...overrides,
+  }
+}
+
+const dummyDiscoveryStatus: DiscoveryServiceStatus = {
+  running: true,
+  enabled: true,
+  auto_connect_authorized: false,
+  active_interfaces: [],
+  discovered_total: 0,
+  unmanaged_count: 0,
+  conflict_count: 0,
+}
+
   it('keeps discovery counts decoupled from searchQuery and clarifies record units', () => {
     const pinia = createPinia()
     const store = useConsoleStore(pinia)
     store.discoveredDevices = [
-      {
-        discovery_id: 'd1',
-        service_name: 'sk3-alpha',
-        hostname: 'alpha.local',
-        primary_ip: '192.168.1.10',
-        all_ips: ['192.168.1.10'],
-        moonraker_port: 7125,
-        moonraker_url: 'http://192.168.1.10:7125',
-        mac_address: 'aa:bb:cc:dd:ee:01',
-        network_state: 'ONLINE',
-      },
-      {
-        discovery_id: 'd2',
+      makeDiscovered('d1', { service_name: 'sk3-alpha', hostname: 'alpha.local', mac_address: 'aa:bb:cc:dd:ee:01' }),
+      makeDiscovered('d2', {
         service_name: 'sk3-beta',
         hostname: 'beta.local',
         primary_ip: '192.168.1.11',
-        all_ips: ['192.168.1.11'],
-        moonraker_port: 7125,
-        moonraker_url: 'http://192.168.1.11:7125',
+        ipv4_addresses: ['192.168.1.11'],
         mac_address: 'aa:bb:cc:dd:ee:02',
-        network_state: 'ONLINE',
-        identity_conflict: 'conflict',
-      },
-      {
-        discovery_id: 'd3',
+        identity_conflict: true,
+      }),
+      makeDiscovered('d3', {
         service_name: 'sk3-managed',
         hostname: 'gamma.local',
         primary_ip: '192.168.1.12',
-        all_ips: ['192.168.1.12'],
-        moonraker_port: 7125,
-        moonraker_url: 'http://192.168.1.12:7125',
+        ipv4_addresses: ['192.168.1.12'],
         managed_device_id: 'dev-1',
-        network_state: 'ONLINE',
-      },
+      }),
     ]
 
     store.searchQuery = 'alpha'
@@ -964,22 +978,27 @@ describe('console store', () => {
     const startScanSpy = vi.spyOn(api, 'startScan').mockResolvedValue({
       task_id: 'scan-1',
       cidr: '192.168.1.0/24',
-      status: 'done',
+      ssh_port: 2222,
+      status: 'completed',
       scanned: 1,
       total: 1,
+      started_at: new Date().toISOString(),
       candidates: [
         {
           host: '192.168.1.88',
           ssh_port: 2222,
           hostname: 'printer-88',
           ssh_banner: 'SSH-2.0-OpenSSH',
+          reachable: true,
         },
       ],
     })
     const createSpy = vi.spyOn(api, 'createDevice').mockResolvedValue(makeView('dev-88', 'printer-88'))
     const listDevSpy = vi.spyOn(api, 'listDevices').mockResolvedValue({ devices: [makeView('dev-88', 'printer-88')] })
-    const listDiscSpy = vi.spyOn(api, 'listDiscoveredDevices').mockResolvedValue({ devices: [] })
-    const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue(store.defaultCredentials)
+    const listDiscSpy = vi
+      .spyOn(api, 'listDiscoveredDevices')
+      .mockResolvedValue({ devices: [], status: dummyDiscoveryStatus })
+    const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue(store.defaultCredentials!)
 
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -1037,30 +1056,20 @@ describe('console store', () => {
     const pinia = createPinia()
     const store = useConsoleStore(pinia)
     store.discoveredDevices = [
-      {
-        discovery_id: 'd-ok',
+      makeDiscovered('d-ok', {
         service_name: 'sk3-ok',
         hostname: 'ok.local',
         primary_ip: '192.168.1.31',
-        all_ips: ['192.168.1.31'],
-        port: 7125,
-        moonraker_port: 7125,
-        moonraker_url: 'http://192.168.1.31:7125',
+        ipv4_addresses: ['192.168.1.31'],
         mac_address: 'aa:bb:cc:dd:ee:31',
-        network_state: 'ONLINE',
-      },
-      {
-        discovery_id: 'd-fail',
+      }),
+      makeDiscovered('d-fail', {
         service_name: 'sk3-fail',
         hostname: 'fail.local',
         primary_ip: '192.168.1.32',
-        all_ips: ['192.168.1.32'],
-        port: 7125,
-        moonraker_port: 7125,
-        moonraker_url: 'http://192.168.1.32:7125',
+        ipv4_addresses: ['192.168.1.32'],
         mac_address: 'aa:bb:cc:dd:ee:32',
-        network_state: 'ONLINE',
-      },
+      }),
     ]
 
     let failAttempt = 0
@@ -1072,7 +1081,9 @@ describe('console store', () => {
       return makeView(`dev-${id}`, id === 'd-ok' ? 'ok' : 'fail')
     })
     const listDevSpy = vi.spyOn(api, 'listDevices').mockResolvedValue({ devices: [] })
-    const listDiscSpy = vi.spyOn(api, 'listDiscoveredDevices').mockResolvedValue({ devices: store.discoveredDevices })
+    const listDiscSpy = vi
+      .spyOn(api, 'listDiscoveredDevices')
+      .mockResolvedValue({ devices: store.discoveredDevices, status: dummyDiscoveryStatus })
     const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue({
       ssh_port: 22,
       ssh_user: 'anisoprint',
