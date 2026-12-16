@@ -673,7 +673,7 @@ function handleMoreAction(key: string) {
   flex-shrink: 0;
   padding: 0 5px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-amber);
   background: rgba(245, 158, 11, 0.14);
 }
@@ -696,7 +696,7 @@ function handleMoreAction(key: string) {
   white-space: nowrap;
 }
 .device-dims {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
 }
 .card-actions {
@@ -716,7 +716,7 @@ function handleMoreAction(key: string) {
   border: 1px solid var(--pc-border);
   background: var(--pc-surface);
   color: var(--pc-text);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -848,7 +848,7 @@ function handleMoreAction(key: string) {
   font-size: 12px;
 }
 .inline-install-msg {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
   word-break: break-word;
 }
@@ -863,7 +863,7 @@ function handleMoreAction(key: string) {
   z-index: 3;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 500;
   background: rgba(15, 23, 42, 0.78);
   border: 1px solid rgba(245, 158, 11, 0.45);

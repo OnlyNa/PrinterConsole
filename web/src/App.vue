@@ -561,7 +561,7 @@ function selectGridCols(cols: 2 | 3 | 4) {
   font-weight: 500;
 }
 .seg-cnt {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   opacity: 0.85;
 }
 .dot {
@@ -611,7 +611,7 @@ function selectGridCols(cols: 2 | 3 | 4) {
   border-radius: 5px;
   background: var(--pc-surface-alt);
   border: 1px solid var(--pc-border);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 600;
 }
 .quiet-btn {
@@ -731,7 +731,7 @@ function selectGridCols(cols: 2 | 3 | 4) {
   overflow-y: auto;
 }
 .group-title {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
   padding: 0 8px 4px;
 }
@@ -766,7 +766,7 @@ function selectGridCols(cols: 2 | 3 | 4) {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   width: 100%;
   text-align: left;
   color: inherit;

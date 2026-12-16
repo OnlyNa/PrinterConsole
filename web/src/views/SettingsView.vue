@@ -1069,7 +1069,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
 }
 
 .seg-count {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1238,7 +1238,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
 }
 
 .tele-label {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
 }
 

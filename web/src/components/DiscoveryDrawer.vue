@@ -432,7 +432,7 @@ async function retryFailedBatch() {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
 }
 .disc-conflict-msg {

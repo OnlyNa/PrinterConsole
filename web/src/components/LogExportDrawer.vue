@@ -297,7 +297,7 @@ async function handlePreviewOne(relPath: string) {
   font-weight: 600;
 }
 .head-sub {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 400;
   color: var(--pc-muted);
 }
@@ -335,11 +335,11 @@ async function handlePreviewOne(relPath: string) {
   font-size: 12px;
 }
 .scope-badge {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-green);
 }
 .scope-desc {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
   line-height: 1.45;
 }
@@ -358,7 +358,7 @@ async function handlePreviewOne(relPath: string) {
   font-size: 12px;
 }
 .prog-bytes {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
 }
 .section-label {
@@ -403,7 +403,7 @@ async function handlePreviewOne(relPath: string) {
   white-space: nowrap;
 }
 .file-size {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
   flex-shrink: 0;
 }
@@ -418,7 +418,7 @@ async function handlePreviewOne(relPath: string) {
   border-radius: 8px;
   background: var(--pc-surface-alt);
   border: 1px solid var(--pc-border);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   line-height: 1.5;
   max-height: 220px;
   overflow: auto;

@@ -671,7 +671,7 @@ onBeforeUnmount(() => {
 }
 
 .term-host {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
 }
 
@@ -689,7 +689,7 @@ onBeforeUnmount(() => {
 }
 
 .term-state-badge {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
   margin-right: 4px;
 }
@@ -701,7 +701,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--pc-border);
   background: var(--pc-surface);
   color: var(--pc-muted);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   cursor: pointer;
 }
 .term-icon-btn:hover {
@@ -741,7 +741,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--pc-border);
   background: var(--pc-surface-alt);
   color: var(--pc-muted);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
@@ -772,7 +772,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(248, 113, 113, 0.45);
   background: transparent;
   color: var(--pc-red);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   cursor: pointer;
 }
 
@@ -795,7 +795,7 @@ onBeforeUnmount(() => {
 }
 .term-empty-sub {
   margin-top: 4px;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   opacity: 0.85;
 }
 
@@ -826,7 +826,7 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 .term-cmd-cwd {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 400;
   color: #717887;
   flex-shrink: 0;
@@ -851,7 +851,7 @@ onBeforeUnmount(() => {
 }
 .foot-tag {
   display: inline-block;
-  font-size: 10px;
+  font-size: var(--pc-fs-meta);
   padding: 1px 6px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.06);
@@ -881,7 +881,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(255, 255, 255, 0.2);
   background: rgba(19, 22, 28, 0.92);
   color: #f4f4f5;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   cursor: pointer;
 }
 
@@ -900,7 +900,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-green);
   flex-shrink: 0;
 }

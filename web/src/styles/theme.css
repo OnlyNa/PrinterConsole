@@ -1,3 +1,11 @@
+:root {
+  --pc-fs-title: 18px;
+  --pc-fs-section: 15px;
+  --pc-fs-body: 14px;
+  --pc-fs-control: 13px;
+  --pc-fs-meta: 12px;
+}
+
 :root[data-theme='dark'] {
   --pc-bg: #090a0d;
   --pc-sidebar: #0e1015;
@@ -45,6 +53,8 @@ body,
   background: var(--pc-bg);
   color: var(--pc-text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: var(--pc-fs-body);
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 

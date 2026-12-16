@@ -638,7 +638,7 @@ onBeforeUnmount(() => {
   height: 24px;
   padding: 0 10px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 500;
   border: 1px solid var(--pc-border);
 }
@@ -676,7 +676,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(248, 113, 113, 0.4);
   background: rgba(248, 113, 113, 0.16);
   color: var(--pc-red);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 600;
   cursor: pointer;
 }
@@ -705,7 +705,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(52, 211, 153, 0.35);
   background: rgba(52, 211, 153, 0.14);
   color: var(--pc-green);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 500;
   cursor: pointer;
 }
