@@ -222,11 +222,14 @@ function handleHostKeyDetails(code: string | undefined, details: unknown) {
       : null
   )
   if (challenge) {
-    store.hostKeyPrompt = {
-      deviceId: props.devView.device.id,
-      deviceName: props.devView.device.name,
-      challenge,
-    }
+    store.enqueueHostKeyPrompt(
+      {
+        deviceId: props.devView.device.id,
+        deviceName: props.devView.device.name,
+        challenge,
+      },
+      true,
+    )
   }
 }
 

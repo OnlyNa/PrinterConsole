@@ -62,7 +62,12 @@ export const useConsoleStore = defineStore('console', () => {
   const tabSessionId = getTabSessionId()
 
   // Shared modal states for HostKey confirmation and VNC install consent.
-  const hostKeyPrompt = ref<{ deviceId: string; deviceName: string; challenge: HostKeyChallenge } | null>(null)
+  const hostKeyQueue = ref<Array<{ deviceId: string; deviceName: string; challenge: HostKeyChallenge }>>([])
+  const hostKeyMismatches = ref<Array<{ deviceId: string; deviceName: string; challenge: HostKeyChallenge }>>([])
+  const hostKeyModalVisible = ref(false)
+  const hostKeyPrompt = computed(
+    () => (hostKeyModalVisible.value ? hostKeyMismatches.value[0] ?? hostKeyQueue.value[0] ?? null : null),
+  )
   const vncInstallPrompt = ref<{ deviceId: string; deviceName: string } | null>(null)
   const defaultCredentials = ref<DefaultCredentialsConfig | null>(null)
   const latestScanTask = ref<ScanTask | null>(null)
@@ -365,6 +370,18 @@ export const useConsoleStore = defineStore('console', () => {
     if (idx >= 0) {
       devices.value[idx] = { ...devices.value[idx], status }
       reconcileAutoStream(devices.value[idx])
+      if (status.host_key_challenge) {
+        enqueueHostKeyPrompt(
+          {
+            deviceId: status.device_id,
+            deviceName: devices.value[idx].device.name,
+            challenge: status.host_key_challenge,
+          },
+          false,
+        )
+      } else {
+        resolveHostKeyPrompt(status.device_id)
+      }
     }
     if (status.control_mode !== 'WEB_CONTROL' || status.control_lease?.owner_type !== 'web') {
       delete heldLeases.value[status.device_id]
@@ -506,13 +523,82 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
+  function enqueueHostKeyPrompt(
+    item: { deviceId: string; deviceName: string; challenge: HostKeyChallenge },
+    openModal = true,
+  ) {
+    const targetList = item.challenge.mismatch ? hostKeyMismatches : hostKeyQueue
+    const otherList = item.challenge.mismatch ? hostKeyQueue : hostKeyMismatches
+    otherList.value = otherList.value.filter((x) => x.deviceId !== item.deviceId)
+
+    const existingIdx = targetList.value.findIndex((x) => x.deviceId === item.deviceId)
+    if (existingIdx >= 0) {
+      targetList.value[existingIdx] = item
+      if (openModal && existingIdx > 0) {
+        const [moved] = targetList.value.splice(existingIdx, 1)
+        targetList.value.unshift(moved)
+      }
+    } else if (openModal && targetList.value.length === 0) {
+      targetList.value.push(item)
+    } else if (openModal) {
+      targetList.value.push(item)
+    } else {
+      targetList.value.push(item)
+    }
+
+    if (openModal) {
+      hostKeyModalVisible.value = true
+    }
+  }
+
+  function resolveHostKeyPrompt(deviceId: string) {
+    hostKeyQueue.value = hostKeyQueue.value.filter((x) => x.deviceId !== deviceId)
+    hostKeyMismatches.value = hostKeyMismatches.value.filter((x) => x.deviceId !== deviceId)
+    if (hostKeyQueue.value.length === 0 && hostKeyMismatches.value.length === 0) {
+      hostKeyModalVisible.value = false
+    }
+  }
+
+  function skipCurrentHostKeyPrompt() {
+    const cur = hostKeyPrompt.value
+    if (!cur) return
+    if (cur.challenge.mismatch) {
+      if (hostKeyMismatches.value.length > 1) {
+        const first = hostKeyMismatches.value.shift()
+        if (first) hostKeyMismatches.value.push(first)
+      } else {
+        hostKeyModalVisible.value = false
+      }
+      return
+    }
+    if (hostKeyQueue.value.length > 1) {
+      const first = hostKeyQueue.value.shift()
+      if (first) hostKeyQueue.value.push(first)
+    } else {
+      hostKeyModalVisible.value = false
+    }
+  }
+
+  function closeHostKeyModal() {
+    hostKeyModalVisible.value = false
+  }
+
+  function openHostKeyQueue() {
+    if (hostKeyMismatches.value.length > 0 || hostKeyQueue.value.length > 0) {
+      hostKeyModalVisible.value = true
+    }
+  }
+
   function inspectStatusForPrompts(view: DeviceView, status: DeviceStatus) {
     if (status.host_key_challenge) {
-      hostKeyPrompt.value = {
-        deviceId: view.device.id,
-        deviceName: view.device.name,
-        challenge: status.host_key_challenge,
-      }
+      enqueueHostKeyPrompt(
+        {
+          deviceId: view.device.id,
+          deviceName: view.device.name,
+          challenge: status.host_key_challenge,
+        },
+        true,
+      )
       return
     }
   }
@@ -777,6 +863,14 @@ export const useConsoleStore = defineStore('console', () => {
     heldLeases,
     tabSessionId,
     hostKeyPrompt,
+    hostKeyQueue,
+    hostKeyMismatches,
+    hostKeyModalVisible,
+    enqueueHostKeyPrompt,
+    resolveHostKeyPrompt,
+    skipCurrentHostKeyPrompt,
+    closeHostKeyModal,
+    openHostKeyQueue,
     vncInstallPrompt,
     defaultCredentials,
     latestScanTask,

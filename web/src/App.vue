@@ -434,8 +434,8 @@ function selectGridCols(cols: 2 | 3 | 4) {
         <DiscoveryModal v-model:show="showDiscoveryModal" />
         <HostKeyModal
           :prompt="store.hostKeyPrompt"
-          @close="store.hostKeyPrompt = null"
-          @trusted="(id) => store.connectStream(id).catch(() => {})"
+          @close="store.closeHostKeyModal()"
+          @skip="store.skipCurrentHostKeyPrompt()"
         />
       </div>
     </NMessageProvider>

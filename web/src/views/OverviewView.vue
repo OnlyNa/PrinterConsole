@@ -139,11 +139,14 @@ async function handleTakeover(id: string) {
 
 function handleConfirmHostKey(view: DeviceView) {
   if (view.status.host_key_challenge) {
-    store.hostKeyPrompt = {
-      deviceId: view.device.id,
-      deviceName: view.device.name,
-      challenge: view.status.host_key_challenge,
-    }
+    store.enqueueHostKeyPrompt(
+      {
+        deviceId: view.device.id,
+        deviceName: view.device.name,
+        challenge: view.status.host_key_challenge,
+      },
+      true,
+    )
   }
 }
 
@@ -283,6 +286,15 @@ function toggleFullscreen() {
       <span v-if="store.attentionBreakdown.installing > 0" class="att-installing">
         后台安装服务中 {{ store.attentionBreakdown.installing }} 台
       </span>
+      <NButton
+        v-if="store.hostKeyQueue.length + store.hostKeyMismatches.length > 0"
+        size="tiny"
+        type="warning"
+        secondary
+        @click="store.openHostKeyQueue()"
+      >
+        逐台确认指纹 ({{ store.hostKeyQueue.length + store.hostKeyMismatches.length }})
+      </NButton>
     </div>
 
     <div v-if="store.filteredDevices.length === 0" class="empty-wrap">

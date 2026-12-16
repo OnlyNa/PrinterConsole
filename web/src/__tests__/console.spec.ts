@@ -652,4 +652,67 @@ describe('console store', () => {
     store.attentionCategory = 'security'
     expect(store.filteredDevices.map((v) => v.device.id)).toEqual(['d-sec'])
   })
+
+  it('queues multiple host key prompts without overwriting and separates mismatches', () => {
+    const store = useConsoleStore()
+    store.enqueueHostKeyPrompt(
+      {
+        deviceId: 'dev-1',
+        deviceName: 'SK3-01',
+        challenge: {
+          host_port: '192.168.1.10:22',
+          key_type: 'ssh-ed25519',
+          fingerprint_sha256: 'SHA256:aaa',
+          public_key_base64: 'AAA',
+          mismatch: false,
+        },
+      },
+      true,
+    )
+    store.enqueueHostKeyPrompt(
+      {
+        deviceId: 'dev-2',
+        deviceName: 'SK3-02',
+        challenge: {
+          host_port: '192.168.1.11:22',
+          key_type: 'ssh-ed25519',
+          fingerprint_sha256: 'SHA256:bbb',
+          public_key_base64: 'BBB',
+          mismatch: false,
+        },
+      },
+      true,
+    )
+    // Deduplicated queue preserves both devices
+    expect(store.hostKeyQueue).toHaveLength(2)
+    expect(store.hostKeyPrompt?.deviceId).toBe('dev-1')
+
+    // Skip rotates to dev-2 without dropping dev-1
+    store.skipCurrentHostKeyPrompt()
+    expect(store.hostKeyPrompt?.deviceId).toBe('dev-2')
+    expect(store.hostKeyQueue).toHaveLength(2)
+
+    // Mismatch is tracked separately and prioritized for explicit verification
+    store.enqueueHostKeyPrompt(
+      {
+        deviceId: 'dev-3',
+        deviceName: 'SK3-03',
+        challenge: {
+          host_port: '192.168.1.12:22',
+          key_type: 'ssh-ed25519',
+          fingerprint_sha256: 'SHA256:new',
+          expected_fingerprint: 'SHA256:old',
+          public_key_base64: 'CCC',
+          mismatch: true,
+        },
+      },
+      true,
+    )
+    expect(store.hostKeyMismatches).toHaveLength(1)
+    expect(store.hostKeyPrompt?.deviceId).toBe('dev-3')
+
+    store.resolveHostKeyPrompt('dev-3')
+    expect(store.hostKeyMismatches).toHaveLength(0)
+    expect(store.hostKeyPrompt?.deviceId).toBe('dev-2')
+  })
 })
