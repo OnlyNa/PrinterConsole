@@ -38,11 +38,16 @@ const emit = defineEmits<{
   (e: 'dimensions', w: number, h: number): void
   (e: 'first-frame', w: number, h: number): void
   (e: 'reconnect-meta', meta: ReconnectMeta | null): void
+  (e: 'zoom-change', percent: number): void
 }>()
 
 const stageRef = ref<HTMLElement | null>(null)
 const frozenFrameUrl = ref<string | null>(null)
+const panning = ref(false)
+const spacePressed = ref(false)
 let rfb: RFB | null = null
+let stageResizeObserver: ResizeObserver | null = null
+let panCleanup: (() => void) | null = null
 let reconnectTimer: number | null = null
 let metaTickTimer: number | null = null
 let reconnectAttempt = 0
@@ -289,7 +294,72 @@ function getMetrics() {
   return { connectCount, lastFirstFrameMs }
 }
 
-defineExpose({ connectNow, stopRetry, disconnect, capturePngDataUrl, blurInput, getMetrics })
+function updateZoomPercent() {
+  if (!props.scaleViewport) {
+    emit('zoom-change', 100)
+    return
+  }
+  const stage = stageRef.value
+  const canvas = stage?.querySelector('canvas') as HTMLCanvasElement | null
+  if (!stage || !canvas || canvas.width <= 0) return
+  const rect = canvas.getBoundingClientRect()
+  const renderedWidth = rect.width > 0 ? rect.width : stage.clientWidth
+  if (renderedWidth > 0) {
+    emit('zoom-change', Math.max(10, Math.round((renderedWidth / canvas.width) * 100)))
+  }
+}
+
+function resetPan() {
+  if (stageRef.value) {
+    stageRef.value.scrollLeft = 0
+    stageRef.value.scrollTop = 0
+  }
+}
+
+function onStagePointerDown(ev: PointerEvent) {
+  const stage = stageRef.value
+  if (!stage || props.scaleViewport) return
+  const canPan = props.viewOnly ? ev.button === 0 : ev.button === 1 || (ev.button === 0 && spacePressed.value)
+  if (!canPan) return
+  ev.preventDefault()
+  ev.stopPropagation()
+
+  panning.value = true
+  const startX = ev.clientX
+  const startY = ev.clientY
+  const startLeft = stage.scrollLeft
+  const startTop = stage.scrollTop
+
+  function onMove(moveEv: PointerEvent) {
+    if (!stageRef.value) return
+    stageRef.value.scrollLeft = startLeft - (moveEv.clientX - startX)
+    stageRef.value.scrollTop = startTop - (moveEv.clientY - startY)
+  }
+
+  function onUp() {
+    panning.value = false
+    panCleanup = null
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+  }
+
+  panCleanup?.()
+  panCleanup = onUp
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+}
+
+function onKeyDown(ev: KeyboardEvent) {
+  if (ev.code === 'Space') spacePressed.value = true
+}
+
+function onKeyUp(ev: KeyboardEvent) {
+  if (ev.code === 'Space') spacePressed.value = false
+}
+
+defineExpose({ connectNow, stopRetry, disconnect, capturePngDataUrl, blurInput, getMetrics, resetPan })
 
 watch(
   () => props.active,
@@ -317,6 +387,8 @@ watch(
   () => props.scaleViewport,
   (val) => {
     if (rfb) rfb.scaleViewport = val
+    if (val) resetPan()
+    window.setTimeout(updateZoomPercent, 20)
   },
 )
 
@@ -331,18 +403,34 @@ watch(
 )
 
 onMounted(() => {
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
+  if (typeof ResizeObserver !== 'undefined' && stageRef.value) {
+    stageResizeObserver = new ResizeObserver(() => updateZoomPercent())
+    stageResizeObserver.observe(stageRef.value)
+  }
   if (props.active) {
     connectNow()
   }
 })
 
 onBeforeUnmount(() => {
+  panCleanup?.()
+  stageResizeObserver?.disconnect()
+  stageResizeObserver = null
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keyup', onKeyUp)
   disconnect()
 })
 </script>
 
 <template>
-  <div ref="stageRef" class="vnc-stage" :class="{ interactive: !viewOnly }">
+  <div
+    ref="stageRef"
+    class="vnc-stage"
+    :class="{ interactive: !viewOnly, 'is-original-scale': !scaleViewport, 'is-panning': panning }"
+    @pointerdown="onStagePointerDown"
+  >
     <img v-if="frozenFrameUrl" :src="frozenFrameUrl" class="vnc-frozen-frame" alt="上一帧画面" />
   </div>
 </template>
@@ -373,6 +461,34 @@ onBeforeUnmount(() => {
 }
 .vnc-stage.interactive {
   cursor: crosshair;
+}
+.vnc-stage.is-original-scale {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+  cursor: grab;
+}
+.vnc-stage.is-original-scale.interactive {
+  cursor: crosshair;
+}
+.vnc-stage.is-original-scale.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+.vnc-stage.is-original-scale :deep(> div) {
+  width: auto !important;
+  height: auto !important;
+  min-width: 100%;
+  min-height: 100%;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.vnc-stage.is-original-scale :deep(canvas) {
+  max-width: none;
+  max-height: none;
+  width: auto !important;
+  height: auto !important;
+  object-fit: none;
 }
 .vnc-frozen-frame {
   position: absolute;

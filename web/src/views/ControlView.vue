@@ -20,6 +20,7 @@ const streamState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | '
 const streamDetail = ref('')
 const reconnectMeta = ref<ReconnectMeta | null>(null)
 const dims = ref<{ w: number; h: number } | null>(null)
+const zoomPercent = ref<number>(100)
 const acquiring = ref(false)
 const showReadOnlyHint = ref(false)
 let readOnlyHintTimer: number | null = null
@@ -331,7 +332,18 @@ onBeforeUnmount(() => {
             @update:value="(v: string) => handleSwitchDevice(v)"
           />
           <span class="ctrl-meta mono">{{ devView.device.host }}</span>
-          <span v-if="dims" class="ctrl-dims mono">{{ dims.w }}×{{ dims.h }}</span>
+          <span v-if="dims" class="ctrl-dims mono">
+            {{ dims.w }}×{{ dims.h }} · {{ scaleViewport ? `${zoomPercent}% 适应` : '100% 原尺寸' }}
+          </span>
+          <button
+            v-if="!scaleViewport"
+            type="button"
+            class="dock-btn-inline"
+            title="一键恢复适应窗口尺寸"
+            @click="scaleViewport = true"
+          >
+            适应窗口
+          </button>
         </div>
 
         <template v-if="hasMyControl">
@@ -483,6 +495,7 @@ onBeforeUnmount(() => {
           :compression-level="compressionLevel"
           @state="handleStreamState"
           @dimensions="(w, h) => (dims = { w, h })"
+          @zoom-change="(pct) => (zoomPercent = pct)"
           @reconnect-meta="(m) => (reconnectMeta = m)"
         />
         <div v-if="showReadOnlyHint && !hasMyControl && streamState === 'connected'" class="stage-banner">

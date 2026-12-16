@@ -297,4 +297,49 @@ describe('VncScreen reconnect lifecycle', () => {
     app.unmount()
     host.remove()
   })
+
+  it('toggles is-original-scale class and supports drag-to-pan in read-only 1:1 mode', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const scaleViewport = ref(true)
+    const zoomChanges: number[] = []
+
+    const app = createApp({
+      setup() {
+        return () =>
+          h(VncScreen, {
+            deviceId: 'dev-pan',
+            sessionId: 'tab-1',
+            active: true,
+            viewOnly: true,
+            scaleViewport: scaleViewport.value,
+            onZoomChange: (z: number) => zoomChanges.push(z),
+          })
+      },
+    })
+    app.mount(host)
+    await nextTick()
+
+    const stage = host.querySelector('.vnc-stage') as HTMLElement
+    expect(stage.classList.contains('is-original-scale')).toBe(false)
+
+    scaleViewport.value = false
+    await nextTick()
+    vi.advanceTimersByTime(30)
+
+    expect(stage.classList.contains('is-original-scale')).toBe(true)
+    expect(zoomChanges.at(-1)).toBe(100)
+
+    stage.scrollLeft = 40
+    stage.scrollTop = 30
+    stage.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 100, clientY: 100, bubbles: true }))
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 70, clientY: 85 }))
+    window.dispatchEvent(new PointerEvent('pointerup'))
+
+    expect(stage.scrollLeft).toBe(70)
+    expect(stage.scrollTop).toBe(45)
+
+    app.unmount()
+    host.remove()
+  })
 })
