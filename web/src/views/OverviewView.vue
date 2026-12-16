@@ -10,7 +10,12 @@ const emit = defineEmits<{ (e: 'add-device'): void }>()
 const store = useConsoleStore()
 const message = useMessage()
 const overviewRef = ref<HTMLElement | null>(null)
-const page = ref(1)
+const page = computed({
+  get: () => store.overviewPage,
+  set: (v: number) => {
+    store.overviewPage = v
+  },
+})
 const pageSize = 12
 const isFullscreen = ref(false)
 const searchDraft = ref(store.searchQuery)

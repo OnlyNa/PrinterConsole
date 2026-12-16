@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { api, eventsWsUrl, getTabSessionId } from '../api/client'
 import type {
   AttentionCategory,
@@ -47,6 +47,9 @@ export const useConsoleStore = defineStore('console', () => {
   const attentionCategory = ref<AttentionCategory>('all')
   const activeControlDeviceId = ref<string | null>(null)
   const controlAutoAcquire = ref(false)
+  const controlReturnContext = ref<{ fromNav: NavSection; scrollTop: number } | null>(null)
+  const devicesPage = ref(1)
+  const overviewPage = ref(1)
   const discoveryDrawerOpen = ref(false)
   const logDrawerDeviceId = ref<string | null>(null)
 
@@ -851,6 +854,14 @@ export const useConsoleStore = defineStore('console', () => {
   }
 
   function openDeviceControl(id: string, opts?: { requestControl?: boolean }) {
+    if (!activeControlDeviceId.value) {
+      const mainPane =
+        typeof document !== 'undefined' ? (document.querySelector('.main-pane') as HTMLElement | null) : null
+      controlReturnContext.value = {
+        fromNav: nav.value,
+        scrollTop: mainPane?.scrollTop ?? 0,
+      }
+    }
     rememberStream(id)
     controlAutoAcquire.value = Boolean(opts?.requestControl)
     activeControlDeviceId.value = id
@@ -858,11 +869,23 @@ export const useConsoleStore = defineStore('console', () => {
 
   async function closeDeviceControl() {
     const id = activeControlDeviceId.value
+    const ctx = controlReturnContext.value
     controlAutoAcquire.value = false
     if (id && heldLeases.value[id]) {
       await releaseControl(id).catch(() => {})
     }
+    if (ctx) {
+      nav.value = ctx.fromNav
+    }
     activeControlDeviceId.value = null
+    if (ctx && typeof document !== 'undefined') {
+      await nextTick()
+      const mainPane = document.querySelector('.main-pane') as HTMLElement | null
+      if (mainPane) {
+        mainPane.scrollTop = ctx.scrollTop
+      }
+    }
+    controlReturnContext.value = null
   }
 
   return {
@@ -882,6 +905,9 @@ export const useConsoleStore = defineStore('console', () => {
     activeControlDeviceId,
     activeControlDevice,
     controlAutoAcquire,
+    controlReturnContext,
+    devicesPage,
+    overviewPage,
     discoveryDrawerOpen,
     logDrawerDeviceId,
     logDrawerDevice,

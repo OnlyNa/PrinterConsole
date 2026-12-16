@@ -30,6 +30,19 @@ const resizingTerminal = ref(false)
 
 const devView = computed(() => store.activeControlDevice)
 
+const returnLabel = computed(() => {
+  switch (store.controlReturnContext?.fromNav) {
+    case 'devices':
+      return '返回设备与日志'
+    case 'audit':
+      return '返回操作日志'
+    case 'settings':
+      return '返回系统设置'
+    default:
+      return '返回设备总览'
+  }
+})
+
 const hasMyControl = computed(() => store.isMyControl(devView.value?.status))
 
 const isAIControlling = computed(() => devView.value?.status.control_mode === 'AI_CONTROL')
@@ -240,7 +253,7 @@ onBeforeUnmount(() => {
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="15 18 9 12 15 6" />
           </svg>
-          <span>返回总览</span>
+          <span>{{ returnLabel }}</span>
         </button>
 
         <div class="ctrl-identity">

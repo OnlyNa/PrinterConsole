@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, ref } from 'vue'
+import { computed, h, ref, watch } from 'vue'
 import { NButton, NDataTable, NEmpty, NInput, NInputNumber, NModal, NPopconfirm, NRadio, NRadioGroup, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey } from 'naive-ui'
 import { useConsoleStore } from '../stores/console'
@@ -131,6 +131,27 @@ async function handleDelete(v: DeviceView) {
   await store.deleteDevice(v.device.id)
   message.success(`已删除 ${v.device.name}`)
 }
+
+const pageSize = 20
+
+const tablePagination = computed(() => ({
+  page: store.devicesPage,
+  pageSize,
+  'onUpdate:page': (p: number) => {
+    store.devicesPage = p
+  },
+}))
+
+watch(
+  () => store.filteredDevices.length,
+  (total) => {
+    const maxPage = Math.max(1, Math.ceil(total / pageSize))
+    if (store.devicesPage > maxPage) {
+      store.devicesPage = maxPage
+    }
+  },
+  { immediate: true },
+)
 
 const columns: DataTableColumns<DeviceView> = [
   { type: 'selection' },
@@ -279,7 +300,7 @@ const columns: DataTableColumns<DeviceView> = [
       :data="store.filteredDevices"
       :row-key="(r: DeviceView) => r.device.id"
       size="small"
-      :pagination="{ pageSize: 20 }"
+      :pagination="tablePagination"
     />
 
     <NModal v-model:show="batchRenameOpen" preset="card" title="批量规范命名" style="width: 540px; max-width: 94vw">

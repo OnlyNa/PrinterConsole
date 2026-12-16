@@ -1295,4 +1295,48 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     app.unmount()
     host.remove()
   })
+
+  it('preserves return context label, scroll position, and DevicesView pagination across ControlView open/close', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.devices = [makeView('dev-ctx-1', 'SK3-1'), makeView('dev-ctx-2', 'SK3-2')]
+    store.nav = 'devices'
+    store.devicesPage = 2
+
+    const mainPane = document.createElement('div')
+    mainPane.className = 'main-pane'
+    Object.defineProperty(mainPane, 'scrollTop', { value: 240, writable: true })
+    document.body.appendChild(mainPane)
+
+    store.openDeviceControl('dev-ctx-1', { requestControl: false })
+    expect(store.controlReturnContext).toEqual({ fromNav: 'devices', scrollTop: 240 })
+
+    // Switching device while already in ControlView must keep original return context
+    mainPane.scrollTop = 0
+    store.openDeviceControl('dev-ctx-2', { requestControl: false })
+    expect(store.controlReturnContext).toEqual({ fromNav: 'devices', scrollTop: 240 })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, ControlView },
+      template: '<NMessageProvider><ControlView /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    expect(host.textContent).toContain('返回设备与日志')
+
+    await store.closeDeviceControl()
+    expect(store.nav).toBe('devices')
+    expect(store.devicesPage).toBe(2)
+    expect(mainPane.scrollTop).toBe(240)
+    expect(store.controlReturnContext).toBeNull()
+
+    app.unmount()
+    host.remove()
+    mainPane.remove()
+  })
 })
