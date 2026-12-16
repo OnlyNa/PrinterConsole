@@ -15,11 +15,11 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
+import AuthMethodSelector from '../components/AuthMethodSelector.vue'
 import { api } from '../api/client'
 import { useConsoleStore } from '../stores/console'
 import type { SettingsTab } from '../stores/console'
 import type {
-  AuthType,
   DefaultCredentialsConfig,
   DefaultCredentialsImpact,
   DefaultCredentialsSyncMode,
@@ -132,12 +132,6 @@ const tabs: { key: SettingsTab; label: string }[] = [
   { key: 'credentials', label: '全局默认凭据' },
   { key: 'discovery', label: '局域网发现' },
   { key: 'known_hosts', label: 'SSH 主机指纹' },
-]
-
-const authOptions: { label: string; value: AuthType }[] = [
-  { label: '密码认证 (系统加密存储)', value: 'password' },
-  { label: 'SSH 私钥 (~/.ssh/id_ed25519 / id_rsa)', value: 'key' },
-  { label: 'SSH Agent', value: 'agent' },
 ]
 
 async function loadMcpModule() {
@@ -665,39 +659,24 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
 
         <div class="setting-row">
           <div class="row-text">
-            <div class="row-title">认证方式与密钥</div>
-            <div class="row-desc">优先使用密码认证或系统默认 SSH 私钥，未填私钥路径时自动探测 id_ed25519 / id_rsa</div>
+            <div class="row-title">认证方式与凭据</div>
+            <div class="row-desc">统一管理密码、SSH 私钥与 Agent 认证；留空密码提交保留已有加密凭据</div>
+            <NSpace v-if="credConfig.has_password" size="small" style="margin-top: 6px">
+              <NTag size="small" type="success" :bordered="false">已保存默认密码</NTag>
+              <NButton size="tiny" quaternary type="error" @click="clearSavedDefaultPassword">
+                清除已保存密码
+              </NButton>
+            </NSpace>
           </div>
-          <div class="row-control wrap">
-            <NSelect v-model:value="credConfig.auth_type" size="small" :options="authOptions" style="width: 260px" />
-            <NInput
-              v-if="credConfig.auth_type === 'key'"
-              v-model:value="credConfig.ssh_key_path"
-              size="small"
-              placeholder="私钥路径（可选）"
-              style="width: 220px"
+          <div class="row-control" style="flex: 0 1 420px; width: 100%; max-width: 440px">
+            <AuthMethodSelector
+              v-model:auth-type="credConfig.auth_type"
+              v-model:key-path="credConfig.ssh_key_path"
+              v-model:secret="credPassword"
+              v-model:use-as-sudo="credConfig.use_as_sudo"
+              :has-saved-secret="credConfig.has_password"
+              :show-sudo-option="true"
             />
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="row-text">
-            <div class="row-title">{{ credConfig.auth_type === 'password' ? '默认 SSH 密码' : '默认密码 / 私钥口令' }}</div>
-            <div class="row-desc">已加密保存后留空提交将保留原密码；不会在界面或日志中明文回显</div>
-          </div>
-          <div class="row-control wrap">
-            <NInput
-              v-model:value="credPassword"
-              size="small"
-              type="password"
-              show-password-on="click"
-              style="width: 240px"
-              :placeholder="credConfig.has_password ? '已加密保存（留空保持不变）' : '输入统一账户密码'"
-            />
-            <NTag v-if="credConfig.has_password" size="small" type="success" :bordered="false">已保存</NTag>
-            <NButton v-if="credConfig.has_password" size="tiny" quaternary type="error" @click="clearSavedDefaultPassword">
-              清除
-            </NButton>
           </div>
         </div>
 
@@ -724,7 +703,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           </div>
         </div>
 
-        <div class="setting-row">
+        <div v-if="credConfig.auth_type !== 'agent'" class="setting-row">
           <div class="row-text">
             <div class="row-title">安装 x11vnc 时自动复用默认密码</div>
             <div class="row-desc">卡片内授权安装 x11vnc 时留空 sudo 密码即可自动尝试此全局密码</div>

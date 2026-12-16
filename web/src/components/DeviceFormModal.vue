@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { NModal, useMessage } from 'naive-ui'
+import AuthMethodSelector from './AuthMethodSelector.vue'
 import { ApiError } from '../api/client'
 import { useConsoleStore } from '../stores/console'
-import type { AuthType, Device, DeviceConflictDetails, DeviceInput } from '../types'
+import type { Device, DeviceConflictDetails, DeviceInput } from '../types'
 
 const store = useConsoleStore()
 const props = defineProps<{
@@ -15,9 +16,7 @@ const emit = defineEmits<{ 'update:show': [value: boolean] }>()
 const message = useMessage()
 const saving = ref(false)
 const tab = ref(0)
-const reveal = ref(false)
 const tabs = ['设备信息', 'SSH 认证', '高级设置']
-const authLabels: Record<AuthType, string> = { password: '密码认证', key: 'SSH 私钥', agent: 'SSH Agent' }
 const conflictError = ref<DeviceConflictDetails | null>(null)
 
 const form = reactive<DeviceInput>({
@@ -45,7 +44,6 @@ watch(
   () => {
     if (!props.show) return
     tab.value = 0
-    reveal.value = false
     conflictError.value = null
     const d = props.editing
     if (d) {
@@ -269,37 +267,13 @@ async function handleSubmit(event: SubmitEvent) {
             <label>SSH 用户名<input v-model="form.ssh_user" placeholder="anisoprint" autocomplete="username" /></label>
             <label>SSH 端口<input v-model="form.ssh_port" type="number" required min="1" max="65535" /></label>
           </div>
-          <div>
-            认证方式
-            <div class="choices" role="radiogroup" aria-label="SSH 认证方式">
-              <label v-for="(label, value) in authLabels" :key="value">
-                <input
-                  v-model="form.auth_type" type="radio" name="auth" :value="value"
-                  @change="form.password = ''; reveal = false"
-                />
-                {{ value === 'password' ? '密码' : label }}
-              </label>
-            </div>
-          </div>
-          <label v-if="form.auth_type === 'key'">私钥路径（可选）
-            <input v-model="form.ssh_key_path" placeholder="留空自动查找 ~/.ssh/id_ed25519 或 id_rsa" />
-          </label>
-          <p v-if="form.auth_type === 'agent'">使用本机 SSH Agent 中已加载的密钥，打印机需提前配置对应公钥。</p>
-          <div v-else>
-            <label for="device-secret">{{ form.auth_type === 'key' ? '私钥口令（可选）' : 'SSH 密码' }}</label>
-            <div class="box">
-              <input
-                id="device-secret" v-model="form.password" :type="reveal ? 'text' : 'password'"
-                :placeholder="editing?.has_credential ? '留空保留已保存的凭据' : store.defaultCredentials?.has_password ? '留空沿用默认凭据' : '留空不保存凭据'"
-              />
-              <button class="icon" type="button" :aria-label="reveal ? '隐藏密码' : '显示密码'" @click="reveal = !reveal">
-                <svg viewBox="0 0 24 24">
-                  <path d="M2 12q10-16 20 0-10 16-20 0Z" /><circle cx="12" cy="12" r="3" />
-                  <path v-if="reveal" d="M3 3l18 18" />
-                </svg>
-              </button>
-            </div>
-          </div>
+          <AuthMethodSelector
+            v-model:auth-type="form.auth_type"
+            v-model:key-path="form.ssh_key_path"
+            v-model:secret="form.password"
+            :has-saved-secret="Boolean(editing?.has_credential || store.defaultCredentials?.has_password)"
+            :secret-placeholder="editing?.has_credential ? '留空保留已保存的凭据' : store.defaultCredentials?.has_password ? '留空沿用默认凭据' : '留空不保存凭据'"
+          />
           <p v-if="form.auth_type !== 'agent'">新输入的凭据仅用于这台设备，在本机加密保存。</p>
         </section>
 

@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, ref } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
+import AuthMethodSelector from '../components/AuthMethodSelector.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import ControlView from '../views/ControlView.vue'
 import DiscoveryDrawer from '../components/DiscoveryDrawer.vue'
@@ -1572,5 +1573,55 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     store.returnFromSettings()
     expect(store.nav).toBe('devices')
     expect(store.settingsReturnNav).toBeNull()
+  })
+
+  it('unifies AuthMethodSelector options and hides password/sudo when switching to SSH Agent', async () => {
+    const auth = ref<'password' | 'key' | 'agent'>('password')
+    const keyPath = ref('')
+    const secret = ref('secret123')
+    const useSudo = ref(true)
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      components: { AuthMethodSelector },
+      setup() {
+        return { auth, keyPath, secret, useSudo }
+      },
+      template: `<AuthMethodSelector
+        v-model:auth-type="auth"
+        v-model:key-path="keyPath"
+        v-model:secret="secret"
+        v-model:use-as-sudo="useSudo"
+        :show-sudo-option="true"
+      />`,
+    })
+    app.mount(host)
+    await nextTick()
+
+    expect(host.textContent).toContain('SSH 密码')
+    expect(host.textContent).toContain('sudo')
+
+    const keyBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('SSH 私钥'),
+    ) as HTMLButtonElement
+    keyBtn.click()
+    await nextTick()
+    expect(auth.value).toBe('key')
+    expect(host.textContent).toContain('私钥路径')
+    expect(host.textContent).toContain('私钥口令')
+
+    const agentBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('SSH Agent'),
+    ) as HTMLButtonElement
+    agentBtn.click()
+    await nextTick()
+    expect(auth.value).toBe('agent')
+    expect(useSudo.value).toBe(false)
+    expect(secret.value).toBe('')
+    expect(host.textContent).not.toContain('SSH 密码')
+
+    app.unmount()
+    host.remove()
   })
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSpace } from 'naive-ui'
+import { NButton, NForm, NFormItem, NInput, NInputNumber, NModal, NSpace } from 'naive-ui'
+import AuthMethodSelector from './AuthMethodSelector.vue'
 import { useConsoleStore } from '../stores/console'
 import type { AuthType, DefaultCredentialsConfig } from '../types'
 
@@ -15,11 +16,6 @@ const keyPath = ref('')
 const useAsSudo = ref(props.defaults.use_as_sudo)
 const saving = ref(false)
 const error = ref('')
-const authOptions = [
-  { label: '密码', value: 'password' },
-  { label: 'SSH 私钥', value: 'key' },
-  { label: 'SSH Agent', value: 'agent' },
-]
 
 function skip() {
   localStorage.setItem('pc-credential-setup-skipped', '1')
@@ -83,24 +79,14 @@ async function save() {
           <NInputNumber v-model:value="port" :min="1" :max="65535" :precision="0" placeholder="端口" />
         </NFormItem>
       </div>
-      <NFormItem label="认证方式">
-        <NSelect v-model:value="auth" :options="authOptions" @update:value="error = ''" />
-      </NFormItem>
-      <template v-if="auth === 'password'">
-        <NFormItem label="SSH 密码" required>
-          <NInput
-            v-model:value="password"
-            type="password"
-            show-password-on="click"
-            :input-props="{ autocomplete: 'current-password' }"
-            placeholder="输入打印机密码，将在本机加密保存"
-          />
-        </NFormItem>
-        <NCheckbox v-model:checked="useAsSudo">安装 x11vnc 时将此密码用于 sudo</NCheckbox>
-      </template>
-      <NFormItem v-else-if="auth === 'key'" label="私钥路径（可选）">
-        <NInput v-model:value="keyPath" placeholder="留空自动查找 ~/.ssh/id_ed25519 或 id_rsa" />
-      </NFormItem>
+      <AuthMethodSelector
+        v-model:auth-type="auth"
+        v-model:key-path="keyPath"
+        v-model:secret="password"
+        v-model:use-as-sudo="useAsSudo"
+        :show-sudo-option="true"
+        @update:auth-type="error = ''"
+      />
       <div v-if="error" role="alert" style="margin-top: 12px; color: var(--pc-red)">{{ error }}</div>
     </NForm>
     <template #footer>
