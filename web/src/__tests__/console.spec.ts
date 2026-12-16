@@ -5,6 +5,7 @@ import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import SettingsView from '../views/SettingsView.vue'
+import DevicesView from '../views/DevicesView.vue'
 import { useConsoleStore } from '../stores/console'
 import type { DeviceView } from '../types'
 
@@ -766,5 +767,42 @@ describe('console store', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows active filter range and clear-filters button on DevicesView', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.devices = [makeView('dev-1', 'East-01', 'Lab-A'), makeView('dev-2', 'West-02', 'Lab-B')]
+    store.selectedGroup = 'Lab-A'
+    store.searchQuery = 'East'
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, DevicesView },
+      template: '<NMessageProvider><DevicesView /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    expect(host.textContent).toContain('显示 1 台，共 2 台')
+    expect(host.textContent).toContain('分组: Lab-A')
+    expect(host.textContent).toContain('关键词: East')
+
+    const clearBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('清空筛选'),
+    ) as HTMLButtonElement
+    expect(clearBtn).toBeTruthy()
+    clearBtn.click()
+    await nextTick()
+
+    expect(store.selectedGroup).toBe('ALL')
+    expect(store.searchQuery).toBe('')
+    expect(host.textContent).toContain('显示 2 台，共 2 台')
+
+    app.unmount()
+    host.remove()
   })
 })

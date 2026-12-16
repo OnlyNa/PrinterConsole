@@ -134,7 +134,9 @@ function selectNav(n: NavSection) {
 function selectGroupFromSidebar(groupName: string) {
   store.closeDeviceControl()
   store.selectedGroup = groupName
-  store.nav = 'overview'
+  if (store.nav !== 'devices') {
+    store.nav = 'overview'
+  }
 }
 
 function selectStatusFilter(f: StatusFilter) {

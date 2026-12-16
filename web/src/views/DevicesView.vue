@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, h, ref } from 'vue'
-import { NButton, NDataTable, NInput, NInputNumber, NModal, NPopconfirm, NRadio, NRadioGroup, NSpace, NTag, useMessage } from 'naive-ui'
+import { NButton, NDataTable, NEmpty, NInput, NInputNumber, NModal, NPopconfirm, NRadio, NRadioGroup, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey } from 'naive-ui'
 import { useConsoleStore } from '../stores/console'
-import type { Device, DeviceView } from '../types'
+import type { Device, DeviceView, StatusFilter } from '../types'
 
 const emit = defineEmits<{
   (e: 'add'): void
@@ -20,6 +20,33 @@ const renamePrefix = ref('东区-')
 const renameStart = ref(1)
 const renameSuffix = ref('号机')
 const renamingBatch = ref(false)
+
+const groupOptions = computed(() => [
+  { label: `全部分组 (${store.devices.length})`, value: 'ALL' },
+  ...store.groups.map((g) => ({ label: `${g.name} (${g.count})`, value: g.name })),
+])
+
+const statusOptions: Array<{ label: string; value: StatusFilter }> = [
+  { label: '全部状态', value: 'all' },
+  { label: '本窗画面中', value: 'streaming' },
+  { label: '待处理异常', value: 'attention' },
+  { label: '离线设备', value: 'offline' },
+]
+
+const statusLabels: Record<StatusFilter, string> = {
+  all: '全部状态',
+  streaming: '本窗画面中',
+  attention: '待处理异常',
+  offline: '离线设备',
+}
+
+const hasActiveFilters = computed(
+  () =>
+    store.searchQuery.trim() !== '' ||
+    store.selectedGroup !== 'ALL' ||
+    store.statusFilter !== 'all' ||
+    store.attentionCategory !== 'all',
+)
 
 const selectedDevicesForRename = computed(() => {
   const keySet = new Set(checkedRowKeys.value.map(String))
@@ -186,7 +213,10 @@ const columns: DataTableColumns<DeviceView> = [
 <template>
   <div class="devices-view">
     <div class="view-head">
-      <h3>设备与日志管理 ({{ store.filteredDevices.length }})</h3>
+      <div class="view-head-left">
+        <h3>设备与日志管理</h3>
+        <span class="scope-count">显示 {{ store.filteredDevices.length }} 台，共 {{ store.devices.length }} 台</span>
+      </div>
       <NSpace size="small">
         <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchRename">
           批量重命名 ({{ checkedRowKeys.length }})
@@ -194,7 +224,56 @@ const columns: DataTableColumns<DeviceView> = [
         <NButton type="primary" size="small" @click="emit('add')">+ 添加设备</NButton>
       </NSpace>
     </div>
+
+    <div class="devices-filter-bar">
+      <NInput
+        v-model:value="store.searchQuery"
+        size="small"
+        clearable
+        placeholder="搜索名称 / IP / 分组..."
+        style="width: 220px"
+      />
+      <NSelect
+        v-model:value="store.selectedGroup"
+        size="small"
+        :options="groupOptions"
+        style="width: 165px"
+      />
+      <NSelect
+        v-model:value="store.statusFilter"
+        size="small"
+        :options="statusOptions"
+        style="width: 145px"
+        @update:value="(v: StatusFilter) => { if (v !== 'attention') store.attentionCategory = 'all' }"
+      />
+      <div v-if="hasActiveFilters" class="active-filter-chips">
+        <NTag v-if="store.searchQuery.trim()" size="small" closable @close="store.searchQuery = ''">
+          关键词: {{ store.searchQuery.trim() }}
+        </NTag>
+        <NTag v-if="store.selectedGroup !== 'ALL'" size="small" closable @close="store.selectedGroup = 'ALL'">
+          分组: {{ store.selectedGroup }}
+        </NTag>
+        <NTag
+          v-if="store.statusFilter !== 'all'"
+          size="small"
+          closable
+          @close="store.statusFilter = 'all'; store.attentionCategory = 'all'"
+        >
+          状态: {{ statusLabels[store.statusFilter] }}
+        </NTag>
+        <NButton size="tiny" quaternary type="primary" @click="store.clearFilters()">清空筛选</NButton>
+      </div>
+    </div>
+
+    <div v-if="store.devices.length > 0 && store.filteredDevices.length === 0" class="filter-empty-box">
+      <NEmpty description="当前筛选条件下无匹配设备">
+        <template #extra>
+          <NButton size="small" type="primary" @click="store.clearFilters()">清空筛选</NButton>
+        </template>
+      </NEmpty>
+    </div>
     <NDataTable
+      v-else
       v-model:checked-row-keys="checkedRowKeys"
       :columns="columns"
       :data="store.filteredDevices"
@@ -246,6 +325,35 @@ const columns: DataTableColumns<DeviceView> = [
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.view-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.scope-count {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+.devices-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.active-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.filter-empty-box {
+  padding: 36px 0;
+  border: 1px dashed var(--pc-border);
+  border-radius: 10px;
+  background: var(--pc-surface);
 }
 .view-head h3 {
   margin: 0;

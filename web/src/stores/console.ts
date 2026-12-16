@@ -361,8 +361,16 @@ export const useConsoleStore = defineStore('console', () => {
     searchQuery.value = hostOrName
     selectedGroup.value = 'ALL'
     statusFilter.value = 'all'
+    attentionCategory.value = 'all'
     nav.value = 'devices'
     discoveryDrawerOpen.value = false
+  }
+
+  function clearFilters() {
+    searchQuery.value = ''
+    selectedGroup.value = 'ALL'
+    statusFilter.value = 'all'
+    attentionCategory.value = 'all'
   }
 
   function applyStatus(status: DeviceStatus) {
@@ -897,6 +905,7 @@ export const useConsoleStore = defineStore('console', () => {
     authorizeDiscovered,
     updateDiscoveredAddress,
     locateExistingDevice,
+    clearFilters,
     startEvents,
     stopEvents,
     createDevice,
