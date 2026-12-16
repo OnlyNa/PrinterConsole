@@ -44,11 +44,12 @@ func (l *Lease) Summary() *device.ControlLeaseSummary {
 		return nil
 	}
 	return &device.ControlLeaseSummary{
-		LeaseID:    l.LeaseID,
-		OwnerType:  string(l.OwnerType),
-		ClientID:   l.ClientID,
-		AcquiredAt: l.AcquiredAt,
-		ExpiresAt:  l.ExpiresAt,
+		LeaseID:        l.LeaseID,
+		OwnerType:      string(l.OwnerType),
+		OwnerSessionID: l.OwnerSessionID,
+		ClientID:       l.ClientID,
+		AcquiredAt:     l.AcquiredAt,
+		ExpiresAt:      l.ExpiresAt,
 	}
 }
 

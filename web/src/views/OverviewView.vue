@@ -119,8 +119,22 @@ async function handleDisconnect(id: string) {
 }
 
 async function handleRevoke(id: string) {
-  await store.revokeControl(id)
-  message.info('已撤销当前控制权（人工优先接管）')
+  try {
+    await store.stopAIControl(id)
+    message.info('已停止 AI 控制，当前为只读观察')
+  } catch (err: any) {
+    message.error(err?.message || '停止 AI 控制失败')
+  }
+}
+
+async function handleTakeover(id: string) {
+  try {
+    await store.takeoverControl(id)
+    store.openDeviceControl(id)
+    message.success('服务端已确认接管，你正在控制')
+  } catch (err: any) {
+    message.error(`人工接管失败（当前仍为只读观察）：${err?.message || '未知错误'}`)
+  }
 }
 
 function handleConfirmHostKey(view: DeviceView) {
@@ -243,6 +257,7 @@ function toggleFullscreen() {
         @disconnect="handleDisconnect"
         @open-control="(id) => store.openDeviceControl(id)"
         @revoke-control="handleRevoke"
+        @takeover-control="handleTakeover"
         @confirm-hostkey="handleConfirmHostKey"
         @install-vnc="handleInstallVnc"
         @open-settings="store.nav = 'settings'"

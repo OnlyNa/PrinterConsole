@@ -311,11 +311,12 @@ type VNCProbeInfo struct {
 
 // ControlLeaseSummary mirrors the active write lease for status visibility.
 type ControlLeaseSummary struct {
-	LeaseID    string    `json:"lease_id"`
-	OwnerType  string    `json:"owner_type"` // web | mcp
-	ClientID   string    `json:"client_id"`
-	AcquiredAt time.Time `json:"acquired_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	LeaseID        string    `json:"lease_id"`
+	OwnerType      string    `json:"owner_type"` // web | mcp
+	OwnerSessionID string    `json:"owner_session_id,omitempty"`
+	ClientID       string    `json:"client_id"`
+	AcquiredAt     time.Time `json:"acquired_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
 }
 
 type DiscoveryState string

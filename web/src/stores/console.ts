@@ -570,8 +570,22 @@ export const useConsoleStore = defineStore('console', () => {
     )
   }
 
+  function isMyControl(status?: DeviceStatus): boolean {
+    if (!status || status.control_mode !== 'WEB_CONTROL') return false
+    const lease = status.control_lease
+    if (!lease) return false
+    if (lease.owner_session_id) {
+      return lease.owner_session_id === tabSessionId
+    }
+    const myLease = heldLeases.value[status.device_id]
+    return Boolean(myLease && lease.lease_id === myLease)
+  }
+
   async function acquireControl(id: string, takeover = false) {
     const res = await api.acquireControl(id, tabSessionId, takeover)
+    if (res.lease.owner_session_id && res.lease.owner_session_id !== tabSessionId) {
+      throw new Error('服务端确认的控制者并非当前窗口')
+    }
     heldLeases.value[id] = res.lease.lease_id
     const idx = devices.value.findIndex((v) => v.device.id === id)
     if (idx >= 0) {
@@ -581,6 +595,7 @@ export const useConsoleStore = defineStore('console', () => {
           ...devices.value[idx].status,
           control_mode: 'WEB_CONTROL',
           control_lease: res.lease,
+          has_ai_session: false,
         },
       }
     }
@@ -592,7 +607,7 @@ export const useConsoleStore = defineStore('console', () => {
     delete heldLeases.value[id]
     await api.releaseControl(id, tabSessionId, leaseId)
     const idx = devices.value.findIndex((v) => v.device.id === id)
-    if (idx >= 0 && devices.value[idx].status.control_lease?.lease_id === leaseId) {
+    if (idx >= 0 && (!leaseId || devices.value[idx].status.control_lease?.lease_id === leaseId)) {
       devices.value[idx] = {
         ...devices.value[idx],
         status: {
@@ -606,7 +621,32 @@ export const useConsoleStore = defineStore('console', () => {
 
   async function revokeControl(id: string) {
     delete heldLeases.value[id]
-    await api.revokeControl(id)
+    const res = await api.revokeControl(id)
+    if (res.status) {
+      applyStatus(res.status)
+    } else {
+      const idx = devices.value.findIndex((v) => v.device.id === id)
+      if (idx >= 0) {
+        devices.value[idx] = {
+          ...devices.value[idx],
+          status: {
+            ...devices.value[idx].status,
+            control_mode: 'READ_ONLY',
+            control_lease: undefined,
+            has_ai_session: false,
+          },
+        }
+      }
+    }
+    return res
+  }
+
+  async function stopAIControl(id: string) {
+    return revokeControl(id)
+  }
+
+  async function takeoverControl(id: string) {
+    return acquireControl(id, true)
   }
 
   function openDeviceControl(id: string) {
@@ -688,6 +728,9 @@ export const useConsoleStore = defineStore('console', () => {
     acquireControl,
     releaseControl,
     revokeControl,
+    stopAIControl,
+    takeoverControl,
+    isMyControl,
     openDeviceControl,
     closeDeviceControl,
   }

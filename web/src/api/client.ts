@@ -122,7 +122,9 @@ export const api = {
       body: JSON.stringify({ session_id: sessionId, lease_id: leaseId }),
     }),
   revokeControl: (id: string) =>
-    request<{ revoked: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}/control/revoke`, { method: 'POST' }),
+    request<{ revoked: boolean; status?: DeviceStatus }>(`/api/v1/devices/${encodeURIComponent(id)}/control/revoke`, {
+      method: 'POST',
+    }),
 
   listKnownHosts: () => request<{ known_hosts: KnownHostRecord[] }>('/api/v1/ssh/known-hosts'),
   trustHostKey: (rec: Omit<KnownHostRecord, 'trusted_at'>) =>

@@ -20,6 +20,7 @@ const emit = defineEmits<{
   (e: 'disconnect', id: string): void
   (e: 'open-control', id: string): void
   (e: 'revoke-control', id: string): void
+  (e: 'takeover-control', id: string): void
   (e: 'confirm-hostkey', view: DeviceView): void
   (e: 'install-vnc', id: string, sudoPassword: string): void
   (e: 'open-settings'): void
@@ -199,18 +200,29 @@ function onDims(w: number, h: number) {
         <NTag v-if="view.status.control_mode === 'AI_CONTROL'" size="tiny" type="warning" :bordered="false">
           AI 控制中
         </NTag>
+        <NTag v-else-if="store.isMyControl(view.status)" size="tiny" type="success" :bordered="false">
+          你正在控制
+        </NTag>
         <NTag v-else-if="view.status.control_mode === 'WEB_CONTROL'" size="tiny" type="info" :bordered="false">
-          控制中
+          他人控制中
         </NTag>
 
-        <button
-          v-if="view.status.control_mode === 'AI_CONTROL'"
-          type="button"
-          class="hdr-pill danger"
-          @click="emit('revoke-control', view.device.id)"
-        >
-          人工接管
-        </button>
+        <template v-if="view.status.control_mode === 'AI_CONTROL'">
+          <button
+            type="button"
+            class="hdr-pill"
+            @click="emit('revoke-control', view.device.id)"
+          >
+            停止 AI 控制
+          </button>
+          <button
+            type="button"
+            class="hdr-pill danger"
+            @click="emit('takeover-control', view.device.id)"
+          >
+            人工接管
+          </button>
+        </template>
 
         <NTooltip trigger="hover">
           <template #trigger>

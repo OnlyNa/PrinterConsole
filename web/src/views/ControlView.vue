@@ -26,15 +26,7 @@ const resizingTerminal = ref(false)
 
 const devView = computed(() => store.activeControlDevice)
 
-const hasMyControl = computed(() => {
-  if (!devView.value) return false
-  const myLease = store.heldLeases[devView.value.device.id]
-  return (
-    !!myLease &&
-    devView.value.status.control_mode === 'WEB_CONTROL' &&
-    devView.value.status.control_lease?.lease_id === myLease
-  )
-})
+const hasMyControl = computed(() => store.isMyControl(devView.value?.status))
 
 const isAIControlling = computed(() => devView.value?.status.control_mode === 'AI_CONTROL')
 const isOtherWebControlling = computed(
@@ -69,12 +61,26 @@ async function handleTakeover() {
   if (!devView.value) return
   acquiring.value = true
   try {
-    await store.acquireControl(devView.value.device.id, true)
-    message.success('已开启直接触控操作权限')
+    await store.takeoverControl(devView.value.device.id)
+    if (hasMyControl.value) {
+      message.success('服务端已确认接管，你正在控制')
+    } else {
+      message.warning('未能确认当前窗口控制租约，仍保持只读观察')
+    }
   } catch (err: any) {
-    message.error(err?.message || '获取控制权失败')
+    message.error(`人工接管失败（保留只读观察）：${err?.message || '未知错误'}`)
   } finally {
     acquiring.value = false
+  }
+}
+
+async function handleStopAI() {
+  if (!devView.value) return
+  try {
+    await store.stopAIControl(devView.value.device.id)
+    message.info('已停止 AI 控制，当前为只读观察')
+  } catch (err: any) {
+    message.error(err?.message || '停止 AI 控制失败')
   }
 }
 
@@ -189,17 +195,18 @@ onBeforeUnmount(() => {
 
         <span v-if="hasMyControl" class="lease-pill active">
           <span class="lease-dot" />
-          直接触控已开启
+          你正在控制
         </span>
         <span v-else-if="acquiring" class="lease-pill pending">
           <span class="lease-dot" />
-          正在开启控制...
+          正在申请控制...
         </span>
         <template v-else-if="isAIControlling">
           <span class="lease-pill warn">
             <span class="lease-dot" />
             AI 控制中 ({{ devView.status.control_lease?.client_id }})
           </span>
+          <button type="button" class="dock-btn-inline" @click="handleStopAI">停止 AI 控制</button>
           <button type="button" class="takeover-pill" @click="handleTakeover">人工接管</button>
         </template>
         <template v-else-if="isOtherWebControlling">
@@ -207,14 +214,14 @@ onBeforeUnmount(() => {
             <span class="lease-dot" />
             其他窗口控制中
           </span>
-          <button type="button" class="takeover-pill" @click="handleTakeover">接管控制</button>
+          <button type="button" class="takeover-pill" @click="handleTakeover">人工接管</button>
         </template>
         <template v-else>
           <span class="lease-pill muted">
             <span class="lease-dot" />
             只读观察
           </span>
-          <button type="button" class="enable-ctrl-pill" @click="handleTakeover">开启控制</button>
+          <button type="button" class="enable-ctrl-pill" @click="handleTakeover">人工接管</button>
         </template>
       </div>
 
@@ -480,6 +487,20 @@ onBeforeUnmount(() => {
 }
 .takeover-pill:hover {
   background: rgba(248, 113, 113, 0.24);
+}
+.dock-btn-inline {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pc-border-strong);
+  background: var(--pc-surface-alt);
+  color: var(--pc-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.dock-btn-inline:hover {
+  background: var(--pc-hover);
 }
 
 .enable-ctrl-pill {

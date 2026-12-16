@@ -422,4 +422,56 @@ describe('console store', () => {
     app.unmount()
     host.remove()
   })
+
+  it('unifies stopAIControl (read-only) vs takeoverControl (server-confirmed web control)', async () => {
+    const store = useConsoleStore()
+    const v = makeView('dev-ctrl', 'SK3-Ctrl', 'SK3', 'INTERACTIVE')
+    v.status.control_mode = 'AI_CONTROL'
+    v.status.has_ai_session = true
+    v.status.control_lease = {
+      lease_id: 'ai-lease-1',
+      owner_type: 'mcp',
+      owner_session_id: 'mcp:agent-1',
+      client_id: 'claude',
+      acquired_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 60000).toISOString(),
+    }
+    store.devices = [v]
+
+    vi.spyOn(api, 'revokeControl').mockResolvedValue({
+      revoked: true,
+      status: {
+        ...v.status,
+        control_mode: 'READ_ONLY',
+        control_lease: undefined,
+        has_ai_session: false,
+      },
+    })
+
+    // stopAIControl drops to READ_ONLY and never grants web control
+    await store.stopAIControl('dev-ctrl')
+    expect(store.devices[0].status.control_mode).toBe('READ_ONLY')
+    expect(store.isMyControl(store.devices[0].status)).toBe(false)
+
+    // Failed takeover must keep READ_ONLY and not set isMyControl
+    vi.spyOn(api, 'acquireControl').mockRejectedValueOnce(new Error('permission denied'))
+    await expect(store.takeoverControl('dev-ctrl')).rejects.toThrow('permission denied')
+    expect(store.devices[0].status.control_mode).toBe('READ_ONLY')
+    expect(store.isMyControl(store.devices[0].status)).toBe(false)
+
+    // Confirmed takeover matching tabSessionId grants web control
+    vi.spyOn(api, 'acquireControl').mockResolvedValueOnce({
+      lease: {
+        lease_id: 'web-lease-2',
+        owner_type: 'web',
+        owner_session_id: store.tabSessionId,
+        client_id: 'web-console',
+        acquired_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60000).toISOString(),
+      },
+    })
+    await store.takeoverControl('dev-ctrl')
+    expect(store.devices[0].status.control_mode).toBe('WEB_CONTROL')
+    expect(store.isMyControl(store.devices[0].status)).toBe(true)
+  })
 })

@@ -1390,7 +1390,21 @@ func (s *Service) ReleaseControl(deviceID, leaseID string, ownerType control.Own
 }
 
 func (s *Service) RevokeControl(deviceID, actorClientID, reason string) bool {
-	return s.control.Revoke(deviceID, actorClientID, reason)
+	existing := s.control.GetLease(deviceID)
+	revoked := s.control.Revoke(deviceID, actorClientID, reason)
+	if revoked && existing != nil && existing.OwnerType == control.OwnerMCP {
+		if s.rfb != nil {
+			s.rfb.Disconnect(deviceID)
+		}
+		s.monitor.UpdateStatus(deviceID, func(st *device.DeviceStatus) {
+			st.HasAISession = false
+		})
+	}
+	return revoked
+}
+
+func (s *Service) GetDeviceStatus(deviceID string) device.DeviceStatus {
+	return s.monitor.GetStatus(deviceID)
 }
 
 // --- Server-side RFB screen & input operations (shared by REST & MCP) ---

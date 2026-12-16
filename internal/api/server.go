@@ -549,7 +549,11 @@ func (s *Server) handleControlRelease(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleControlRevoke(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	revoked := s.svc.RevokeControl(id, "web-operator", "human operator revoked control")
-	s.writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
+	st := s.svc.GetDeviceStatus(id)
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"revoked": revoked,
+		"status":  st,
+	})
 }
 
 func (s *Server) handleListKnownHosts(w http.ResponseWriter, r *http.Request) {

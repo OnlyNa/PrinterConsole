@@ -99,6 +99,7 @@ export interface VNCProbeInfo {
 export interface ControlLeaseSummary {
   lease_id: string
   owner_type: 'web' | 'mcp'
+  owner_session_id?: string
   client_id: string
   acquired_at: string
   expires_at: string

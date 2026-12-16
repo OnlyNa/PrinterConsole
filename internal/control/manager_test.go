@@ -50,6 +50,9 @@ func TestControlManagerLeasePriorityAndSessionBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected human takeover to succeed: %v", err)
 	}
+	if sum := webLease.Summary(); sum == nil || sum.OwnerSessionID != "web:w1" {
+		t.Fatalf("expected OwnerSessionID=web:w1 in Summary, got %+v", sum)
+	}
 	if revokedCount.Load() == 0 {
 		t.Fatal("expected revoke hook to fire when AI lease was preempted")
 	}
