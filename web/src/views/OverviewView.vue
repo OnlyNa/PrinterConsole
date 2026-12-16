@@ -13,6 +13,81 @@ const overviewRef = ref<HTMLElement | null>(null)
 const page = ref(1)
 const pageSize = 12
 const isFullscreen = ref(false)
+const searchDraft = ref(store.searchQuery)
+let searchDebounceTimer: number | null = null
+
+const MAX_WARM_SESSIONS = 24
+const WARM_IDLE_TTL_MS = 45_000
+const warmLastSeen = ref<Record<string, number>>({})
+let warmGcTimer: number | null = null
+
+watch(
+  () => store.searchQuery,
+  (val) => {
+    if (val !== searchDraft.value) searchDraft.value = val
+  },
+)
+
+function onSearchInput(val: string) {
+  searchDraft.value = val
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer)
+  }
+  searchDebounceTimer = window.setTimeout(() => {
+    store.searchQuery = val
+    searchDebounceTimer = null
+  }, 250)
+}
+
+watch(
+  () => [store.searchQuery, store.selectedGroup, store.statusFilter, store.attentionCategory],
+  () => {
+    page.value = 1
+  },
+)
+
+function syncWarmPool() {
+  const now = Date.now()
+  const activePageIds = new Set(pagedDevices.value.map((v) => v.device.id))
+  const desiredSet = new Set(
+    store.devices.filter((v) => !!store.desiredStreams[v.device.id]).map((v) => v.device.id),
+  )
+
+  const next: Record<string, number> = {}
+  for (const id of activePageIds) {
+    if (desiredSet.has(id)) {
+      next[id] = now
+    }
+  }
+  const hiddenCandidates: Array<{ id: string; ts: number }> = []
+  for (const [id, ts] of Object.entries(warmLastSeen.value)) {
+    if (activePageIds.has(id) || !desiredSet.has(id)) continue
+    if (now - ts < WARM_IDLE_TTL_MS) {
+      hiddenCandidates.push({ id, ts })
+    }
+  }
+  hiddenCandidates.sort((a, b) => b.ts - a.ts)
+  const room = Math.max(0, MAX_WARM_SESSIONS - Object.keys(next).length)
+  for (const item of hiddenCandidates.slice(0, room)) {
+    next[item.id] = item.ts
+  }
+  warmLastSeen.value = next
+}
+
+const warmHiddenDevices = computed(() => {
+  const pagedSet = new Set(pagedDevices.value.map((v) => v.device.id))
+  return store.devices.filter(
+    (v) =>
+      !pagedSet.has(v.device.id) &&
+      Boolean(warmLastSeen.value[v.device.id]) &&
+      Boolean(store.desiredStreams[v.device.id]),
+  )
+})
+
+const renderedCards = computed(() => [
+  ...pagedDevices.value.map((v) => ({ view: v, isWarmHidden: false })),
+  ...warmHiddenDevices.value.map((v) => ({ view: v, isWarmHidden: true })),
+])
 
 type BatchScope = 'page' | 'filtered' | 'selected'
 const batchModalMode = ref<'disconnect' | 'reconnect' | null>(null)
@@ -85,8 +160,16 @@ function syncFullscreen() {
   isFullscreen.value = document.fullscreenElement === overviewRef.value
 }
 
-onMounted(() => document.addEventListener('fullscreenchange', syncFullscreen))
-onBeforeUnmount(() => document.removeEventListener('fullscreenchange', syncFullscreen))
+onMounted(() => {
+  document.addEventListener('fullscreenchange', syncFullscreen)
+  syncWarmPool()
+  warmGcTimer = window.setInterval(syncWarmPool, 5000)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+  if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer)
+  if (warmGcTimer !== null) clearInterval(warmGcTimer)
+})
 
 const groupOptions = computed(() => [
   { label: `全部分组 (${store.devices.length})`, value: 'ALL' },
@@ -97,6 +180,10 @@ const pagedDevices = computed(() => {
   const start = (page.value - 1) * pageSize
   return store.filteredDevices.slice(start, start + pageSize)
 })
+
+watch([pagedDevices, () => store.desiredStreams, () => store.devices.length], () => {
+  syncWarmPool()
+}, { deep: true })
 
 watch(
   () => store.filteredDevices.length,
@@ -174,11 +261,12 @@ function toggleFullscreen() {
     <div class="subbar">
       <div class="subbar-left">
         <NInput
-          v-model:value="store.searchQuery"
+          :value="searchDraft"
           size="small"
           clearable
           placeholder="搜索名称 / IP / 分组..."
           style="width: 220px"
+          @update:value="onSearchInput"
         />
         <NSelect
           v-model:value="store.selectedGroup"
@@ -297,6 +385,33 @@ function toggleFullscreen() {
       </NButton>
     </div>
 
+    <div
+      v-if="renderedCards.length > 0"
+      v-show="store.filteredDevices.length > 0"
+      class="device-grid"
+      :style="{ gridTemplateColumns: `repeat(${store.gridCols}, minmax(0, 1fr))` }"
+    >
+      <PrinterCard
+        v-for="item in renderedCards"
+        :key="item.view.device.id"
+        v-show="!item.isWarmHidden"
+        :view="item.view"
+        :session-id="`${store.tabSessionId}:preview-${item.view.device.id}`"
+        :stream-active="!!store.desiredStreams[item.view.device.id] && store.activeControlDeviceId !== item.view.device.id"
+        :selectable="true"
+        :selected="store.selectedDeviceIds.includes(item.view.device.id)"
+        @update:selected="(checked) => store.toggleSelectDevice(item.view.device.id, checked)"
+        @connect="handleConnect"
+        @disconnect="handleDisconnect"
+        @open-control="(id) => store.openDeviceControl(id)"
+        @revoke-control="handleRevoke"
+        @takeover-control="handleTakeover"
+        @confirm-hostkey="handleConfirmHostKey"
+        @install-vnc="handleInstallVnc"
+        @open-settings="store.nav = 'settings'"
+      />
+    </div>
+
     <div v-if="store.filteredDevices.length === 0" class="empty-wrap">
       <NEmpty description="当前筛选下暂无已管理设备，可点击右上角「局域网发现」导入或手动添加">
         <template #extra>
@@ -308,31 +423,6 @@ function toggleFullscreen() {
           </NSpace>
         </template>
       </NEmpty>
-    </div>
-
-    <div
-      v-else
-      class="device-grid"
-      :style="{ gridTemplateColumns: `repeat(${store.gridCols}, minmax(0, 1fr))` }"
-    >
-      <PrinterCard
-        v-for="view in pagedDevices"
-        :key="view.device.id"
-        :view="view"
-        :session-id="`${store.tabSessionId}:preview-${view.device.id}`"
-        :stream-active="!!store.desiredStreams[view.device.id]"
-        :selectable="true"
-        :selected="store.selectedDeviceIds.includes(view.device.id)"
-        @update:selected="(checked) => store.toggleSelectDevice(view.device.id, checked)"
-        @connect="handleConnect"
-        @disconnect="handleDisconnect"
-        @open-control="(id) => store.openDeviceControl(id)"
-        @revoke-control="handleRevoke"
-        @takeover-control="handleTakeover"
-        @confirm-hostkey="handleConfirmHostKey"
-        @install-vnc="handleInstallVnc"
-        @open-settings="store.nav = 'settings'"
-      />
     </div>
 
     <div v-if="store.filteredDevices.length > pageSize" class="pager-row">
@@ -548,5 +638,8 @@ function toggleFullscreen() {
   font-size: 12px;
   color: var(--pc-muted);
   margin-left: auto;
+}
+.warm-pool-hidden {
+  display: none;
 }
 </style>

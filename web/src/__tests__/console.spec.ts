@@ -715,4 +715,56 @@ describe('console store', () => {
     expect(store.hostKeyMismatches).toHaveLength(0)
     expect(store.hostKeyPrompt?.deviceId).toBe('dev-2')
   })
+
+  it('debounces search, preserves warm preview VncScreen on filter change, and pauses preview when ControlView opens', async () => {
+    vi.useFakeTimers()
+    try {
+      const pinia = createPinia()
+      const store = useConsoleStore(pinia)
+      vi.spyOn(store, 'refreshDevices').mockResolvedValue()
+      vi.spyOn(store, 'startEvents').mockImplementation(() => {})
+      store.devices = [makeView('dev-1', 'Alpha-01'), makeView('dev-2', 'Beta-02')]
+      store.desiredStreams = { 'dev-1': true, 'dev-2': true }
+
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const app = createApp(App).use(pinia)
+      app.mount(host)
+      await nextTick()
+
+      const initialStages = Array.from(host.querySelectorAll('.vnc-stage'))
+      expect(initialStages).toHaveLength(2)
+
+      // Typing in search box debounces 250ms and keeps dev-1 warm-mounted (same DOM node!)
+      const searchInput = host.querySelector('input[placeholder*="搜索名称"]') as HTMLInputElement
+      expect(searchInput).toBeTruthy()
+      searchInput.value = 'Beta'
+      searchInput.dispatchEvent(new Event('input'))
+      await nextTick()
+      expect(store.searchQuery).toBe('')
+
+      vi.advanceTimersByTime(260)
+      await nextTick()
+      expect(store.searchQuery).toBe('Beta')
+      expect(host.querySelectorAll('.vnc-stage')).toHaveLength(2)
+      expect(host.contains(initialStages[0])).toBe(true)
+
+      // Opening ControlView for dev-2 suspends Overview preview stream for dev-2 (avoids duplicate VNC WS)
+      store.openDeviceControl('dev-2')
+      await nextTick()
+      // dev-1 warm preview stays mounted; dev-2 now has ControlView VncScreen active (Overview dev-2 VncScreen unmounted)
+      const activeStages = host.querySelectorAll('.control-stage .vnc-stage')
+      expect(activeStages).toHaveLength(1)
+
+      // After 46s idle TTL, warm-hidden dev-1 is evicted
+      vi.advanceTimersByTime(46_000)
+      await nextTick()
+      expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(0)
+
+      app.unmount()
+      host.remove()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

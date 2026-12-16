@@ -41,6 +41,9 @@ let stageObserver: MutationObserver | null = null
 let hasFirstFrame = false
 let lastReportedW = 0
 let lastReportedH = 0
+let connectCount = 0
+let connectStartMs = 0
+let lastFirstFrameMs = 0
 
 function clearFrameWatchers() {
   if (frameCheckTimer !== null) {
@@ -64,6 +67,9 @@ function inspectCanvasFrame(instance: RFB) {
   }
   if (!hasFirstFrame) {
     hasFirstFrame = true
+    if (connectStartMs > 0) {
+      lastFirstFrameMs = Math.max(1, Date.now() - connectStartMs)
+    }
     emit('first-frame', canvas.width, canvas.height)
   }
 }
@@ -120,6 +126,8 @@ function cleanupRfb() {
 function openConnection() {
   if (!props.active || !stageRef.value) return
   cleanupRfb()
+  connectCount += 1
+  connectStartMs = Date.now()
   emit('state', 'connecting')
 
   const url = vncWsUrl(props.deviceId, props.sessionId)
@@ -196,7 +204,11 @@ function blurInput() {
   rfb?.blur()
 }
 
-defineExpose({ connectNow, disconnect, capturePngDataUrl, blurInput })
+function getMetrics() {
+  return { connectCount, lastFirstFrameMs }
+}
+
+defineExpose({ connectNow, disconnect, capturePngDataUrl, blurInput, getMetrics })
 
 watch(
   () => props.active,
