@@ -16,6 +16,7 @@ import type {
 } from '../types'
 
 export type NavSection = 'overview' | 'devices' | 'groups' | 'audit' | 'settings'
+export type SettingsTab = 'all' | 'mcp' | 'credentials' | 'discovery' | 'known_hosts'
 
 const REMEMBERED_STREAMS_KEY = 'pc-remembered-streams'
 const MANUAL_DISCONNECT_KEY = 'pc-manual-disconnected'
@@ -38,6 +39,8 @@ export const useConsoleStore = defineStore('console', () => {
   const discoveryRefreshing = ref(false)
   const loading = ref(false)
   const nav = ref<NavSection>('overview')
+  const settingsTab = ref<SettingsTab>('all')
+  const settingsReturnNav = ref<NavSection | null>(null)
   const sidebarCollapsed = ref(false)
   const theme = ref<'dark' | 'light'>((localStorage.getItem('pc-theme') as 'dark' | 'light') || 'dark')
   const gridCols = ref<1 | 2 | 3 | 4>((Number(localStorage.getItem('pc-grid-cols')) as 1 | 2 | 3 | 4) || 2)
@@ -888,6 +891,22 @@ export const useConsoleStore = defineStore('console', () => {
     controlReturnContext.value = null
   }
 
+  async function openSettings(tab: SettingsTab = 'all', returnNav?: NavSection) {
+    const origin = returnNav ?? (nav.value !== 'settings' ? nav.value : settingsReturnNav.value ?? 'overview')
+    if (activeControlDeviceId.value) {
+      await closeDeviceControl()
+    }
+    settingsReturnNav.value = origin
+    settingsTab.value = tab
+    nav.value = 'settings'
+  }
+
+  function returnFromSettings() {
+    const target = settingsReturnNav.value || 'overview'
+    settingsReturnNav.value = null
+    nav.value = target
+  }
+
   return {
     devices,
     discoveredDevices,
@@ -895,6 +914,10 @@ export const useConsoleStore = defineStore('console', () => {
     discoveryRefreshing,
     loading,
     nav,
+    settingsTab,
+    settingsReturnNav,
+    openSettings,
+    returnFromSettings,
     sidebarCollapsed,
     theme,
     gridCols,

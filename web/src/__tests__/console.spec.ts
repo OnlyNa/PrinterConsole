@@ -1554,4 +1554,23 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     app.unmount()
     host.remove()
   })
+
+  it('deep-links into specific SettingsView tabs and returns to origin view', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.nav = 'devices'
+
+    await store.openSettings('credentials')
+    expect(store.nav).toBe('settings')
+    expect(store.settingsTab).toBe('credentials')
+    expect(store.settingsReturnNav).toBe('devices')
+
+    await store.openSettings('known_hosts')
+    expect(store.settingsTab).toBe('known_hosts')
+    expect(store.settingsReturnNav).toBe('devices')
+
+    store.returnFromSettings()
+    expect(store.nav).toBe('devices')
+    expect(store.settingsReturnNav).toBeNull()
+  })
 })

@@ -414,7 +414,7 @@ function toggleFullscreen() {
         @takeover-control="handleTakeover"
         @confirm-hostkey="handleConfirmHostKey"
         @install-vnc="handleInstallVnc"
-        @open-settings="store.nav = 'settings'"
+        @open-settings="store.openSettings('credentials')"
       />
     </div>
 

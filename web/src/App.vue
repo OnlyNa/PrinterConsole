@@ -245,7 +245,7 @@ function selectGridCols(cols: 2 | 3 | 4) {
             <button
               class="quiet-btn"
               title="配置全局默认账户密码"
-              @click="selectNav('settings')"
+              @click="store.openSettings('credentials')"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="3" y="11" width="18" height="11" rx="2" />

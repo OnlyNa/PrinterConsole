@@ -180,7 +180,16 @@ async function retryFailedBatch() {
 
       <div class="drawer-body">
         <NAlert v-if="store.discoveryStatus?.warning" type="warning" size="small" :bordered="false">
-          {{ store.discoveryStatus.warning }}
+          <NSpace align="center" justify="space-between">
+            <span>{{ store.discoveryStatus.warning }}</span>
+            <NButton
+              size="tiny"
+              quaternary
+              @click="store.discoveryDrawerOpen = false; store.openSettings('discovery')"
+            >
+              前往发现设置
+            </NButton>
+          </NSpace>
         </NAlert>
 
         <div class="drawer-toolbar">

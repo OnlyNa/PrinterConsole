@@ -127,8 +127,16 @@ async function handleTrust() {
 
     <template #footer>
       <NSpace justify="space-between">
-        <NButton v-if="queueCount > 1" quaternary @click="emit('skip')">跳过此台（看下一台）</NButton>
-        <span v-else />
+        <NSpace size="small">
+          <NButton v-if="queueCount > 1" quaternary @click="emit('skip')">跳过此台（看下一台）</NButton>
+          <NButton
+            size="small"
+            quaternary
+            @click="emit('close'); store.openSettings('known_hosts')"
+          >
+            管理已信任指纹
+          </NButton>
+        </NSpace>
         <NSpace>
           <NButton @click="emit('close')">暂不处理</NButton>
           <NButton

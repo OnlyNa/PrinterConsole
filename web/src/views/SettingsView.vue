@@ -17,6 +17,7 @@ import {
 } from 'naive-ui'
 import { api } from '../api/client'
 import { useConsoleStore } from '../stores/console'
+import type { SettingsTab } from '../stores/console'
 import type {
   AuthType,
   DefaultCredentialsConfig,
@@ -28,11 +29,14 @@ import type {
   NetworkInterfaceInfo,
 } from '../types'
 
-type SettingsTab = 'all' | 'mcp' | 'credentials' | 'discovery' | 'known_hosts'
-
 const store = useConsoleStore()
 const message = useMessage()
-const activeTab = ref<SettingsTab>('all')
+const activeTab = computed<SettingsTab>({
+  get: () => store.settingsTab,
+  set: (v) => {
+    store.settingsTab = v
+  },
+})
 
 const mcpLoading = ref(false)
 const mcpError = ref('')
@@ -480,6 +484,14 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           <span v-if="t.key === 'known_hosts' && knownHosts.length" class="seg-count">{{ knownHosts.length }}</span>
         </button>
       </div>
+      <NButton
+        v-if="store.settingsReturnNav && store.settingsReturnNav !== 'settings'"
+        size="tiny"
+        quaternary
+        @click="store.returnFromSettings()"
+      >
+        ← 返回上页
+      </NButton>
     </div>
 
     <!-- Section 1: AI / MCP -->
