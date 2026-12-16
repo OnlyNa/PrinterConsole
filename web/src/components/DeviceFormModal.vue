@@ -99,6 +99,23 @@ const duplicateHostMatches = computed(() => {
   )
 })
 
+const duplicateNameMatches = computed(() => {
+  const n = form.name.trim().toLowerCase()
+  if (!n) return []
+  return store.devices.filter((v) => v.device.id !== props.editing?.id && v.device.name.trim().toLowerCase() === n)
+})
+
+const suggestedUniqueName = computed(() => {
+  const base = form.name.trim() || 'Printer'
+  const used = new Set(store.devices.map((v) => v.device.name.trim().toLowerCase()))
+  for (let i = 2; i <= 99; i++) {
+    const candidate = `${base}-${String(i).padStart(2, '0')}`
+    if (!used.has(candidate.toLowerCase())) return candidate
+  }
+  const lastOctet = form.host.trim().split('.').pop() || 'new'
+  return `${base}-${lastOctet}`
+})
+
 function inspectExisting(host: string) {
   emit('update:show', false)
   store.locateExistingDevice(host)
@@ -187,9 +204,17 @@ async function handleSubmit(event: SubmitEvent) {
         </div>
 
         <section v-show="tab === 0" data-tab="0" aria-label="设备信息">
-          <label>设备名称 <span class="required">*</span>
-            <input v-model="form.name" required pattern=".*\S.*" placeholder="例如 SK3-01" />
+          <label>设备名称（建议包含工位/机型/编号） <span class="required">*</span>
+            <input v-model="form.name" required pattern=".*\S.*" placeholder="如：东区 03 号机 / Anisoprint-A4-03" />
           </label>
+          <div v-if="duplicateNameMatches.length" class="dup-alert" role="status">
+            <div>已有 {{ duplicateNameMatches.length }} 台设备使用同名“{{ form.name.trim() }}”，建议补充工位或编号以便巡检区分。</div>
+            <div class="dup-actions">
+              <button type="button" class="dup-link" @click="form.name = suggestedUniqueName">
+                采用建议名称：{{ suggestedUniqueName }}
+              </button>
+            </div>
+          </div>
           <label>分组
             <span class="box">
               <svg viewBox="0 0 24 24"><path d="M2 7V5a1 1 0 0 1 1-1h6l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20" /></svg>

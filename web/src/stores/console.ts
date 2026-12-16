@@ -138,6 +138,20 @@ export const useConsoleStore = defineStore('console', () => {
     devices.value.filter((v) => v.status.reachability === 'OFFLINE').length,
   )
 
+  const duplicateNameSet = computed(() => {
+    const counts = new Map<string, number>()
+    for (const v of devices.value) {
+      const key = v.device.name.trim().toLowerCase()
+      if (!key) continue
+      counts.set(key, (counts.get(key) || 0) + 1)
+    }
+    const dups = new Set<string>()
+    for (const [k, c] of counts.entries()) {
+      if (c >= 2) dups.add(k)
+    }
+    return dups
+  })
+
   const logDrawerDevice = computed(() =>
     devices.value.find((v) => v.device.id === logDrawerDeviceId.value) ?? null,
   )
@@ -397,6 +411,30 @@ export const useConsoleStore = defineStore('console', () => {
     const idx = devices.value.findIndex((v) => v.device.id === id)
     if (idx >= 0) devices.value[idx] = view
     return view
+  }
+
+  async function renameDevice(id: string, newName: string) {
+    const trimmed = newName.trim()
+    if (!trimmed) throw new Error('设备名称不能为空')
+    const cur = devices.value.find((v) => v.device.id === id)?.device
+    if (!cur) throw new Error('未找到目标设备')
+    return updateDevice(id, {
+      name: trimmed,
+      host: cur.host,
+      ssh_port: cur.ssh_port,
+      ssh_user: cur.ssh_user,
+      auth_type: cur.auth_type,
+      ssh_key_path: cur.ssh_key_path,
+      vnc_port: cur.vnc_port,
+      x11_display: cur.x11_display,
+      xauthority_path: cur.xauthority_path,
+      use_noxdamage: cur.use_noxdamage,
+      group_name: cur.group_name,
+      notes: cur.notes,
+      sort_order: cur.sort_order,
+      ai_mode: cur.ai_mode,
+      auto_connect: cur.auto_connect,
+    })
   }
 
   async function deleteDevice(id: string) {
@@ -699,6 +737,7 @@ export const useConsoleStore = defineStore('console', () => {
     attentionCount,
     onlineCount,
     offlineCount,
+    duplicateNameSet,
     unmanagedDiscovered,
     setTheme,
     setGridCols,
@@ -716,6 +755,7 @@ export const useConsoleStore = defineStore('console', () => {
     stopEvents,
     createDevice,
     updateDevice,
+    renameDevice,
     deleteDevice,
     testDevice,
     connectStream,

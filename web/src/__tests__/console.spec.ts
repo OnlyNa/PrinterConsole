@@ -562,4 +562,32 @@ describe('console store', () => {
     host.remove()
     vi.unstubAllGlobals()
   })
+
+  it('detects duplicate device names and preserves config fields on renameDevice', async () => {
+    const store = useConsoleStore()
+    const d1 = makeView('dev-1', 'anisoprint')
+    const d2 = makeView('dev-2', 'anisoprint')
+    const d3 = makeView('dev-3', 'East-03')
+    store.devices = [d1, d2, d3]
+
+    expect(store.duplicateNameSet.has('anisoprint')).toBe(true)
+    expect(store.duplicateNameSet.has('east-03')).toBe(false)
+
+    const updateSpy = vi.spyOn(api, 'updateDevice').mockResolvedValue({
+      ...d1,
+      device: { ...d1.device, name: '东区-01号机' },
+    })
+
+    await store.renameDevice('dev-1', '东区-01号机')
+    expect(updateSpy).toHaveBeenCalledWith(
+      'dev-1',
+      expect.objectContaining({
+        name: '东区-01号机',
+        host: d1.device.host,
+        ssh_port: d1.device.ssh_port,
+        vnc_port: d1.device.vnc_port,
+      }),
+    )
+    expect(store.duplicateNameSet.has('anisoprint')).toBe(false)
+  })
 })

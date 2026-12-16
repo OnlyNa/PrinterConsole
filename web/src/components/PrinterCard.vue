@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NCheckbox, NInput, NProgress, NSpace, NSpin, NTag, NTooltip } from 'naive-ui'
+import { NButton, NCheckbox, NInput, NPopover, NProgress, NSpace, NSpin, NTag, NTooltip, useMessage } from 'naive-ui'
 import VncScreen from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
 import type { DeviceView } from '../types'
 
 const store = useConsoleStore()
+const message = useMessage()
 
 const props = defineProps<{
   view: DeviceView
@@ -33,6 +34,36 @@ const dims = ref<{ w: number; h: number } | null>(null)
 const showInlineInstall = ref(false)
 const inlineSudoPassword = ref('')
 const submittingInstall = ref(false)
+const renameOpen = ref(false)
+const renameDraft = ref('')
+const renaming = ref(false)
+
+const isDuplicateName = computed(() =>
+  store.duplicateNameSet.has(props.view.device.name.trim().toLowerCase()),
+)
+
+function openInlineRename() {
+  renameDraft.value = props.view.device.name
+  renameOpen.value = true
+}
+
+async function submitInlineRename() {
+  const next = renameDraft.value.trim()
+  if (!next || next === props.view.device.name) {
+    renameOpen.value = false
+    return
+  }
+  renaming.value = true
+  try {
+    await store.renameDevice(props.view.device.id, next)
+    renameOpen.value = false
+    message.success(`已重命名为 ${next}`)
+  } catch (err: any) {
+    message.error(err?.message || '重命名失败')
+  } finally {
+    renaming.value = false
+  }
+}
 
 watch(
   () => props.view.status.vnc_state,
@@ -190,7 +221,24 @@ function onDims(w: number, h: number) {
           <NCheckbox :checked="!!selected" @update:checked="(v: boolean) => emit('update:selected', v)" />
         </span>
         <span class="status-dot" :style="{ backgroundColor: statusColor }" />
-        <span class="device-name" :title="view.device.name">{{ view.device.name }}</span>
+        <NPopover v-model:show="renameOpen" trigger="manual" placement="bottom-start">
+          <template #trigger>
+            <span class="device-name-wrap" @click.stop="openInlineRename" title="点击快速重命名">
+              <span class="device-name">{{ view.device.name }}</span>
+              <span v-if="isDuplicateName" class="dup-name-tag">重名</span>
+            </span>
+          </template>
+          <div class="rename-pop" @click.stop>
+            <NInput
+              v-model:value="renameDraft"
+              size="tiny"
+              placeholder="如：东区 03 号机"
+              @keydown.enter.prevent="submitInlineRename"
+            />
+            <NButton size="tiny" type="primary" :loading="renaming" @click="submitInlineRename">保存</NButton>
+            <NButton size="tiny" quaternary @click="renameOpen = false">取消</NButton>
+          </div>
+        </NPopover>
         <span class="device-host mono">{{ view.device.host }}</span>
         <span v-if="dims" class="device-dims mono">{{ dims.w }}×{{ dims.h }}</span>
       </div>
@@ -434,6 +482,30 @@ function onDims(w: number, h: number) {
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
+}
+.device-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  cursor: pointer;
+}
+.device-name-wrap:hover .device-name {
+  text-decoration: underline dotted var(--pc-muted);
+}
+.dup-name-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--pc-amber);
+  background: rgba(245, 158, 11, 0.14);
+}
+.rename-pop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 240px;
 }
 .device-name {
   font-weight: 500;
