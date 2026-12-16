@@ -13,6 +13,9 @@ const filterQuery = ref('')
 const selectedIds = ref<string[]>([])
 const importingBatch = ref(false)
 const updatingAddressId = ref<string | null>(null)
+const batchProgress = ref({ done: 0, total: 0, succeeded: 0 })
+const batchFailedItems = ref<{ id: string; label: string; reason: string }[]>([])
+const batchSummary = ref<{ type: 'success' | 'warning'; text: string } | null>(null)
 
 function findMatchingDevices(rec: DiscoveredDeviceRecord): DeviceView[] {
   const mac = (rec.mac_address || '').toLowerCase().trim()
@@ -101,22 +104,65 @@ async function handleUpdateAddress(rec: DiscoveredDeviceRecord, targetDeviceId: 
   }
 }
 
-async function addBatch() {
-  if (selectedIds.value.length === 0) return
+async function runBatchImport(targetIds: string[]) {
+  if (targetIds.length === 0 || importingBatch.value) return
   importingBatch.value = true
-  let count = 0
+  batchFailedItems.value = []
+  batchSummary.value = null
+  batchProgress.value = { done: 0, total: targetIds.length, succeeded: 0 }
+
+  let succeeded = 0
+  const failures: { id: string; label: string; reason: string }[] = []
+
   try {
-    for (const id of [...selectedIds.value]) {
-      await store.authorizeDiscovered(id)
-      count++
+    for (const id of targetIds) {
+      const rec = store.discoveredDevices.find((d) => d.discovery_id === id)
+      const label = rec ? `${rec.service_name || rec.hostname || id} (${rec.primary_ip})` : id
+      try {
+        await store.authorizeDiscovered(id, undefined, { skipRefresh: true })
+        succeeded++
+        selectedIds.value = selectedIds.value.filter((x) => x !== id)
+      } catch (err: any) {
+        const reason = err?.message || '导入失败'
+        failures.push({ id, label, reason })
+      } finally {
+        batchProgress.value = {
+          done: batchProgress.value.done + 1,
+          total: targetIds.length,
+          succeeded,
+        }
+      }
     }
-    selectedIds.value = []
-    message.success(`已批量导入 ${count} 台打印机（自动继承全局默认凭据）`)
-  } catch (err: any) {
-    message.error(err?.message || '批量导入失败')
+
+    await store.refreshDevices().catch(() => {})
+    batchFailedItems.value = failures
+
+    if (failures.length === 0) {
+      batchSummary.value = {
+        type: 'success',
+        text: `已成功导入 ${succeeded} 台打印机（自动继承全局默认凭据）`,
+      }
+      message.success(batchSummary.value.text)
+    } else {
+      selectedIds.value = failures.map((f) => f.id)
+      batchSummary.value = {
+        type: 'warning',
+        text: `批量导入完成：成功 ${succeeded} 台，失败 ${failures.length} 台`,
+      }
+      message.warning(batchSummary.value.text)
+    }
   } finally {
     importingBatch.value = false
   }
+}
+
+async function addBatch() {
+  await runBatchImport([...selectedIds.value])
+}
+
+async function retryFailedBatch() {
+  const ids = batchFailedItems.value.map((f) => f.id)
+  await runBatchImport(ids)
 }
 </script>
 
@@ -175,6 +221,30 @@ async function addBatch() {
             </NButton>
           </NSpace>
         </div>
+
+        <NAlert
+          v-if="importingBatch || batchSummary"
+          :type="batchSummary?.type || 'info'"
+          size="small"
+          :bordered="false"
+        >
+          <div v-if="importingBatch">
+            正在批量导入：{{ batchProgress.done }} / {{ batchProgress.total }}（已成功 {{ batchProgress.succeeded }} 台）
+          </div>
+          <template v-else-if="batchSummary">
+            <div>{{ batchSummary.text }}</div>
+            <ul v-if="batchFailedItems.length > 0" class="batch-fail-list">
+              <li v-for="item in batchFailedItems" :key="item.id">
+                <span class="mono">{{ item.label }}</span>：{{ item.reason }}
+              </li>
+            </ul>
+            <div v-if="batchFailedItems.length > 0" style="margin-top: 6px">
+              <NButton size="tiny" type="warning" secondary @click="retryFailedBatch">
+                仅重试失败项 ({{ batchFailedItems.length }})
+              </NButton>
+            </div>
+          </template>
+        </NAlert>
 
         <div v-if="visibleItems.length === 0" class="empty-box">
           <NEmpty description="暂无未添加的局域网打印机">
@@ -288,6 +358,12 @@ async function addBatch() {
 }
 .muted {
   color: var(--pc-muted);
+}
+.batch-fail-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 .empty-box {
   padding: 28px 0;

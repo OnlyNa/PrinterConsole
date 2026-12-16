@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import DiscoveryDrawer from '../components/DiscoveryDrawer.vue'
 import DiscoveryModal from '../components/DiscoveryModal.vue'
 import LogExportDrawer from '../components/LogExportDrawer.vue'
 import SettingsView from '../views/SettingsView.vue'
@@ -976,6 +977,9 @@ describe('console store', () => {
       ],
     })
     const createSpy = vi.spyOn(api, 'createDevice').mockResolvedValue(makeView('dev-88', 'printer-88'))
+    const listDevSpy = vi.spyOn(api, 'listDevices').mockResolvedValue({ devices: [makeView('dev-88', 'printer-88')] })
+    const listDiscSpy = vi.spyOn(api, 'listDiscoveredDevices').mockResolvedValue({ devices: [] })
+    const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue(store.defaultCredentials)
 
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -1022,6 +1026,118 @@ describe('console store', () => {
     listSubnetsSpy.mockRestore()
     startScanSpy.mockRestore()
     createSpy.mockRestore()
+    listDevSpy.mockRestore()
+    listDiscSpy.mockRestore()
+    credSpy.mockRestore()
+    app.unmount()
+    host.remove()
+  })
+
+  it('handles partial failure in DiscoveryDrawer batch import and retries only failed items', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.discoveredDevices = [
+      {
+        discovery_id: 'd-ok',
+        service_name: 'sk3-ok',
+        hostname: 'ok.local',
+        primary_ip: '192.168.1.31',
+        all_ips: ['192.168.1.31'],
+        port: 7125,
+        moonraker_port: 7125,
+        moonraker_url: 'http://192.168.1.31:7125',
+        mac_address: 'aa:bb:cc:dd:ee:31',
+        network_state: 'ONLINE',
+      },
+      {
+        discovery_id: 'd-fail',
+        service_name: 'sk3-fail',
+        hostname: 'fail.local',
+        primary_ip: '192.168.1.32',
+        all_ips: ['192.168.1.32'],
+        port: 7125,
+        moonraker_port: 7125,
+        moonraker_url: 'http://192.168.1.32:7125',
+        mac_address: 'aa:bb:cc:dd:ee:32',
+        network_state: 'ONLINE',
+      },
+    ]
+
+    let failAttempt = 0
+    const authSpy = vi.spyOn(api, 'authorizeDiscoveredDevice').mockImplementation(async (id) => {
+      if (id === 'd-fail' && failAttempt === 0) {
+        failAttempt++
+        throw new Error('设备名称冲突')
+      }
+      return makeView(`dev-${id}`, id === 'd-ok' ? 'ok' : 'fail')
+    })
+    const listDevSpy = vi.spyOn(api, 'listDevices').mockResolvedValue({ devices: [] })
+    const listDiscSpy = vi.spyOn(api, 'listDiscoveredDevices').mockResolvedValue({ devices: store.discoveredDevices })
+    const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue({
+      ssh_port: 22,
+      ssh_user: 'anisoprint',
+      auth_type: 'key',
+      ssh_key_path: '',
+      has_password: false,
+      vnc_port: 5900,
+      x11_display: ':0',
+      xauthority_path: '/home/anisoprint/.Xauthority',
+      use_as_sudo: true,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, DiscoveryDrawer },
+      template: '<NMessageProvider><DiscoveryDrawer /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+
+    store.discoveryDrawerOpen = true
+    await nextTick()
+    await nextTick()
+
+    const toggleAllBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('全选 / 反选'),
+    ) as HTMLButtonElement
+    toggleAllBtn.click()
+    await nextTick()
+
+    const batchBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('批量添加'),
+    ) as HTMLButtonElement
+    batchBtn.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+    await nextTick()
+
+    expect(authSpy).toHaveBeenCalledTimes(2)
+    // Only 1 end-of-batch refreshDevices call!
+    expect(listDevSpy).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain('成功 1 台，失败 1 台')
+    expect(document.body.textContent).toContain('设备名称冲突')
+
+    const retryBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('仅重试失败项'),
+    ) as HTMLButtonElement
+    expect(retryBtn).toBeTruthy()
+    retryBtn.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+    await nextTick()
+
+    // Retried only the failed id ('d-fail'), NOT 'd-ok'
+    expect(authSpy).toHaveBeenCalledTimes(3)
+    expect(authSpy.mock.calls[2][0]).toBe('d-fail')
+    expect(document.body.textContent).toContain('已成功导入 1 台打印机')
+
+    authSpy.mockRestore()
+    listDevSpy.mockRestore()
+    listDiscSpy.mockRestore()
+    credSpy.mockRestore()
+    store.discoveryDrawerOpen = false
     app.unmount()
     host.remove()
   })

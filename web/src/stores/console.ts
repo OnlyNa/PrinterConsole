@@ -340,9 +340,23 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
-  async function authorizeDiscovered(discoveryId: string, overrides?: Partial<DeviceInput>) {
+  async function authorizeDiscovered(
+    discoveryId: string,
+    overrides?: Partial<DeviceInput>,
+    opts?: { skipRefresh?: boolean },
+  ) {
     const view = await api.authorizeDiscoveredDevice(discoveryId, overrides)
-    await refreshDevices()
+    if (opts?.skipRefresh) {
+      if (!devices.value.some((v) => v.device.id === view.device.id)) {
+        devices.value.push(view)
+      }
+      const rec = discoveredDevices.value.find((d) => d.discovery_id === discoveryId)
+      if (rec) {
+        rec.managed_device_id = view.device.id
+      }
+    } else {
+      await refreshDevices()
+    }
     return view
   }
 
@@ -466,9 +480,14 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
-  async function createDevice(input: DeviceInput) {
+  async function createDevice(input: DeviceInput, opts?: { skipRefresh?: boolean }) {
     const view = await api.createDevice(input)
-    devices.value.push(view)
+    if (!devices.value.some((v) => v.device.id === view.device.id)) {
+      devices.value.push(view)
+    }
+    if (!opts?.skipRefresh) {
+      await refreshDiscoveryOnly().catch(() => {})
+    }
     return view
   }
 

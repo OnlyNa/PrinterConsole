@@ -19,6 +19,9 @@ const sshPort = ref(22)
 const task = ref<ScanTask | null>(null)
 const selectedHosts = ref<string[]>([])
 const adding = ref(false)
+const batchProgress = ref({ done: 0, total: 0, succeeded: 0 })
+const batchFailedItems = ref<{ host: string; label: string; reason: string }[]>([])
+const batchSummary = ref<{ type: 'success' | 'warning'; text: string } | null>(null)
 const batchGroupName = ref('局域网发现')
 const sshUserOverride = ref('')
 const vncPortOverride = ref<number | null>(null)
@@ -134,44 +137,92 @@ function toggleHost(host: string, checked: boolean) {
   }
 }
 
-async function addSelected() {
-  if (!task.value || selectedHosts.value.length === 0) return
+async function runBatchHosts(targetHosts: string[]) {
+  if (!task.value || targetHosts.length === 0 || adding.value) return
   adding.value = true
+  batchFailedItems.value = []
+  batchSummary.value = null
+  batchProgress.value = { done: 0, total: targetHosts.length, succeeded: 0 }
+
   let created = 0
+  const failures: { host: string; label: string; reason: string }[] = []
+
   try {
-    for (const host of selectedHosts.value) {
+    const def = store.defaultCredentials
+    const effectiveUser = sshUserOverride.value.trim() || def?.ssh_user || ''
+    const effectiveAuth = def?.auth_type || undefined
+    const effectiveVncPort = vncPortOverride.value && vncPortOverride.value > 0 ? vncPortOverride.value : def?.vnc_port || 0
+    const useInheritedXauth = !sshUserOverride.value.trim() || sshUserOverride.value.trim() === def?.ssh_user
+
+    for (const host of targetHosts) {
       const cand = task.value.candidates.find((c) => c.host === host)
-      if (!cand) continue
-      const def = store.defaultCredentials
-      const effectiveUser = sshUserOverride.value.trim() || def?.ssh_user || ''
-      const effectiveAuth = def?.auth_type || undefined
-      const effectiveVncPort = vncPortOverride.value && vncPortOverride.value > 0 ? vncPortOverride.value : def?.vnc_port || 0
-      const useInheritedXauth = !sshUserOverride.value.trim() || sshUserOverride.value.trim() === def?.ssh_user
-      await store.createDevice({
-        name: cand.hostname || `Printer-${cand.host.split('.').pop()}`,
-        host: cand.host,
-        ssh_port: cand.ssh_port || def?.ssh_port || 0,
-        ssh_user: effectiveUser,
-        auth_type: effectiveAuth ?? 'key',
-        ssh_key_path: effectiveAuth === 'key' ? (def?.ssh_key_path || '') : '',
-        vnc_port: effectiveVncPort,
-        x11_display: def?.x11_display || '',
-        xauthority_path: useInheritedXauth ? (def?.xauthority_path || '') : '',
-        use_noxdamage: true,
-        group_name: batchGroupName.value.trim() || '局域网发现',
-        notes: cand.ssh_banner || '',
-        sort_order: 0,
-        ai_mode: 'READ_ONLY',
-      })
-      created++
+      if (!cand) {
+        batchProgress.value = { ...batchProgress.value, done: batchProgress.value.done + 1 }
+        continue
+      }
+      const label = `${cand.hostname || cand.host} (${cand.host})`
+      try {
+        await store.createDevice(
+          {
+            name: cand.hostname || `Printer-${cand.host.split('.').pop()}`,
+            host: cand.host,
+            ssh_port: cand.ssh_port || def?.ssh_port || 0,
+            ssh_user: effectiveUser,
+            auth_type: effectiveAuth ?? 'key',
+            ssh_key_path: effectiveAuth === 'key' ? (def?.ssh_key_path || '') : '',
+            vnc_port: effectiveVncPort,
+            x11_display: def?.x11_display || '',
+            xauthority_path: useInheritedXauth ? (def?.xauthority_path || '') : '',
+            use_noxdamage: true,
+            group_name: batchGroupName.value.trim() || '局域网发现',
+            notes: cand.ssh_banner || '',
+            sort_order: 0,
+            ai_mode: 'READ_ONLY',
+          },
+          { skipRefresh: true },
+        )
+        created++
+        selectedHosts.value = selectedHosts.value.filter((h) => h !== host)
+      } catch (err: any) {
+        failures.push({ host, label, reason: err?.message || '导入失败' })
+      } finally {
+        batchProgress.value = {
+          done: batchProgress.value.done + 1,
+          total: targetHosts.length,
+          succeeded: created,
+        }
+      }
     }
-    message.success(`已导入 ${created} 台候选设备（默认只读 AI 权限）`)
-    emit('update:show', false)
-  } catch (err: any) {
-    message.error(err?.message || '批量添加设备失败')
+
+    await store.refreshDevices().catch(() => {})
+    batchFailedItems.value = failures
+
+    if (failures.length === 0) {
+      batchSummary.value = {
+        type: 'success',
+        text: `已导入 ${created} 台候选设备（默认只读 AI 权限）`,
+      }
+      message.success(batchSummary.value.text)
+      emit('update:show', false)
+    } else {
+      selectedHosts.value = failures.map((f) => f.host)
+      batchSummary.value = {
+        type: 'warning',
+        text: `批量导入完成：成功 ${created} 台，失败 ${failures.length} 台`,
+      }
+      message.warning(batchSummary.value.text)
+    }
   } finally {
     adding.value = false
   }
+}
+
+async function addSelected() {
+  await runBatchHosts([...selectedHosts.value])
+}
+
+async function retryFailedHosts() {
+  await runBatchHosts(batchFailedItems.value.map((f) => f.host))
 }
 
 const columns: DataTableColumns<CandidateDevice> = [
@@ -270,6 +321,31 @@ const columns: DataTableColumns<CandidateDevice> = [
       size="small"
       :max-height="280"
     />
+
+    <NAlert
+      v-if="adding || batchSummary"
+      :type="batchSummary?.type || 'info'"
+      size="small"
+      :bordered="false"
+      style="margin-top: 10px"
+    >
+      <div v-if="adding">
+        正在导入：{{ batchProgress.done }} / {{ batchProgress.total }}（已成功 {{ batchProgress.succeeded }} 台）
+      </div>
+      <template v-else-if="batchSummary">
+        <div>{{ batchSummary.text }}</div>
+        <ul v-if="batchFailedItems.length > 0" style="margin: 6px 0 0; padding-left: 16px; font-size: 12px">
+          <li v-for="item in batchFailedItems" :key="item.host">
+            <span class="mono">{{ item.label }}</span>：{{ item.reason }}
+          </li>
+        </ul>
+        <div v-if="batchFailedItems.length > 0" style="margin-top: 6px">
+          <NButton size="tiny" type="warning" secondary @click="retryFailedHosts">
+            仅重试失败项 ({{ batchFailedItems.length }})
+          </NButton>
+        </div>
+      </template>
+    </NAlert>
 
     <template #footer>
       <NSpace justify="end">
