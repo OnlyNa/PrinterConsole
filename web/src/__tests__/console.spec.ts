@@ -1219,35 +1219,18 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     const dev = makeView('dev-ctrl-1', 'SK3-Ctrl')
     store.devices = [dev]
 
-    const acquireSpy = vi.spyOn(api, 'acquireControl').mockImplementation(async (id) => ({
+    const acquireSpy = vi.spyOn(api, 'acquireControl').mockImplementation(async () => ({
       lease: {
         lease_id: 'lease-ctrl-1',
-        device_id: id,
-        holder_type: 'web',
+        owner_type: 'web',
+        owner_session_id: store.tabSessionId,
         client_id: store.tabSessionId,
         acquired_at: new Date().toISOString(),
-        last_heartbeat_at: new Date().toISOString(),
         expires_at: new Date(Date.now() + 60_000).toISOString(),
-      },
-      status: {
-        ...dev.status,
-        control_mode: 'WEB_CONTROL',
-        owner_session_id: store.tabSessionId,
-        control_lease: {
-          lease_id: 'lease-ctrl-1',
-          holder_type: 'web',
-          client_id: store.tabSessionId,
-          expires_at: new Date(Date.now() + 60_000).toISOString(),
-        },
       },
     }))
     const releaseSpy = vi.spyOn(api, 'releaseControl').mockResolvedValue({
-      status: {
-        ...dev.status,
-        control_mode: 'READ_ONLY',
-        owner_session_id: '',
-        control_lease: undefined,
-      },
+      released: true,
     })
 
     // 1. Entering via read-only preview double-click must NOT silently call acquireControl

@@ -4,7 +4,7 @@ import { NModal, useMessage } from 'naive-ui'
 import AuthMethodSelector from './AuthMethodSelector.vue'
 import { ApiError } from '../api/client'
 import { useConsoleStore } from '../stores/console'
-import type { Device, DeviceConflictDetails, DeviceInput } from '../types'
+import type { AuthType, Device, DeviceConflictDetails, DeviceInput } from '../types'
 
 const store = useConsoleStore()
 const props = defineProps<{
@@ -17,6 +17,7 @@ const message = useMessage()
 const saving = ref(false)
 const tab = ref(0)
 const tabs = ['设备信息', 'SSH 认证', '高级设置']
+const authLabels: Record<AuthType, string> = { password: '密码认证', key: 'SSH 私钥', agent: 'SSH Agent' }
 const conflictError = ref<DeviceConflictDetails | null>(null)
 
 const form = reactive<DeviceInput>({
