@@ -20,6 +20,8 @@ const streamDetail = ref('')
 const reconnectMeta = ref<ReconnectMeta | null>(null)
 const dims = ref<{ w: number; h: number } | null>(null)
 const acquiring = ref(false)
+const showReadOnlyHint = ref(false)
+let readOnlyHintTimer: number | null = null
 const isFullscreen = ref(false)
 const terminalOpen = ref(false)
 const savedWidth = Number(localStorage.getItem('pc-terminal-width'))
@@ -35,8 +37,9 @@ const isOtherWebControlling = computed(
   () => devView.value?.status.control_mode === 'WEB_CONTROL' && !hasMyControl.value,
 )
 
-async function ensureAutoControl() {
-  if (!devView.value || acquiring.value) return
+async function maybeAcquireRequestedControl() {
+  if (!store.controlAutoAcquire || !devView.value || acquiring.value) return
+  store.controlAutoAcquire = false
   if (hasMyControl.value || isAIControlling.value || isOtherWebControlling.value) return
   acquiring.value = true
   try {
@@ -48,6 +51,46 @@ async function ensureAutoControl() {
   }
 }
 
+async function handleRequestControl() {
+  if (!devView.value || acquiring.value) return
+  acquiring.value = true
+  try {
+    await store.acquireControl(devView.value.device.id, false)
+    if (hasMyControl.value) {
+      showReadOnlyHint.value = false
+      message.success('已获取屏幕控制权')
+    } else {
+      message.warning('未能确认控制租约，仍保持只读观察')
+    }
+  } catch (err: any) {
+    message.error(`申请控制失败（保持只读）：${err?.message || '未知错误'}`)
+  } finally {
+    acquiring.value = false
+  }
+}
+
+async function handleReleaseControl() {
+  if (!devView.value) return
+  try {
+    await store.releaseControl(devView.value.device.id)
+    message.info('已切回只读观察模式')
+  } catch (err: any) {
+    message.error(err?.message || '释放控制权失败')
+  }
+}
+
+function handleStageInteractInReadOnly() {
+  if (hasMyControl.value || streamState.value !== 'connected') return
+  showReadOnlyHint.value = true
+  if (readOnlyHintTimer !== null) {
+    window.clearTimeout(readOnlyHintTimer)
+  }
+  readOnlyHintTimer = window.setTimeout(() => {
+    showReadOnlyHint.value = false
+    readOnlyHintTimer = null
+  }, 4500)
+}
+
 function handleStreamState(
   s: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error',
   d?: string,
@@ -55,7 +98,7 @@ function handleStreamState(
   streamState.value = s
   streamDetail.value = d || ''
   if (s === 'connected') {
-    ensureAutoControl()
+    maybeAcquireRequestedControl()
   }
 }
 
@@ -159,17 +202,28 @@ function handleBeforeUnload() {
 watch(
   () => devView.value?.device.id,
   () => {
-    ensureAutoControl()
+    showReadOnlyHint.value = false
+    maybeAcquireRequestedControl()
   },
 )
+
+watch(hasMyControl, (val) => {
+  if (val) {
+    showReadOnlyHint.value = false
+  }
+})
 
 onMounted(() => {
   window.addEventListener('beforeunload', handleBeforeUnload)
   document.addEventListener('fullscreenchange', syncFullscreen)
-  ensureAutoControl()
+  maybeAcquireRequestedControl()
 })
 
 onBeforeUnmount(() => {
+  if (readOnlyHintTimer !== null) {
+    window.clearTimeout(readOnlyHintTimer)
+    readOnlyHintTimer = null
+  }
   window.removeEventListener('beforeunload', handleBeforeUnload)
   document.removeEventListener('fullscreenchange', syncFullscreen)
   if (devView.value && hasMyControl.value) {
@@ -195,10 +249,13 @@ onBeforeUnmount(() => {
           <span v-if="dims" class="ctrl-dims mono">{{ dims.w }}×{{ dims.h }}</span>
         </div>
 
-        <span v-if="hasMyControl" class="lease-pill active">
-          <span class="lease-dot" />
-          你正在控制
-        </span>
+        <template v-if="hasMyControl">
+          <span class="lease-pill active">
+            <span class="lease-dot" />
+            你正在控制
+          </span>
+          <button type="button" class="dock-btn-inline" @click="handleReleaseControl">切回只读</button>
+        </template>
         <span v-else-if="acquiring" class="lease-pill pending">
           <span class="lease-dot" />
           正在申请控制...
@@ -223,7 +280,7 @@ onBeforeUnmount(() => {
             <span class="lease-dot" />
             只读观察
           </span>
-          <button type="button" class="enable-ctrl-pill" @click="handleTakeover">人工接管</button>
+          <button type="button" class="enable-ctrl-pill" @click="handleRequestControl">申请控制</button>
         </template>
       </div>
 
@@ -331,7 +388,7 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="control-body" :class="{ 'is-resizing': resizingTerminal }">
-      <div class="control-stage">
+      <div class="control-stage" @pointerdown="handleStageInteractInReadOnly">
         <VncScreen
           ref="vncRef"
           :device-id="devView.device.id"
@@ -345,6 +402,19 @@ onBeforeUnmount(() => {
           @dimensions="(w, h) => (dims = { w, h })"
           @reconnect-meta="(m) => (reconnectMeta = m)"
         />
+        <div v-if="showReadOnlyHint && !hasMyControl && streamState === 'connected'" class="stage-banner">
+          <span>当前为只读观看模式，点击“申请控制”后即可操控屏幕</span>
+          <button
+            v-if="!isAIControlling && !isOtherWebControlling"
+            type="button"
+            class="banner-action-btn"
+            @click.stop="handleRequestControl"
+          >
+            申请控制
+          </button>
+          <button v-else type="button" class="banner-action-btn" @click.stop="handleTakeover">人工接管</button>
+          <button type="button" class="banner-action-btn" @click.stop="showReadOnlyHint = false">知道了</button>
+        </div>
         <div v-if="streamState !== 'connected'" class="stage-banner">
           <span>
             {{

@@ -121,7 +121,7 @@ async function handleTest(v: DeviceView) {
 async function handleConnect(v: DeviceView) {
   try {
     await store.connectStream(v.device.id)
-    store.openDeviceControl(v.device.id)
+    store.openDeviceControl(v.device.id, { requestControl: true })
   } catch (err: any) {
     message.error(err?.message || '连接失败')
   }

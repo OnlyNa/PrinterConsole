@@ -46,6 +46,7 @@ export const useConsoleStore = defineStore('console', () => {
   const statusFilter = ref<StatusFilter>('all')
   const attentionCategory = ref<AttentionCategory>('all')
   const activeControlDeviceId = ref<string | null>(null)
+  const controlAutoAcquire = ref(false)
   const discoveryDrawerOpen = ref(false)
   const logDrawerDeviceId = ref<string | null>(null)
 
@@ -849,13 +850,15 @@ export const useConsoleStore = defineStore('console', () => {
     return acquireControl(id, true)
   }
 
-  function openDeviceControl(id: string) {
+  function openDeviceControl(id: string, opts?: { requestControl?: boolean }) {
     rememberStream(id)
+    controlAutoAcquire.value = Boolean(opts?.requestControl)
     activeControlDeviceId.value = id
   }
 
   async function closeDeviceControl() {
     const id = activeControlDeviceId.value
+    controlAutoAcquire.value = false
     if (id && heldLeases.value[id]) {
       await releaseControl(id).catch(() => {})
     }
@@ -878,6 +881,7 @@ export const useConsoleStore = defineStore('console', () => {
     attentionCategory,
     activeControlDeviceId,
     activeControlDevice,
+    controlAutoAcquire,
     discoveryDrawerOpen,
     logDrawerDeviceId,
     logDrawerDevice,

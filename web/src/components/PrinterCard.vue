@@ -23,7 +23,7 @@ const cardCols = computed<1 | 2 | 3 | 4>(() => props.cols ?? store.effectiveGrid
 const emit = defineEmits<{
   (e: 'connect', id: string): void
   (e: 'disconnect', id: string): void
-  (e: 'open-control', id: string): void
+  (e: 'open-control', id: string, requestControl?: boolean): void
   (e: 'revoke-control', id: string): void
   (e: 'takeover-control', id: string): void
   (e: 'confirm-hostkey', view: DeviceView): void
@@ -437,7 +437,7 @@ function handleMoreAction(key: string) {
           </button>
         </template>
 
-        <button type="button" class="hdr-pill accent" @click="emit('open-control', view.device.id)">
+        <button type="button" class="hdr-pill accent" @click="emit('open-control', view.device.id, true)">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9" />
             <circle cx="12" cy="12" r="3" />
@@ -453,7 +453,7 @@ function handleMoreAction(key: string) {
       </div>
     </header>
 
-    <div class="screen-box" @dblclick="emit('open-control', view.device.id)">
+    <div class="screen-box" title="双击打开只读详情观察" @dblclick="emit('open-control', view.device.id, false)">
       <VncScreen
         v-if="streamActive"
         ref="vncRef"

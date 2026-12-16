@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import ControlView from '../views/ControlView.vue'
 import DiscoveryDrawer from '../components/DiscoveryDrawer.vue'
 import DiscoveryModal from '../components/DiscoveryModal.vue'
 import LogExportDrawer from '../components/LogExportDrawer.vue'
@@ -15,6 +16,8 @@ import type { DeviceView, DiscoveredDeviceRecord, DiscoveryServiceStatus } from 
 
 vi.mock('@novnc/novnc', () => ({
   default: class extends EventTarget {
+    blur() {}
+    focus() {}
     disconnect() {}
   },
 }))
@@ -1205,5 +1208,91 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     comp.unmount()
     host.remove()
     host4.remove()
+  })
+
+  it('keeps ControlView read-only on preview open and requires explicit control request or release', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    const dev = makeView('dev-ctrl-1', 'SK3-Ctrl')
+    store.devices = [dev]
+
+    const acquireSpy = vi.spyOn(api, 'acquireControl').mockImplementation(async (id) => ({
+      lease: {
+        lease_id: 'lease-ctrl-1',
+        device_id: id,
+        holder_type: 'web',
+        client_id: store.tabSessionId,
+        acquired_at: new Date().toISOString(),
+        last_heartbeat_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      },
+      status: {
+        ...dev.status,
+        control_mode: 'WEB_CONTROL',
+        owner_session_id: store.tabSessionId,
+        control_lease: {
+          lease_id: 'lease-ctrl-1',
+          holder_type: 'web',
+          client_id: store.tabSessionId,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+      },
+    }))
+    const releaseSpy = vi.spyOn(api, 'releaseControl').mockResolvedValue({
+      status: {
+        ...dev.status,
+        control_mode: 'READ_ONLY',
+        owner_session_id: '',
+        control_lease: undefined,
+      },
+    })
+
+    // 1. Entering via read-only preview double-click must NOT silently call acquireControl
+    store.openDeviceControl('dev-ctrl-1', { requestControl: false })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, ControlView },
+      template: '<NMessageProvider><ControlView /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    await nextTick()
+
+    expect(acquireSpy).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('只读观察')
+    expect(host.textContent).toContain('申请控制')
+
+    // 2. Clicking 申请控制 acquires control and surfaces 切回只读
+    const reqBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('申请控制'),
+    ) as HTMLButtonElement
+    reqBtn.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    await nextTick()
+
+    expect(acquireSpy).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('你正在控制')
+    const releaseBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('切回只读'),
+    ) as HTMLButtonElement
+    expect(releaseBtn).toBeTruthy()
+
+    releaseBtn.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    await nextTick()
+    expect(releaseSpy).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('只读观察')
+
+    acquireSpy.mockRestore()
+    releaseSpy.mockRestore()
+    app.unmount()
+    host.remove()
   })
 })

@@ -404,7 +404,7 @@ function toggleFullscreen() {
         @update:selected="(checked) => store.toggleSelectDevice(item.view.device.id, checked)"
         @connect="handleConnect"
         @disconnect="handleDisconnect"
-        @open-control="(id) => store.openDeviceControl(id)"
+        @open-control="(id, req) => store.openDeviceControl(id, { requestControl: Boolean(req) })"
         @revoke-control="handleRevoke"
         @takeover-control="handleTakeover"
         @confirm-hostkey="handleConfirmHostKey"
