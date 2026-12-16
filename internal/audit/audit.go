@@ -3,11 +3,30 @@ package audit
 import (
 	"context"
 	"log/slog"
+	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"printer-console/internal/storage"
 )
+
+var (
+	bearerPattern     = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}`)
+	kvSecretPattern   = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|passphrase)\s*[:=]\s*([^\s,;]+)`)
+	privateKeyPattern = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+)
+
+// RedactText strips tokens, passwords, and private key blocks before persistence or export.
+func RedactText(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return raw
+	}
+	out := privateKeyPattern.ReplaceAllString(raw, "[REDACTED_PRIVATE_KEY]")
+	out = bearerPattern.ReplaceAllString(out, "$1 [REDACTED]")
+	out = kvSecretPattern.ReplaceAllString(out, "$1=[REDACTED]")
+	return out
+}
 
 // Logger writes structured redacted audit events into SQLite and slog.
 type Logger struct {
@@ -36,6 +55,8 @@ func (l *Logger) Record(ctx context.Context, rec storage.AuditRecord) {
 	if rec.Timestamp.IsZero() {
 		rec.Timestamp = time.Now().UTC()
 	}
+	rec.ParamsSummary = RedactText(rec.ParamsSummary)
+	rec.ErrorMsg = RedactText(rec.ErrorMsg)
 	l.log.Info("audit",
 		"actor_type", rec.ActorType,
 		"client_id", rec.ClientID,

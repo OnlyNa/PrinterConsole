@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"printer-console/internal/application"
+	"printer-console/internal/audit"
 	"printer-console/internal/config"
 	"printer-console/internal/control"
 	"printer-console/internal/device"
@@ -127,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/discovery/{task_id}", s.handleDiscoveryCancel)
 
 	mux.HandleFunc("GET /api/v1/audit", s.handleListAudit)
+	mux.HandleFunc("GET /api/v1/audit/export", s.handleExportAudit)
 	mux.HandleFunc("GET /api/v1/settings/mcp", s.handleMCPInfo)
 	mux.HandleFunc("PUT /api/v1/settings/mcp", s.handleUpdateMCP)
 	mux.HandleFunc("POST /api/v1/settings/mcp/reveal", s.handleRevealMCPToken)
@@ -755,15 +758,103 @@ func (s *Server) handleDiscoveryCancel(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
 }
 
+func parseAuditQueryFromRequest(r *http.Request) (storage.AuditQuery, int, int) {
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	pageSize, _ := strconv.Atoi(q.Get("page_size"))
+	if pageSize <= 0 {
+		pageSize, _ = strconv.Atoi(q.Get("limit"))
+	}
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	if pageSize > 500 {
+		pageSize = 500
+	}
+	actor := strings.TrimSpace(q.Get("actor_type"))
+	if actor == "" {
+		actor = strings.TrimSpace(q.Get("actor"))
+	}
+	return storage.AuditQuery{
+		DeviceID:  strings.TrimSpace(q.Get("device_id")),
+		Action:    strings.TrimSpace(q.Get("action")),
+		ActorType: actor,
+		Result:    strings.TrimSpace(q.Get("result")),
+		Query:     strings.TrimSpace(q.Get("q")),
+		Since:     strings.TrimSpace(q.Get("since")),
+		Until:     strings.TrimSpace(q.Get("until")),
+		Limit:     pageSize,
+		Offset:    (page - 1) * pageSize,
+	}, page, pageSize
+}
+
+func redactAuditRecords(logs []storage.AuditRecord) {
+	for i := range logs {
+		logs[i].ParamsSummary = audit.RedactText(logs[i].ParamsSummary)
+		logs[i].ErrorMsg = audit.RedactText(logs[i].ErrorMsg)
+	}
+}
+
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
-	deviceID := r.URL.Query().Get("device_id")
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	logs, err := s.svc.ListAuditLogs(r.Context(), deviceID, limit)
+	query, page, pageSize := parseAuditQueryFromRequest(r)
+	logs, total, err := s.svc.QueryAuditLogs(r.Context(), query)
 	if err != nil {
 		s.writeServiceError(w, r, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"audit_logs": logs})
+	redactAuditRecords(logs)
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"audit_logs": logs,
+		"total":      total,
+		"page":       page,
+		"page_size":  pageSize,
+	})
+}
+
+func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
+	query, _, _ := parseAuditQueryFromRequest(r)
+	query.Offset = 0
+	query.Limit = 1000
+	logs, total, err := s.svc.QueryAuditLogs(r.Context(), query)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	redactAuditRecords(logs)
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "csv" {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="audit-logs.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"id", "timestamp", "actor_type", "client_id", "device_id", "action", "params_summary", "result", "error_msg"})
+		for _, rec := range logs {
+			_ = cw.Write([]string{
+				strconv.FormatInt(rec.ID, 10),
+				rec.Timestamp.UTC().Format(time.RFC3339),
+				rec.ActorType,
+				rec.ClientID,
+				rec.DeviceID,
+				rec.Action,
+				rec.ParamsSummary,
+				rec.Result,
+				rec.ErrorMsg,
+			})
+		}
+		cw.Flush()
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="audit-logs.json"`)
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"audit_logs":  logs,
+		"total":       total,
+		"exported_at": time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 func (s *Server) buildMCPInfoPayload(r *http.Request) map[string]any {

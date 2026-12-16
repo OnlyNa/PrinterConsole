@@ -168,8 +168,48 @@ export const api = {
       { method: 'POST' },
     ),
 
-  listAudit: (deviceId = '', limit = 100) =>
-    request<{ audit_logs: AuditRecord[] }>(`/api/v1/audit?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`),
+  listAudit: (
+    deviceIdOrParams:
+      | string
+      | {
+          device_id?: string
+          actor_type?: string
+          result?: string
+          action?: string
+          q?: string
+          page?: number
+          page_size?: number
+        } = '',
+    limit = 100,
+  ) => {
+    const params = new URLSearchParams()
+    if (typeof deviceIdOrParams === 'string') {
+      if (deviceIdOrParams) params.set('device_id', deviceIdOrParams)
+      params.set('limit', String(limit))
+    } else {
+      if (deviceIdOrParams.device_id) params.set('device_id', deviceIdOrParams.device_id)
+      if (deviceIdOrParams.actor_type) params.set('actor_type', deviceIdOrParams.actor_type)
+      if (deviceIdOrParams.result) params.set('result', deviceIdOrParams.result)
+      if (deviceIdOrParams.action) params.set('action', deviceIdOrParams.action)
+      if (deviceIdOrParams.q) params.set('q', deviceIdOrParams.q)
+      if (deviceIdOrParams.page) params.set('page', String(deviceIdOrParams.page))
+      if (deviceIdOrParams.page_size) params.set('page_size', String(deviceIdOrParams.page_size))
+    }
+    return request<{ audit_logs: AuditRecord[]; total?: number; page?: number; page_size?: number }>(
+      `/api/v1/audit?${params.toString()}`,
+    )
+  },
+  exportAuditUrl: (
+    filters: { device_id?: string; actor_type?: string; result?: string; q?: string },
+    format: 'csv' | 'json' = 'csv',
+  ) => {
+    const params = new URLSearchParams({ format })
+    if (filters.device_id) params.set('device_id', filters.device_id)
+    if (filters.actor_type) params.set('actor_type', filters.actor_type)
+    if (filters.result) params.set('result', filters.result)
+    if (filters.q) params.set('q', filters.q)
+    return `/api/v1/audit/export?${params.toString()}`
+  },
   getMcpInfo: () => request<MCPInfo>('/api/v1/settings/mcp'),
   revealMcpToken: () => request<{ token: string }>('/api/v1/settings/mcp/reveal', { method: 'POST' }),
   rotateMcpToken: () => request<MCPInfo>('/api/v1/settings/mcp/rotate', { method: 'POST' }),

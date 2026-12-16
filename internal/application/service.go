@@ -2064,6 +2064,10 @@ func (s *Service) ListAuditLogs(ctx context.Context, deviceID string, limit int)
 	return s.store.ListAudit(ctx, deviceID, limit)
 }
 
+func (s *Service) QueryAuditLogs(ctx context.Context, q storage.AuditQuery) ([]storage.AuditRecord, int, error) {
+	return s.store.QueryAudit(ctx, q)
+}
+
 func (s *Service) classifySSHError(deviceID string, err error) device.DeviceStatus {
 	var untrusted *security.HostKeyUntrustedError
 	var mismatch *security.HostKeyMismatchError

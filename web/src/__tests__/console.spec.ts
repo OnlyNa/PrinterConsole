@@ -4,6 +4,7 @@ import { createApp, nextTick, ref } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import AuthMethodSelector from '../components/AuthMethodSelector.vue'
+import AuditView from '../views/AuditView.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import ControlView from '../views/ControlView.vue'
 import DiscoveryDrawer from '../components/DiscoveryDrawer.vue'
@@ -1621,6 +1622,53 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     expect(secret.value).toBe('')
     expect(host.textContent).not.toContain('SSH 密码')
 
+    app.unmount()
+    host.remove()
+  })
+
+  it('resolves device names, Chinese action labels, and server filters on AuditView', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.devices = [makeView('dev-audit-1', 'SK3-Audit-Printer')]
+
+    const auditSpy = vi.spyOn(api, 'listAudit').mockResolvedValue({
+      audit_logs: [
+        {
+          id: 1,
+          timestamp: '2026-12-16T05:00:00Z',
+          actor_type: 'mcp',
+          client_id: 'claude-code',
+          device_id: 'dev-audit-1',
+          action: 'control.acquire',
+          params_summary: 'lease granted',
+          result: 'ok',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 25,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, AuditView },
+      template: '<NMessageProvider><AuditView /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 15))
+    await nextTick()
+
+    expect(host.textContent).toContain('SK3-Audit-Printer')
+    expect(host.textContent).toContain('获取控制权')
+    expect(host.textContent).toContain('AI / MCP')
+    expect(host.textContent).toContain('成功')
+    expect(host.textContent).toContain('导出 CSV')
+
+    auditSpy.mockRestore()
     app.unmount()
     host.remove()
   })

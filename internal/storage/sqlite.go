@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -485,23 +486,77 @@ func (s *Store) PruneAudit(ctx context.Context, maxRows int, maxAgeDays int) err
 	return nil
 }
 
-func (s *Store) ListAudit(ctx context.Context, deviceID string, limit int) ([]AuditRecord, error) {
-	if limit <= 0 || limit > 500 {
+// AuditQuery filters and paginates audit records in SQLite.
+type AuditQuery struct {
+	DeviceID  string
+	Action    string
+	ActorType string
+	Result    string
+	Query     string
+	Since     string
+	Until     string
+	Limit     int
+	Offset    int
+}
+
+func (s *Store) QueryAudit(ctx context.Context, q AuditQuery) ([]AuditRecord, int, error) {
+	limit := q.Limit
+	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	var rows *sql.Rows
-	var err error
-	if deviceID != "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, timestamp, actor_type, client_id, device_id, lease_id, action, params_summary, result, error_msg
-			FROM audit_logs WHERE device_id = ? ORDER BY id DESC LIMIT ?`, deviceID, limit)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, timestamp, actor_type, client_id, device_id, lease_id, action, params_summary, result, error_msg
-			FROM audit_logs ORDER BY id DESC LIMIT ?`, limit)
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
 	}
+
+	var conds []string
+	var args []any
+	if v := strings.TrimSpace(q.DeviceID); v != "" {
+		conds = append(conds, "device_id = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.Action); v != "" {
+		conds = append(conds, "action = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.ActorType); v != "" {
+		conds = append(conds, "actor_type = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.Result); v != "" {
+		conds = append(conds, "result = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.Since); v != "" {
+		conds = append(conds, "timestamp >= ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.Until); v != "" {
+		conds = append(conds, "timestamp <= ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(q.Query); v != "" {
+		like := "%" + v + "%"
+		conds = append(conds, "(action LIKE ? OR params_summary LIKE ? OR error_msg LIKE ? OR client_id LIKE ? OR device_id LIKE ?)")
+		args = append(args, like, like, like, like, like)
+	}
+
+	whereClause := ""
+	if len(conds) > 0 {
+		whereClause = " WHERE " + strings.Join(conds, " AND ")
+	}
+
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs`+whereClause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	listArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, timestamp, actor_type, client_id, device_id, lease_id, action, params_summary, result, error_msg
+		FROM audit_logs`+whereClause+` ORDER BY id DESC LIMIT ? OFFSET ?`, listArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -510,14 +565,25 @@ func (s *Store) ListAudit(ctx context.Context, deviceID string, limit int) ([]Au
 		var r AuditRecord
 		var tsStr string
 		if err := rows.Scan(&r.ID, &tsStr, &r.ActorType, &r.ClientID, &r.DeviceID, &r.LeaseID, &r.Action, &r.ParamsSummary, &r.Result, &r.ErrorMsg); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if t, err := time.Parse(time.RFC3339Nano, tsStr); err == nil {
 			r.Timestamp = t
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = []AuditRecord{}
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) ListAudit(ctx context.Context, deviceID string, limit int) ([]AuditRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	out, _, err := s.QueryAudit(ctx, AuditQuery{DeviceID: deviceID, Limit: limit})
+	return out, err
 }
 
 func (s *Store) GetSetting(ctx context.Context, key string) (string, bool, error) {

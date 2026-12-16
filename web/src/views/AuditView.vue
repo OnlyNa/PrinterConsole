@@ -1,63 +1,262 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { NButton, NDataTable, NSpace, NTag } from 'naive-ui'
+import { computed, h, onMounted, ref } from 'vue'
+import { NAlert, NButton, NDataTable, NInput, NPagination, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { h } from 'vue'
-import { api } from '../api/client'
+import { api, downloadFileWithProgress } from '../api/client'
+import { useConsoleStore } from '../stores/console'
 import type { AuditRecord } from '../types'
 
-const logs = ref<AuditRecord[]>([])
-const loading = ref(false)
+const store = useConsoleStore()
+const message = useMessage()
 
-async function load() {
+const logs = ref<AuditRecord[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = 25
+const loading = ref(false)
+const loadError = ref('')
+
+const filterDeviceId = ref<string | null>(null)
+const filterActor = ref<string | null>(null)
+const filterResult = ref<string | null>(null)
+const filterQuery = ref('')
+
+const deviceNameMap = computed(() => {
+  const m = new Map<string, string>()
+  for (const v of store.devices) {
+    m.set(v.device.id, `${v.device.name} (${v.device.host})`)
+  }
+  return m
+})
+
+const deviceOptions = computed(() => [
+  { label: '全部设备', value: '' },
+  ...store.devices.map((v) => ({ label: `${v.device.name} (${v.device.host})`, value: v.device.id })),
+])
+
+const actorOptions = [
+  { label: '全部来源', value: '' },
+  { label: 'Web 控制台', value: 'web' },
+  { label: 'AI / MCP', value: 'mcp' },
+  { label: '系统', value: 'system' },
+]
+
+const resultOptions = [
+  { label: '全部结果', value: '' },
+  { label: '成功', value: 'ok' },
+  { label: '拒绝', value: 'denied' },
+  { label: '异常', value: 'error' },
+]
+
+const actionLabels: Record<string, string> = {
+  'device.create': '添加设备',
+  'device.update': '更新设备',
+  'device.delete': '删除设备',
+  'device.test': '测试连接',
+  'vnc.connect': '连接画面',
+  'vnc.disconnect': '断开画面',
+  'vnc.install': '安装 VNC 服务',
+  'control.acquire': '获取控制权',
+  'control.release': '释放控制权',
+  'control.takeover': '人工接管',
+  'control.revoke': '撤回控制权',
+  'terminal.exec': '执行终端命令',
+  'settings.credentials': '更新默认凭据',
+  'mcp.token_rotate': '轮换 MCP 令牌',
+  'mcp.token_revoke': '撤销 MCP 令牌',
+}
+
+function formatAction(action: string): string {
+  return actionLabels[action] || action
+}
+
+function formatActor(actor: string): { label: string; type: 'info' | 'warning' | 'default' } {
+  if (actor === 'mcp') return { label: 'AI / MCP', type: 'warning' }
+  if (actor === 'web') return { label: 'Web 控制台', type: 'info' }
+  return { label: actor || '系统', type: 'default' }
+}
+
+function formatResult(res: string): { label: string; type: 'success' | 'warning' | 'error' } {
+  if (res === 'ok') return { label: '成功', type: 'success' }
+  if (res === 'denied') return { label: '拒绝', type: 'warning' }
+  return { label: res || '异常', type: 'error' }
+}
+
+async function load(resetPage = false) {
+  if (resetPage) page.value = 1
   loading.value = true
+  loadError.value = ''
   try {
-    const res = await api.listAudit('', 150)
+    const res = await api.listAudit({
+      device_id: filterDeviceId.value || '',
+      actor_type: filterActor.value || '',
+      result: filterResult.value || '',
+      q: filterQuery.value.trim(),
+      page: page.value,
+      page_size: pageSize,
+    })
     logs.value = res.audit_logs ?? []
+    total.value = typeof res.total === 'number' ? res.total : logs.value.length
+  } catch (err: any) {
+    loadError.value = err?.message || '读取审计日志失败'
   } finally {
     loading.value = false
   }
 }
 
-onMounted(load)
+async function handleExport(format: 'csv' | 'json') {
+  try {
+    const url = api.exportAuditUrl(
+      {
+        device_id: filterDeviceId.value || '',
+        actor_type: filterActor.value || '',
+        result: filterResult.value || '',
+        q: filterQuery.value.trim(),
+      },
+      format,
+    )
+    const saved = await downloadFileWithProgress(url, `audit-logs.${format}`)
+    message.success(`已导出脱敏审计日志：${saved}`)
+  } catch (err: any) {
+    message.error(err?.message || '导出审计日志失败')
+  }
+}
+
+function clearFilters() {
+  filterDeviceId.value = null
+  filterActor.value = null
+  filterResult.value = null
+  filterQuery.value = ''
+  load(true)
+}
+
+onMounted(() => {
+  load()
+})
 
 const columns: DataTableColumns<AuditRecord> = [
   {
     title: '时间',
     key: 'timestamp',
-    width: 170,
+    width: 168,
     render: (r) => new Date(r.timestamp).toLocaleString(),
   },
   {
     title: '来源',
     key: 'actor_type',
-    width: 80,
-    render: (r) => h(NTag, { size: 'tiny', type: r.actor_type === 'mcp' ? 'warning' : 'info', bordered: false }, () => r.actor_type),
+    width: 96,
+    render: (r) => {
+      const m = formatActor(r.actor_type)
+      return h(NTag, { size: 'tiny', type: m.type, bordered: false }, () => m.label)
+    },
   },
-  { title: '客户端', key: 'client_id', width: 130 },
-  { title: '设备', key: 'device_id', width: 120 },
-  { title: '动作', key: 'action', width: 140 },
-  { title: '参数摘要 (已脱敏)', key: 'params_summary' },
+  { title: '客户端', key: 'client_id', width: 120, ellipsis: { tooltip: true } },
+  {
+    title: '设备',
+    key: 'device_id',
+    width: 170,
+    ellipsis: { tooltip: true },
+    render: (r) => (r.device_id ? deviceNameMap.value.get(r.device_id) || r.device_id : '-'),
+  },
+  {
+    title: '动作',
+    key: 'action',
+    width: 140,
+    render: (r) => h('span', { title: r.action }, formatAction(r.action)),
+  },
+  { title: '参数摘要（已脱敏）', key: 'params_summary', ellipsis: { tooltip: true } },
   {
     title: '结果',
     key: 'result',
     width: 80,
-    render: (r) =>
-      h(NTag, { size: 'tiny', type: r.result === 'ok' ? 'success' : 'error', bordered: false }, () => r.result),
+    render: (r) => {
+      const m = formatResult(r.result)
+      return h(NTag, { size: 'tiny', type: m.type, bordered: false }, () => m.label)
+    },
   },
-  { title: '错误', key: 'error_msg' },
+  { title: '错误详情', key: 'error_msg', ellipsis: { tooltip: true } },
 ]
 </script>
 
 <template>
   <div class="audit-view">
     <div class="view-head">
-      <h3>操作与 AI 审计日志（敏感文本已脱敏）</h3>
-      <NSpace>
-        <NButton size="small" secondary :loading="loading" @click="load">刷新</NButton>
+      <div class="view-head-left">
+        <h3>操作与 AI 审计日志（敏感文本已脱敏）</h3>
+        <span class="scope-count">共 {{ total }} 条</span>
+      </div>
+      <NSpace size="small">
+        <NButton size="small" secondary @click="handleExport('csv')">导出 CSV</NButton>
+        <NButton size="small" secondary @click="handleExport('json')">导出 JSON</NButton>
+        <NButton size="small" secondary :loading="loading" @click="load(false)">刷新</NButton>
       </NSpace>
     </div>
-    <NDataTable :columns="columns" :data="logs" size="small" :pagination="{ pageSize: 20 }" />
+
+    <div class="audit-filter-bar">
+      <NSelect
+        v-model:value="filterDeviceId"
+        size="small"
+        clearable
+        :options="deviceOptions"
+        placeholder="按设备筛选"
+        style="width: 190px"
+        @update:value="load(true)"
+      />
+      <NSelect
+        v-model:value="filterActor"
+        size="small"
+        clearable
+        :options="actorOptions"
+        placeholder="来源"
+        style="width: 125px"
+        @update:value="load(true)"
+      />
+      <NSelect
+        v-model:value="filterResult"
+        size="small"
+        clearable
+        :options="resultOptions"
+        placeholder="结果"
+        style="width: 115px"
+        @update:value="load(true)"
+      />
+      <NInput
+        v-model:value="filterQuery"
+        size="small"
+        clearable
+        placeholder="搜索动作 / 参数 / 错误关键字..."
+        style="width: 220px"
+        @keydown.enter="load(true)"
+      />
+      <NButton size="small" type="primary" secondary @click="load(true)">查询</NButton>
+      <NButton
+        v-if="filterDeviceId || filterActor || filterResult || filterQuery"
+        size="small"
+        quaternary
+        @click="clearFilters"
+      >
+        重置
+      </NButton>
+    </div>
+
+    <NAlert v-if="loadError" type="error" size="small" :bordered="false">
+      <NSpace align="center" justify="space-between">
+        <span>{{ loadError }}</span>
+        <NButton size="tiny" secondary @click="load(false)">重试</NButton>
+      </NSpace>
+    </NAlert>
+
+    <NDataTable :columns="columns" :data="logs" :loading="loading" size="small" :pagination="false" />
+
+    <div v-if="total > pageSize" class="pager-row">
+      <NPagination
+        v-model:page="page"
+        :page-size="pageSize"
+        :item-count="total"
+        size="small"
+        @update:page="load(false)"
+      />
+    </div>
   </div>
 </template>
 
@@ -71,9 +270,30 @@ const columns: DataTableColumns<AuditRecord> = [
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.view-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
 }
 .view-head h3 {
   margin: 0;
   font-size: 15px;
+}
+.scope-count {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+.audit-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pager-row {
+  display: flex;
+  justify-content: flex-end;
 }
 </style>
