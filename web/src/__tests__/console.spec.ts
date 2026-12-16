@@ -1360,6 +1360,11 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
 
     const headText = host.querySelector('.view-head')?.textContent || ''
     expect(headText).not.toContain('添加设备')
+    // P3-19 compact Chinese labels + isolated delete behind 更多 ▾
+    expect(host.textContent).toContain('画面服务就绪')
+    expect(host.textContent).toContain('只读')
+    expect(host.textContent).toContain('更多')
+    expect(host.textContent).not.toContain('VNC_READY')
 
     store.devices = []
     await nextTick()

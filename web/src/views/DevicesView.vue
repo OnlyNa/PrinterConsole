@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, ref, watch } from 'vue'
-import { NButton, NDataTable, NEmpty, NInput, NInputNumber, NModal, NPopconfirm, NRadio, NRadioGroup, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
-import type { DataTableColumns, DataTableRowKey } from 'naive-ui'
+import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
+import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
 import { useConsoleStore } from '../stores/console'
 import type { Device, DeviceView, StatusFilter } from '../types'
 
@@ -13,6 +13,8 @@ const emit = defineEmits<{
 const store = useConsoleStore()
 const message = useMessage()
 const testingId = ref<string | null>(null)
+const deleteConfirmTarget = ref<DeviceView | null>(null)
+const deletingDevice = ref(false)
 const checkedRowKeys = ref<DataTableRowKey[]>([])
 const batchRenameOpen = ref(false)
 const renameMode = ref<'sequence' | 'ip_last'>('sequence')
@@ -132,6 +134,78 @@ async function handleDelete(v: DeviceView) {
   message.success(`已删除 ${v.device.name}`)
 }
 
+async function confirmDeleteDevice() {
+  const target = deleteConfirmTarget.value
+  if (!target || deletingDevice.value) return
+  deletingDevice.value = true
+  try {
+    await handleDelete(target)
+    deleteConfirmTarget.value = null
+  } catch (err: any) {
+    message.error(err?.message || '删除设备失败')
+  } finally {
+    deletingDevice.value = false
+  }
+}
+
+const aiModeMeta: Record<string, { label: string; type: 'default' | 'info' | 'warning' | 'error' }> = {
+  DISABLED: { label: '已禁用', type: 'error' },
+  READ_ONLY: { label: '只读', type: 'info' },
+  INTERACTIVE: { label: '可交互', type: 'warning' },
+}
+
+const deviceStatusMeta: Record<string, { label: string; type: 'default' | 'success' | 'info' | 'warning' | 'error' }> = {
+  STREAMING: { label: '实时画面', type: 'success' },
+  VNC_READY: { label: '画面服务就绪', type: 'success' },
+  ONLINE: { label: '在线待连', type: 'info' },
+  CONNECTING: { label: 'SSH 连接中', type: 'warning' },
+  SSH_CONNECTED: { label: 'SSH 已连', type: 'info' },
+  VNC_STARTING: { label: '启动 VNC', type: 'warning' },
+  VNC_INSTALLING: { label: '正在安装 VNC', type: 'warning' },
+  RECONNECTING: { label: '重连中', type: 'warning' },
+  VNC_NOT_INSTALLED: { label: '未安装 VNC', type: 'warning' },
+  AUTH_FAILED: { label: '认证失败', type: 'error' },
+  HOST_KEY_UNTRUSTED: { label: '指纹待确认', type: 'warning' },
+  HOST_KEY_MISMATCH: { label: '指纹变更警告', type: 'error' },
+  IDENTITY_CONFLICT: { label: '身份冲突', type: 'error' },
+  PORT_CONFLICT: { label: '端口冲突', type: 'error' },
+  OFFLINE: { label: '设备离线', type: 'default' },
+  ERROR: { label: '连接异常', type: 'error' },
+  UNKNOWN: { label: '未连接', type: 'default' },
+}
+
+function rowMoreOptions(r: DeviceView): DropdownOption[] {
+  const streamOn = !!store.desiredStreams[r.device.id]
+  return [
+    { label: testingId.value === r.device.id ? '正在测试...' : '测试连接', key: 'test' },
+    { label: '编辑设备', key: 'edit' },
+    streamOn ? { label: '断开预览流', key: 'disconnect' } : { label: '建立连接', key: 'connect' },
+    { type: 'divider', key: 'div-danger' },
+    { label: '删除设备', key: 'delete', props: { style: 'color: var(--pc-red)' } },
+  ]
+}
+
+async function handleRowMoreSelect(key: string, r: DeviceView) {
+  switch (key) {
+    case 'test':
+      await handleTest(r)
+      break
+    case 'edit':
+      emit('edit', r.device)
+      break
+    case 'connect':
+      await store.connectStream(r.device.id).catch((err: any) => message.error(err?.message || '连接失败'))
+      break
+    case 'disconnect':
+      await store.disconnectDevices([r.device.id], { persistManualDisconnect: false }).catch(() => {})
+      message.info(`已断开 ${r.device.name}`)
+      break
+    case 'delete':
+      deleteConfirmTarget.value = r
+      break
+  }
+}
+
 const pageSize = 20
 
 const tablePagination = computed(() => ({
@@ -154,58 +228,57 @@ watch(
 )
 
 const columns: DataTableColumns<DeviceView> = [
-  { type: 'selection' },
+  { type: 'selection', width: 42 },
   {
-    title: '名称',
+    title: '设备与地址',
     key: 'name',
-    width: 170,
+    minWidth: 230,
     render: (r) => {
       const isDup = store.duplicateNameSet.has(r.device.name.trim().toLowerCase())
-      return h(NSpace, { size: 6, align: 'center', wrap: false }, () => [
-        h('span', r.device.name),
-        isDup ? h(NTag, { size: 'tiny', type: 'warning', bordered: false }, () => '重名') : null,
+      return h('div', { class: 'cell-stack' }, [
+        h(NSpace, { size: 6, align: 'center', wrap: false }, () => [
+          h('strong', { class: 'cell-title' }, r.device.name),
+          isDup ? h(NTag, { size: 'tiny', type: 'warning', bordered: false }, () => '重名') : null,
+        ]),
+        h('div', { class: 'cell-sub mono' }, [
+          `${r.device.ssh_user}@${r.device.host}:${r.device.ssh_port}`,
+          r.device.mac_address ? ` · ${r.device.mac_address}` : '',
+        ].join('')),
       ])
     },
   },
   {
-    title: '主机 / SSH',
-    key: 'host',
-    width: 195,
-    render: (r) => `${r.device.ssh_user}@${r.device.host}:${r.device.ssh_port}`,
-  },
-  { title: 'MAC', key: 'mac', width: 145, render: (r) => r.device.mac_address || '-' },
-  { title: '分组', key: 'group', render: (r) => r.device.group_name, width: 105 },
-  {
-    title: 'AI 权限',
-    key: 'ai_mode',
-    width: 115,
+    title: '分组与状态',
+    key: 'status',
+    minWidth: 200,
     render: (r) => {
-      const typeMap: Record<string, 'default' | 'info' | 'warning' | 'error'> = {
-        DISABLED: 'error',
-        READ_ONLY: 'info',
-        INTERACTIVE: 'warning',
-      }
-      return h(NTag, { size: 'small', type: typeMap[r.device.ai_mode] || 'default', bordered: false }, () => r.device.ai_mode)
+      const meta = deviceStatusMeta[r.status.summary_status] || { label: r.status.summary_status, type: 'default' as const }
+      const detail = r.status.conflict_reason || r.status.last_error || ''
+      return h('div', { class: 'cell-stack' }, [
+        h(NSpace, { size: 6, align: 'center', wrap: false }, () => [
+          h(NTag, { size: 'small', bordered: false }, () => r.device.group_name),
+          h(NTag, { size: 'small', type: meta.type, bordered: false }, () => meta.label),
+        ]),
+        detail ? h('div', { class: 'cell-reason', title: detail }, detail) : null,
+      ])
     },
   },
   {
-    title: '状态',
-    key: 'status',
-    width: 140,
-    render: (r) => h(NTag, { size: 'small', bordered: false }, () => r.status.summary_status),
+    title: 'AI 权限',
+    key: 'ai_mode',
+    width: 96,
+    render: (r) => {
+      const meta = aiModeMeta[r.device.ai_mode] || { label: r.device.ai_mode, type: 'default' as const }
+      return h(NTag, { size: 'small', type: meta.type, bordered: false }, () => meta.label)
+    },
   },
   {
     title: '操作',
     key: 'actions',
-    width: 310,
+    width: 196,
     render: (r) =>
-      h(NSpace, { size: 'small' }, () => [
-        h(
-          NButton,
-          { size: 'tiny', secondary: true, loading: testingId.value === r.device.id, onClick: () => handleTest(r) },
-          () => '测试',
-        ),
-        h(NButton, { size: 'tiny', type: 'primary', secondary: true, onClick: () => handleConnect(r) }, () => '连接控制'),
+      h(NSpace, { size: 'small', wrap: false }, () => [
+        h(NButton, { size: 'tiny', type: 'primary', secondary: true, onClick: () => handleConnect(r) }, () => '控制'),
         h(
           NButton,
           {
@@ -215,15 +288,17 @@ const columns: DataTableColumns<DeviceView> = [
               store.logDrawerDeviceId = r.device.id
             },
           },
-          () => '导出日志',
+          () => '日志',
         ),
-        h(NButton, { size: 'tiny', quaternary: true, onClick: () => emit('edit', r.device) }, () => '编辑'),
         h(
-          NPopconfirm,
-          { onPositiveClick: () => handleDelete(r) },
+          NDropdown,
           {
-            default: () => `确定删除 ${r.device.name} 吗？会立即断开相关连接。`,
-            trigger: () => h(NButton, { size: 'tiny', type: 'error', quaternary: true }, () => '删除'),
+            trigger: 'click',
+            options: rowMoreOptions(r),
+            onSelect: (k: string | number) => handleRowMoreSelect(String(k), r),
+          },
+          {
+            default: () => h(NButton, { size: 'tiny', quaternary: true }, () => '更多 ▾'),
           },
         ),
       ]),
@@ -339,6 +414,24 @@ const columns: DataTableColumns<DeviceView> = [
         </NSpace>
       </template>
     </NModal>
+
+    <NModal
+      :show="deleteConfirmTarget !== null"
+      preset="card"
+      title="确认删除设备"
+      style="width: 440px; max-width: 94vw"
+      @update:show="(v: boolean) => { if (!v) deleteConfirmTarget = null }"
+    >
+      <div v-if="deleteConfirmTarget">
+        确定删除设备 <strong>{{ deleteConfirmTarget.device.name }}</strong>（<span class="mono">{{ deleteConfirmTarget.device.host }}</span>）吗？会立即断开相关控制与画面连接，历史审计记录仍将保留。
+      </div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="deleteConfirmTarget = null">取消</NButton>
+          <NButton type="error" :loading="deletingDevice" @click="confirmDeleteDevice">确认删除</NButton>
+        </NSpace>
+      </template>
+    </NModal>
   </div>
 </template>
 
@@ -407,5 +500,26 @@ const columns: DataTableColumns<DeviceView> = [
   grid-template-columns: 1fr auto 1fr;
   gap: 8px;
   font-size: 12px;
+}
+:deep(.cell-stack) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+:deep(.cell-title) {
+  font-size: 13px;
+  font-weight: 600;
+}
+:deep(.cell-sub) {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+:deep(.cell-reason) {
+  font-size: 12px;
+  color: var(--pc-amber);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
