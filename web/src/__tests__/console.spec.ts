@@ -7,6 +7,7 @@ import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import DiscoveryDrawer from '../components/DiscoveryDrawer.vue'
 import DiscoveryModal from '../components/DiscoveryModal.vue'
 import LogExportDrawer from '../components/LogExportDrawer.vue'
+import PrinterCard from '../components/PrinterCard.vue'
 import SettingsView from '../views/SettingsView.vue'
 import DevicesView from '../views/DevicesView.vue'
 import { useConsoleStore } from '../stores/console'
@@ -1151,5 +1152,58 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     store.discoveryDrawerOpen = false
     app.unmount()
     host.remove()
+  })
+
+  it('progressively discloses PrinterCard header actions by grid column density', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    const dev = makeView('dev-card-1', 'SK3-Density')
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const colsRef = { value: 2 as 1 | 2 | 3 | 4 }
+    const app = createApp({
+      components: { NMessageProvider, PrinterCard },
+      setup() {
+        return { dev, colsRef }
+      },
+      template:
+        '<NMessageProvider><PrinterCard :view="dev" session-id="tab-1" :stream-active="false" :cols="colsRef.value" /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    expect(host.textContent).toContain('控制')
+    expect(host.textContent).toContain('日志')
+    expect(host.textContent).toContain('更多')
+    expect(host.textContent).toContain('192.168.110.1')
+
+    // At 4-col density, secondary inline pills collapse while 控制 & 更多 remain single-line
+    const comp = createApp({
+      components: { NMessageProvider, PrinterCard },
+      setup() {
+        return { dev }
+      },
+      template:
+        '<NMessageProvider><PrinterCard :view="dev" session-id="tab-1" :stream-active="false" :cols="4" /></NMessageProvider>',
+    })
+    const host4 = document.createElement('div')
+    document.body.appendChild(host4)
+    comp.use(pinia)
+    comp.mount(host4)
+    await nextTick()
+
+    const hdr4Text = host4.querySelector('.card-header')?.textContent || ''
+    expect(hdr4Text).toContain('控制')
+    expect(hdr4Text).toContain('更多')
+    expect(hdr4Text).not.toContain('日志')
+    expect(hdr4Text).not.toContain('192.168.110.1')
+
+    app.unmount()
+    comp.unmount()
+    host.remove()
+    host4.remove()
   })
 })

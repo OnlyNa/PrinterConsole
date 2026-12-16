@@ -272,6 +272,8 @@ export const useConsoleStore = defineStore('console', () => {
     localStorage.setItem('pc-grid-cols', String(cols))
   }
 
+  const effectiveGridCols = computed(() => gridCols.value)
+
   async function refreshDevices() {
     loading.value = true
     try {
@@ -908,6 +910,7 @@ export const useConsoleStore = defineStore('console', () => {
     duplicateNameSet,
     unmanagedDiscovered,
     unmanagedConflictCount,
+    effectiveGridCols,
     setTheme,
     setGridCols,
     refreshDevices,

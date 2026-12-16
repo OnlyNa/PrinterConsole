@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NCheckbox, NInput, NPopover, NProgress, NSpace, NSpin, NTag, NTooltip, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NDropdown, NInput, NPopover, NProgress, NSpace, NSpin, NTag, NTooltip, useMessage } from 'naive-ui'
+import type { DropdownOption } from 'naive-ui'
 import VncScreen, { RECONNECT_TIER_BRIEF_SEC, RECONNECT_TIER_LONG_SEC, RECONNECT_TIER_MEDIUM_SEC } from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
 import type { DeviceView, ReconnectMeta } from '../types'
@@ -12,9 +13,12 @@ const props = defineProps<{
   view: DeviceView
   sessionId: string
   streamActive: boolean
+  cols?: 1 | 2 | 3 | 4
   selectable?: boolean
   selected?: boolean
 }>()
+
+const cardCols = computed<1 | 2 | 3 | 4>(() => props.cols ?? store.effectiveGridCols ?? 2)
 
 const emit = defineEmits<{
   (e: 'connect', id: string): void
@@ -287,10 +291,50 @@ watch(
 onBeforeUnmount(() => {
   store.setLocalStreamState(props.view.device.id, 'disconnected')
 })
+
+const moreMenuOptions = computed<DropdownOption[]>(() => {
+  const opts: DropdownOption[] = []
+  if (props.view.status.control_mode === 'AI_CONTROL') {
+    opts.push({ label: '停止 AI 控制', key: 'revoke_ai' })
+    opts.push({ label: '人工接管控制', key: 'takeover' })
+    opts.push({ type: 'divider', key: 'div-ai' })
+  }
+  opts.push({ label: '日志导出中心', key: 'logs' })
+  if (props.streamActive) {
+    opts.push({ label: '断开预览流', key: 'disconnect' })
+  } else if (!isConnectingStage.value && !isInstallingVnc.value) {
+    opts.push({ label: '连接实体屏幕', key: 'connect' })
+  }
+  opts.push({ label: '快速重命名', key: 'rename' })
+  return opts
+})
+
+function handleMoreAction(key: string) {
+  switch (key) {
+    case 'revoke_ai':
+      emit('revoke-control', props.view.device.id)
+      break
+    case 'takeover':
+      emit('takeover-control', props.view.device.id)
+      break
+    case 'logs':
+      store.logDrawerDeviceId = props.view.device.id
+      break
+    case 'disconnect':
+      emit('disconnect', props.view.device.id)
+      break
+    case 'connect':
+      emit('connect', props.view.device.id)
+      break
+    case 'rename':
+      openInlineRename()
+      break
+  }
+}
 </script>
 
 <template>
-  <article class="printer-card">
+  <article class="printer-card" :class="`cols-${cardCols}`">
     <header class="card-header">
       <div class="card-title-row">
         <span v-if="selectable" class="card-select-wrap" @click.stop>
@@ -299,7 +343,11 @@ onBeforeUnmount(() => {
         <span class="status-dot" :style="{ backgroundColor: statusColor }" />
         <NPopover v-model:show="renameOpen" trigger="manual" placement="bottom-start">
           <template #trigger>
-            <span class="device-name-wrap" @click.stop="openInlineRename" title="点击快速重命名">
+            <span
+              class="device-name-wrap"
+              :title="`${view.device.name} (${view.device.host}${dims ? ` · ${dims.w}×${dims.h}` : ''}) — 点击重命名`"
+              @click.stop="openInlineRename"
+            >
               <span class="device-name">{{ view.device.name }}</span>
               <span v-if="isDuplicateName" class="dup-name-tag">重名</span>
             </span>
@@ -315,23 +363,23 @@ onBeforeUnmount(() => {
             <NButton size="tiny" quaternary @click="renameOpen = false">取消</NButton>
           </div>
         </NPopover>
-        <span class="device-host mono">{{ view.device.host }}</span>
-        <span v-if="dims" class="device-dims mono">{{ dims.w }}×{{ dims.h }}</span>
+        <span v-if="cardCols <= 3" class="device-host mono">{{ view.device.host }}</span>
+        <span v-if="dims && cardCols <= 2" class="device-dims mono">{{ dims.w }}×{{ dims.h }}</span>
       </div>
 
       <div class="card-actions">
-        <NTag v-if="view.status.identity_conflict" size="tiny" type="error" :bordered="false">身份冲突</NTag>
+        <NTag v-if="view.status.identity_conflict" size="tiny" type="error" :bordered="false">冲突</NTag>
         <NTag v-if="view.status.control_mode === 'AI_CONTROL'" size="tiny" type="warning" :bordered="false">
-          AI 控制中
+          {{ cardCols <= 2 ? 'AI 控制中' : 'AI' }}
         </NTag>
-        <NTag v-else-if="store.isMyControl(view.status)" size="tiny" type="success" :bordered="false">
-          你正在控制
+        <NTag v-else-if="store.isMyControl(view.status) && cardCols <= 3" size="tiny" type="success" :bordered="false">
+          {{ cardCols <= 2 ? '你正在控制' : '已控' }}
         </NTag>
-        <NTag v-else-if="view.status.control_mode === 'WEB_CONTROL'" size="tiny" type="info" :bordered="false">
-          他人控制中
+        <NTag v-else-if="view.status.control_mode === 'WEB_CONTROL' && cardCols <= 3" size="tiny" type="info" :bordered="false">
+          {{ cardCols <= 2 ? '他人控制中' : '他控' }}
         </NTag>
 
-        <template v-if="view.status.control_mode === 'AI_CONTROL'">
+        <template v-if="view.status.control_mode === 'AI_CONTROL' && cardCols <= 2">
           <button
             type="button"
             class="hdr-pill"
@@ -348,7 +396,7 @@ onBeforeUnmount(() => {
           </button>
         </template>
 
-        <NTooltip trigger="hover">
+        <NTooltip v-if="cardCols <= 3" trigger="hover">
           <template #trigger>
             <button type="button" class="hdr-pill" @click="store.logDrawerDeviceId = view.device.id">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -363,29 +411,31 @@ onBeforeUnmount(() => {
           打开日志导出中心（页内直接下载，不弹窗）
         </NTooltip>
 
-        <button
-          v-if="!streamActive && !isConnectingStage && !isInstallingVnc"
-          type="button"
-          class="hdr-pill"
-          @click="emit('connect', view.device.id)"
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="5 3 19 12 5 21 5 3" />
-          </svg>
-          <span>连接</span>
-        </button>
-        <button
-          v-else-if="streamActive"
-          type="button"
-          class="hdr-pill muted-pill"
-          @click="emit('disconnect', view.device.id)"
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-            <line x1="12" y1="2" x2="12" y2="12" />
-          </svg>
-          <span>断开</span>
-        </button>
+        <template v-if="cardCols <= 2">
+          <button
+            v-if="!streamActive && !isConnectingStage && !isInstallingVnc"
+            type="button"
+            class="hdr-pill"
+            @click="emit('connect', view.device.id)"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="5 3 19 12 5 21 5 3" />
+            </svg>
+            <span>连接</span>
+          </button>
+          <button
+            v-else-if="streamActive"
+            type="button"
+            class="hdr-pill muted-pill"
+            @click="emit('disconnect', view.device.id)"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+              <line x1="12" y1="2" x2="12" y2="12" />
+            </svg>
+            <span>断开</span>
+          </button>
+        </template>
 
         <button type="button" class="hdr-pill accent" @click="emit('open-control', view.device.id)">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -394,6 +444,12 @@ onBeforeUnmount(() => {
           </svg>
           <span>控制</span>
         </button>
+
+        <NDropdown trigger="click" :options="moreMenuOptions" @select="(k) => handleMoreAction(String(k))">
+          <button type="button" class="hdr-pill more-pill" title="更多操作" @click.stop>
+            <span>更多 ▾</span>
+          </button>
+        </NDropdown>
       </div>
     </header>
 
@@ -579,19 +635,23 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  padding: 8px 12px;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--pc-border);
   background: var(--pc-sidebar);
-  min-height: 40px;
+  height: 42px;
+  min-height: 42px;
+  overflow: hidden;
 }
 .card-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  flex: 1 1 140px;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
 }
 .status-dot {
   width: 7px;
@@ -644,6 +704,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 .hdr-pill {
   display: inline-flex;
@@ -657,6 +718,7 @@ onBeforeUnmount(() => {
   color: var(--pc-text);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }

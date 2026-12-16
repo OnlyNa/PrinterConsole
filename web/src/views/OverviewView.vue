@@ -389,13 +389,14 @@ function toggleFullscreen() {
       v-if="renderedCards.length > 0"
       v-show="store.filteredDevices.length > 0"
       class="device-grid"
-      :style="{ gridTemplateColumns: `repeat(${store.gridCols}, minmax(0, 1fr))` }"
+      :style="{ gridTemplateColumns: `repeat(${store.effectiveGridCols}, minmax(0, 1fr))` }"
     >
       <PrinterCard
         v-for="item in renderedCards"
         :key="item.view.device.id"
         v-show="!item.isWarmHidden"
         :view="item.view"
+        :cols="store.effectiveGridCols"
         :session-id="`${store.tabSessionId}:preview-${item.view.device.id}`"
         :stream-active="!!store.desiredStreams[item.view.device.id] && store.activeControlDeviceId !== item.view.device.id"
         :selectable="true"
