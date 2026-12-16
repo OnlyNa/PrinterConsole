@@ -14,6 +14,7 @@ import PrinterCard from '../components/PrinterCard.vue'
 import SettingsView from '../views/SettingsView.vue'
 import DevicesView from '../views/DevicesView.vue'
 import { useConsoleStore } from '../stores/console'
+import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
 import type { DeviceView, DiscoveredDeviceRecord, DiscoveryServiceStatus } from '../types'
 
 vi.mock('@novnc/novnc', () => ({
@@ -1671,5 +1672,14 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     auditSpy.mockRestore()
     app.unmount()
     host.remove()
+  })
+
+  it('provides unified semantic colors and Chinese labels via statusMeta helper', () => {
+    expect(getDeviceStatusMeta('STREAMING')).toMatchObject({ label: '实时画面', tone: 'green', tagType: 'success' })
+    expect(getDeviceStatusMeta('ONLINE')).toMatchObject({ label: '在线待连', tone: 'blue', tagType: 'info' })
+    expect(getDeviceStatusMeta('HOST_KEY_UNTRUSTED')).toMatchObject({ label: '待确认指纹', tone: 'amber', tagType: 'warning' })
+    expect(getDeviceStatusMeta('AUTH_FAILED')).toMatchObject({ label: '认证失败', tone: 'red', tagType: 'error' })
+    expect(getDeviceStatusMeta('OFFLINE')).toMatchObject({ label: '设备离线', tone: 'gray', tagType: 'default' })
+    expect(getAiModeMeta('INTERACTIVE')).toMatchObject({ label: '可交互', tone: 'amber', tagType: 'warning' })
   })
 })

@@ -3,6 +3,7 @@ import { computed, h, ref, watch } from 'vue'
 import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
 import { useConsoleStore } from '../stores/console'
+import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
 import type { Device, DeviceView, StatusFilter } from '../types'
 
 const emit = defineEmits<{
@@ -148,32 +149,6 @@ async function confirmDeleteDevice() {
   }
 }
 
-const aiModeMeta: Record<string, { label: string; type: 'default' | 'info' | 'warning' | 'error' }> = {
-  DISABLED: { label: '已禁用', type: 'error' },
-  READ_ONLY: { label: '只读', type: 'info' },
-  INTERACTIVE: { label: '可交互', type: 'warning' },
-}
-
-const deviceStatusMeta: Record<string, { label: string; type: 'default' | 'success' | 'info' | 'warning' | 'error' }> = {
-  STREAMING: { label: '实时画面', type: 'success' },
-  VNC_READY: { label: '画面服务就绪', type: 'success' },
-  ONLINE: { label: '在线待连', type: 'info' },
-  CONNECTING: { label: 'SSH 连接中', type: 'warning' },
-  SSH_CONNECTED: { label: 'SSH 已连', type: 'info' },
-  VNC_STARTING: { label: '启动 VNC', type: 'warning' },
-  VNC_INSTALLING: { label: '正在安装 VNC', type: 'warning' },
-  RECONNECTING: { label: '重连中', type: 'warning' },
-  VNC_NOT_INSTALLED: { label: '未安装 VNC', type: 'warning' },
-  AUTH_FAILED: { label: '认证失败', type: 'error' },
-  HOST_KEY_UNTRUSTED: { label: '指纹待确认', type: 'warning' },
-  HOST_KEY_MISMATCH: { label: '指纹变更警告', type: 'error' },
-  IDENTITY_CONFLICT: { label: '身份冲突', type: 'error' },
-  PORT_CONFLICT: { label: '端口冲突', type: 'error' },
-  OFFLINE: { label: '设备离线', type: 'default' },
-  ERROR: { label: '连接异常', type: 'error' },
-  UNKNOWN: { label: '未连接', type: 'default' },
-}
-
 function rowMoreOptions(r: DeviceView): DropdownOption[] {
   const streamOn = !!store.desiredStreams[r.device.id]
   return [
@@ -252,12 +227,12 @@ const columns: DataTableColumns<DeviceView> = [
     key: 'status',
     minWidth: 200,
     render: (r) => {
-      const meta = deviceStatusMeta[r.status.summary_status] || { label: r.status.summary_status, type: 'default' as const }
+      const meta = getDeviceStatusMeta(r.status.summary_status)
       const detail = r.status.conflict_reason || r.status.last_error || ''
       return h('div', { class: 'cell-stack' }, [
         h(NSpace, { size: 6, align: 'center', wrap: false }, () => [
           h(NTag, { size: 'small', bordered: false }, () => r.device.group_name),
-          h(NTag, { size: 'small', type: meta.type, bordered: false }, () => meta.label),
+          h(NTag, { size: 'small', type: meta.tagType, bordered: false }, () => meta.label),
         ]),
         detail ? h('div', { class: 'cell-reason', title: detail }, detail) : null,
       ])
@@ -268,8 +243,8 @@ const columns: DataTableColumns<DeviceView> = [
     key: 'ai_mode',
     width: 96,
     render: (r) => {
-      const meta = aiModeMeta[r.device.ai_mode] || { label: r.device.ai_mode, type: 'default' as const }
-      return h(NTag, { size: 'small', type: meta.type, bordered: false }, () => meta.label)
+      const meta = getAiModeMeta(r.device.ai_mode)
+      return h(NTag, { size: 'small', type: meta.tagType, bordered: false }, () => meta.label)
     },
   },
   {

@@ -4,6 +4,7 @@ import { NButton, NCheckbox, NDropdown, NInput, NPopover, NProgress, NSpace, NSp
 import type { DropdownOption } from 'naive-ui'
 import VncScreen, { RECONNECT_TIER_BRIEF_SEC, RECONNECT_TIER_LONG_SEC, RECONNECT_TIER_MEDIUM_SEC } from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
+import { getDeviceStatusMeta } from '../utils/statusMeta'
 import type { DeviceView, ReconnectMeta } from '../types'
 
 const store = useConsoleStore()
@@ -154,31 +155,11 @@ const statusColor = computed(() => {
   if (localState.value === 'connected' && hasFirstFrame.value) return 'var(--pc-green)'
   if (isConnectingStage.value) {
     if (props.view.status.summary_status === 'VNC_READY' || props.view.status.summary_status === 'SSH_CONNECTED') {
-      return '#38bdf8'
+      return 'var(--pc-blue)'
     }
     return 'var(--pc-amber)'
   }
-  switch (props.view.status.summary_status) {
-    case 'VNC_READY':
-    case 'SSH_CONNECTED':
-      return '#38bdf8'
-    case 'CONNECTING':
-    case 'VNC_INSTALLING':
-    case 'VNC_STARTING':
-    case 'RECONNECTING':
-    case 'VNC_NOT_INSTALLED':
-    case 'HOST_KEY_UNTRUSTED':
-    case 'PORT_CONFLICT':
-      return 'var(--pc-amber)'
-    case 'OFFLINE':
-    case 'AUTH_FAILED':
-    case 'HOST_KEY_MISMATCH':
-    case 'IDENTITY_CONFLICT':
-    case 'ERROR':
-      return 'var(--pc-red)'
-    default:
-      return 'var(--pc-muted)'
-  }
+  return getDeviceStatusMeta(props.view.status.summary_status).color
 })
 
 const statusLabel = computed(() => {
@@ -204,26 +185,10 @@ const statusLabel = computed(() => {
   if (isManualDisconnected.value && !props.streamActive && !isBlocked.value) {
     return props.view.status.vnc_state === 'VNC_READY' ? '已手动断开（服务就绪）' : '已手动断开'
   }
-  const map: Record<string, string> = {
-    UNKNOWN: '未连接',
-    OFFLINE: '设备离线',
-    CONNECTING: 'SSH 连接中',
-    SSH_CONNECTED: 'SSH 已连',
-    VNC_NOT_INSTALLED: '未安装 x11vnc',
-    VNC_INSTALLING: '正在安装 x11vnc',
-    VNC_STARTING: '启动 VNC',
-    VNC_READY: '画面服务就绪',
-    STREAMING: '后台推流中（未出画）',
-    RECONNECTING: '重连中',
-    AUTH_FAILED: '认证失败',
-    HOST_KEY_UNTRUSTED: '待确认指纹',
-    HOST_KEY_MISMATCH: '指纹变更警告',
-    IDENTITY_CONFLICT: '身份冲突',
-    PORT_CONFLICT: '端口冲突',
-    ONLINE: '在线待连接',
-    ERROR: '连接异常',
+  if (props.view.status.summary_status === 'STREAMING') {
+    return '后台推流中（未出画）'
   }
-  return map[props.view.status.summary_status] || props.view.status.summary_status
+  return getDeviceStatusMeta(props.view.status.summary_status).label
 })
 
 const connectingHint = computed(() => {

@@ -15,11 +15,12 @@
   --pc-border: rgba(255, 255, 255, 0.08);
   --pc-border-strong: rgba(255, 255, 255, 0.16);
   --pc-text: #f4f4f5;
+  --pc-text-secondary: #c7ccd6;
   --pc-muted: #8e94a0;
   --pc-accent: #fafafa;
   --pc-accent-fg: #090a0d;
   --pc-green: #34d399;
-  --pc-blue: #87b7ff;
+  --pc-blue: #3b82f6;
   --pc-amber: #f59e0b;
   --pc-red: #f87171;
 }
@@ -33,13 +34,14 @@
   --pc-border: rgba(15, 23, 42, 0.09);
   --pc-border-strong: rgba(15, 23, 42, 0.18);
   --pc-text: #111827;
+  --pc-text-secondary: #475569;
   --pc-muted: #64748b;
   --pc-accent: #111827;
   --pc-accent-fg: #ffffff;
   --pc-green: #10b981;
-  --pc-blue: #225ac4;
+  --pc-blue: #2563eb;
   --pc-amber: #d97706;
-  --pc-red: #ef4444;
+  --pc-red: #dc2626;
 }
 
 html,
