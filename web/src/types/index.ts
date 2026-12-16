@@ -105,6 +105,16 @@ export interface ControlLeaseSummary {
   expires_at: string
 }
 
+export interface PrintJobStatus {
+  available: boolean
+  state?: string
+  filename?: string
+  progress?: number
+  print_duration_sec?: number
+  updated_at?: string
+  error?: string
+}
+
 export interface DeviceStatus {
   device_id: string
   discovery_state?: 'NOT_DISCOVERED' | 'DISCOVERED' | 'STALE'
@@ -125,6 +135,7 @@ export interface DeviceStatus {
   control_lease?: ControlLeaseSummary
   host_key_challenge?: HostKeyChallenge
   vnc_info?: VNCProbeInfo
+  print_job?: PrintJobStatus
   install_phase?: string
   install_progress?: number
   install_message?: string

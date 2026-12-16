@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { createApp, nextTick, ref } from 'vue'
+import { createApp, nextTick, reactive, ref } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import AuthMethodSelector from '../components/AuthMethodSelector.vue'
@@ -1724,5 +1724,42 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     listSpy.mockRestore()
     discSpy.mockRestore()
     credSpy.mockRestore()
+  })
+
+  it('displays decoupled print job status on PrinterCard independently of connection state', async () => {
+    const pinia = createPinia()
+    const dev = reactive(makeView('dev-job-1', 'SK3-Job'))
+    dev.device.auto_connect = false
+    dev.status.print_job = {
+      available: true,
+      state: 'printing',
+      filename: 'bracket.gcode',
+      progress: 0.42,
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, PrinterCard },
+      setup() {
+        return { dev }
+      },
+      template: '<NMessageProvider><PrinterCard :view="dev" session-id="tab-1" :stream-active="false" /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    expect(host.textContent).toContain('打印中 42% · bracket.gcode')
+    expect(host.textContent).toContain('画面服务就绪')
+
+    dev.status.print_job = { available: false }
+    await nextTick()
+    expect(host.textContent).toContain('任务状态未知')
+    expect(host.textContent).toContain('画面服务就绪')
+
+    app.unmount()
+    host.remove()
   })
 })

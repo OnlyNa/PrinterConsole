@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"printer-console/internal/device"
 )
 
 // MoonrakerProbeResult captures the outcome of probing Moonraker's HTTP API.
@@ -277,4 +279,80 @@ func fetchSystemInfo(ctx context.Context, client *http.Client, baseURL, probedIP
 		mac = fallbackMAC
 	}
 	return mac, allMACs, hostname
+}
+
+// FetchMoonrakerPrintJob queries Moonraker's /printer/objects/query endpoint for
+// decoupled print job state and progress. Failures never propagate as device errors;
+// they return Available=false cleanly.
+func FetchMoonrakerPrintJob(ctx context.Context, baseURL string) *device.PrintJobStatus {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return &device.PrintJobStatus{Available: false, Error: "missing moonraker base url"}
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/printer/objects/query?print_stats&virtual_sdcard", nil)
+	if err != nil {
+		return &device.PrintJobStatus{Available: false, Error: err.Error()}
+	}
+	client := &http.Client{
+		Timeout: 2500 * time.Millisecond,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return &device.PrintJobStatus{Available: false, Error: err.Error()}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &device.PrintJobStatus{
+			Available: false,
+			Error:     fmt.Sprintf("HTTP %d", resp.StatusCode),
+		}
+	}
+
+	var payload struct {
+		Result struct {
+			Status struct {
+				PrintStats struct {
+					Filename      string  `json:"filename"`
+					State         string  `json:"state"`
+					Message       string  `json:"message"`
+					PrintDuration float64 `json:"print_duration"`
+				} `json:"print_stats"`
+				VirtualSDCard struct {
+					Progress float64 `json:"progress"`
+				} `json:"virtual_sdcard"`
+			} `json:"status"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&payload); err != nil {
+		return &device.PrintJobStatus{Available: false, Error: err.Error()}
+	}
+
+	ps := payload.Result.Status.PrintStats
+	progress := payload.Result.Status.VirtualSDCard.Progress
+	if progress < 0 {
+		progress = 0
+	} else if progress > 1 {
+		progress = 1
+	}
+	now := time.Now().UTC()
+	state := strings.ToLower(strings.TrimSpace(ps.State))
+	if state == "" {
+		state = "standby"
+	}
+	return &device.PrintJobStatus{
+		Available:        true,
+		State:            state,
+		Filename:         strings.TrimSpace(ps.Filename),
+		Progress:         progress,
+		PrintDurationSec: ps.PrintDuration,
+		UpdatedAt:        &now,
+		Error:            strings.TrimSpace(ps.Message),
+	}
 }

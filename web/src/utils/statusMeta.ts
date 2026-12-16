@@ -1,4 +1,4 @@
-import type { AIMode, AttentionCategory } from '../types'
+import type { AIMode, AttentionCategory, PrintJobStatus } from '../types'
 
 export type SemanticTone = 'blue' | 'green' | 'amber' | 'red' | 'gray'
 export type NaiveTagType = 'default' | 'primary' | 'info' | 'success' | 'warning' | 'error'
@@ -88,5 +88,27 @@ export function getAttentionCategoryMeta(cat: AttentionCategory): StatusMeta {
     tone: entry.tone,
     tagType: TONE_TO_TAG[entry.tone],
     color: TONE_TO_COLOR[entry.tone],
+  }
+}
+
+export function formatPrintJobSummary(job?: PrintJobStatus): { label: string; tone: SemanticTone; progressPct: number | null } {
+  if (!job || !job.available) {
+    return { label: '任务状态未知', tone: 'gray', progressPct: null }
+  }
+  const pct = typeof job.progress === 'number' ? Math.max(0, Math.min(100, Math.round(job.progress * 100))) : null
+  const fileSuffix = job.filename ? ` · ${job.filename}` : ''
+  switch ((job.state || '').toLowerCase()) {
+    case 'printing':
+      return { label: `打印中 ${pct ?? 0}%${fileSuffix}`, tone: 'green', progressPct: pct }
+    case 'paused':
+      return { label: `已暂停 ${pct ?? 0}%${fileSuffix}`, tone: 'amber', progressPct: pct }
+    case 'complete':
+      return { label: `已完成${fileSuffix}`, tone: 'blue', progressPct: 100 }
+    case 'cancelled':
+      return { label: `已取消${fileSuffix}`, tone: 'gray', progressPct: pct }
+    case 'error':
+      return { label: `打印出错${job.error ? ` · ${job.error}` : fileSuffix}`, tone: 'red', progressPct: pct }
+    default:
+      return { label: '空闲待命', tone: 'gray', progressPct: null }
   }
 }

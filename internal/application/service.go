@@ -243,7 +243,75 @@ func NewService(
 	}
 
 	s.moonraker.Start(rootCtx)
+	go s.runPrintJobPoller(rootCtx)
 	return s
+}
+
+func printJobEqual(a, b *device.PrintJobStatus) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Available == b.Available &&
+		a.State == b.State &&
+		a.Filename == b.Filename &&
+		int(a.Progress*100) == int(b.Progress*100) &&
+		a.Error == b.Error
+}
+
+func (s *Service) runPrintJobPoller(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.pollPrintJobsOnce(ctx)
+		}
+	}
+}
+
+func (s *Service) pollPrintJobsOnce(ctx context.Context) {
+	devs, err := s.store.ListDevices(ctx)
+	if err != nil || len(devs) == 0 {
+		return
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, dev := range devs {
+		if ctx.Err() != nil {
+			break
+		}
+		if dev.MoonrakerPort <= 0 && dev.MoonrakerHTTPSPort <= 0 {
+			continue
+		}
+		cur := s.monitor.GetStatus(dev.ID)
+		if cur.Reachability == device.ReachabilityOffline {
+			continue
+		}
+		d := dev
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			job := discovery.FetchMoonrakerPrintJob(ctx, moonrakerBaseURL(d))
+			if ctx.Err() != nil {
+				return
+			}
+			prev := s.monitor.GetStatus(d.ID).PrintJob
+			if printJobEqual(prev, job) {
+				return
+			}
+			s.monitor.UpdateStatus(d.ID, func(st *device.DeviceStatus) {
+				st.PrintJob = job
+			})
+		}()
+	}
+	wg.Wait()
 }
 
 func (s *Service) Close() {

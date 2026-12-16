@@ -6,6 +6,7 @@ import { downloadFileWithProgress } from '../api/client'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import VncScreen from '../components/VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
+import { formatPrintJobSummary } from '../utils/statusMeta'
 import type { ReconnectMeta } from '../types'
 
 const store = useConsoleStore()
@@ -31,6 +32,7 @@ const terminalWidth = ref(savedWidth >= 320 && savedWidth <= 680 ? savedWidth : 
 const resizingTerminal = ref(false)
 
 const devView = computed(() => store.activeControlDevice)
+const printJobMeta = computed(() => formatPrintJobSummary(devView.value?.status.print_job))
 
 const deviceSwitchOptions = computed(() =>
   store.devices.map((v) => ({
@@ -344,6 +346,9 @@ onBeforeUnmount(() => {
           >
             适应窗口
           </button>
+          <span class="lease-pill muted mono" title="Moonraker 打印任务状态（独立于连屏状态）">
+            {{ printJobMeta.label }}
+          </span>
         </div>
 
         <template v-if="hasMyControl">

@@ -4,7 +4,7 @@ import { NButton, NCheckbox, NDropdown, NInput, NPopover, NProgress, NSpace, NSp
 import type { DropdownOption } from 'naive-ui'
 import VncScreen, { RECONNECT_TIER_BRIEF_SEC, RECONNECT_TIER_LONG_SEC, RECONNECT_TIER_MEDIUM_SEC } from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
-import { getDeviceStatusMeta } from '../utils/statusMeta'
+import { formatPrintJobSummary, getDeviceStatusMeta } from '../utils/statusMeta'
 import type { DeviceView, ReconnectMeta } from '../types'
 
 const store = useConsoleStore()
@@ -256,6 +256,8 @@ watch(
 onBeforeUnmount(() => {
   store.setLocalStreamState(props.view.device.id, 'disconnected')
 })
+
+const printJobMeta = computed(() => formatPrintJobSummary(props.view.status.print_job))
 
 const moreMenuOptions = computed<DropdownOption[]>(() => {
   const opts: DropdownOption[] = []
@@ -580,6 +582,11 @@ function handleMoreAction(key: string) {
         </div>
       </Transition>
     </div>
+
+    <div class="card-job-strip" :class="`tone-${printJobMeta.tone}`" :title="printJobMeta.label">
+      <span class="job-label-prefix">打印任务</span>
+      <span class="job-summary truncate">{{ printJobMeta.label }}</span>
+    </div>
   </article>
 </template>
 
@@ -595,6 +602,39 @@ function handleMoreAction(key: string) {
 }
 .printer-card:hover {
   border-color: var(--pc-border-strong);
+}
+.card-job-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  font-size: var(--pc-fs-meta);
+  color: var(--pc-muted);
+}
+.card-job-strip.tone-green .job-summary {
+  color: var(--pc-green);
+  font-weight: 500;
+}
+.card-job-strip.tone-amber .job-summary {
+  color: var(--pc-amber);
+}
+.card-job-strip.tone-red .job-summary {
+  color: var(--pc-red);
+}
+.card-job-strip.tone-blue .job-summary {
+  color: var(--pc-blue);
+}
+.job-label-prefix {
+  flex-shrink: 0;
+  color: var(--pc-muted);
+}
+.job-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .card-header {
   display: flex;

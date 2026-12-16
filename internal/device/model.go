@@ -348,10 +348,23 @@ type DeviceStatus struct {
 	ControlLease          *ControlLeaseSummary `json:"control_lease,omitempty"`
 	HostKeyChallenge      *HostKeyChallenge    `json:"host_key_challenge,omitempty"`
 	VNCInfo               *VNCProbeInfo        `json:"vnc_info,omitempty"`
+	PrintJob              *PrintJobStatus      `json:"print_job,omitempty"`
 	InstallPhase          string               `json:"install_phase,omitempty"`
 	InstallProgress       int                  `json:"install_progress,omitempty"`
 	InstallMessage        string               `json:"install_message,omitempty"`
 	UpdatedAt             time.Time            `json:"updated_at"`
+}
+
+// PrintJobStatus represents printer task/job telemetry from Moonraker,
+// intentionally decoupled from SSH/VNC connection health.
+type PrintJobStatus struct {
+	Available        bool       `json:"available"`
+	State            string     `json:"state,omitempty"`
+	Filename         string     `json:"filename,omitempty"`
+	Progress         float64    `json:"progress,omitempty"`
+	PrintDurationSec float64    `json:"print_duration_sec,omitempty"`
+	UpdatedAt        *time.Time `json:"updated_at,omitempty"`
+	Error            string     `json:"error,omitempty"`
 }
 
 // ComputeSummary derives a single display badge from the layered state machine.
