@@ -153,6 +153,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(overrides ?? {}),
     }),
+  updateDiscoveredDeviceAddress: (discoveryId: string, targetDeviceId: string) =>
+    request<DeviceView>(`/api/v1/discovery/devices/${encodeURIComponent(discoveryId)}/update-address`, {
+      method: 'POST',
+      body: JSON.stringify({ target_device_id: targetDeviceId }),
+    }),
   refreshDeviceAddress: (deviceId: string) =>
     request<{ device: DeviceView; discovered: DiscoveredDeviceRecord }>(
       `/api/v1/devices/${encodeURIComponent(deviceId)}/refresh-address`,

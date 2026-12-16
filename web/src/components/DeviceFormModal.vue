@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { NModal, useMessage } from 'naive-ui'
+import { ApiError } from '../api/client'
 import { useConsoleStore } from '../stores/console'
-import type { AuthType, Device, DeviceInput } from '../types'
+import type { AuthType, Device, DeviceConflictDetails, DeviceInput } from '../types'
 
 const store = useConsoleStore()
 const props = defineProps<{
@@ -17,6 +18,7 @@ const tab = ref(0)
 const reveal = ref(false)
 const tabs = ['设备信息', 'SSH 认证', '高级设置']
 const authLabels: Record<AuthType, string> = { password: '密码认证', key: 'SSH 私钥', agent: 'SSH Agent' }
+const conflictError = ref<DeviceConflictDetails | null>(null)
 
 const form = reactive<DeviceInput>({
   name: '',
@@ -44,6 +46,7 @@ watch(
     if (!props.show) return
     tab.value = 0
     reveal.value = false
+    conflictError.value = null
     const d = props.editing
     if (d) {
       form.name = d.name
@@ -87,6 +90,20 @@ watch(
   { immediate: true },
 )
 
+const duplicateHostMatches = computed(() => {
+  if (props.editing) return []
+  const h = form.host.trim()
+  if (!h) return []
+  return store.devices.filter(
+    (v) => v.device.ssh_port === form.ssh_port && (v.device.host === h || (v.device.known_ips || []).includes(h)),
+  )
+})
+
+function inspectExisting(host: string) {
+  emit('update:show', false)
+  store.locateExistingDevice(host)
+}
+
 async function handleSubmit(event: SubmitEvent) {
   if (saving.value) return
   const invalid = (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>('input:invalid')
@@ -98,6 +115,7 @@ async function handleSubmit(event: SubmitEvent) {
   }
 
   saving.value = true
+  conflictError.value = null
   try {
     const input = { ...form, ssh_key_path: form.auth_type === 'key' ? form.ssh_key_path : '' }
     if (props.editing) {
@@ -107,6 +125,15 @@ async function handleSubmit(event: SubmitEvent) {
     }
     emit('update:show', false)
   } catch (err) {
+    if (err instanceof ApiError && err.code === 'device_conflict') {
+      conflictError.value = (err.details as DeviceConflictDetails) || {
+        conflict_type: 'duplicate_device',
+        conflict_reason: err.message,
+        existing_devices: [],
+      }
+      message.warning(err.message)
+      return
+    }
     message.error(err instanceof Error ? err.message : '保存失败')
   } finally {
     saving.value = false
@@ -180,6 +207,31 @@ async function handleSubmit(event: SubmitEvent) {
               <input v-model="form.host" required pattern="[^\s\/]+" placeholder="192.168.1.100 或 printer.local" spellcheck="false" autocapitalize="off" />
             </span>
           </label>
+          <div v-if="duplicateHostMatches.length || conflictError" class="dup-alert" role="alert">
+            <div>
+              {{ conflictError?.conflict_reason || `已有设备使用此地址或曾用地址：${duplicateHostMatches.map((m) => `${m.device.name} (${m.device.host})`).join('、')}` }}
+            </div>
+            <div class="dup-actions">
+              <button
+                v-for="m in duplicateHostMatches"
+                :key="m.device.id"
+                type="button"
+                class="dup-link"
+                @click="inspectExisting(m.device.host)"
+              >
+                查看已有设备（{{ m.device.name }}）
+              </button>
+              <button
+                v-for="m in (conflictError?.existing_devices || [])"
+                :key="'c-' + m.id"
+                type="button"
+                class="dup-link"
+                @click="inspectExisting(m.host)"
+              >
+                查看 {{ m.name }} ({{ m.host }})
+              </button>
+            </div>
+          </div>
           <label class="switch">
             <svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 15-6l3 3m0-6v6h-6m6 5a9 9 0 0 1-15 6l-3-3m0 6v-6h6" /></svg>
             断开后自动重连
@@ -463,5 +515,31 @@ footer button { padding: 0 17px; border-radius: 7px; border: 1px solid var(--pc-
 }
 @media (max-height: 410px) {
   .rail { display: none; }
+}
+.dup-alert {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--pc-amber, #f59e0b);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dup-link {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
 }
 </style>

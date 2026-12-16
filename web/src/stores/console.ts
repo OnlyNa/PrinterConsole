@@ -285,6 +285,20 @@ export const useConsoleStore = defineStore('console', () => {
     return view
   }
 
+  async function updateDiscoveredAddress(discoveryId: string, targetDeviceId: string) {
+    const view = await api.updateDiscoveredDeviceAddress(discoveryId, targetDeviceId)
+    await refreshDevices()
+    return view
+  }
+
+  function locateExistingDevice(hostOrName: string) {
+    searchQuery.value = hostOrName
+    selectedGroup.value = 'ALL'
+    statusFilter.value = 'all'
+    nav.value = 'devices'
+    discoveryDrawerOpen.value = false
+  }
+
   function applyStatus(status: DeviceStatus) {
     const idx = devices.value.findIndex((v) => v.device.id === status.device_id)
     if (idx >= 0) {
@@ -555,6 +569,8 @@ export const useConsoleStore = defineStore('console', () => {
     refreshDiscoveryOnly,
     triggerMoonrakerRefresh,
     authorizeDiscovered,
+    updateDiscoveredAddress,
+    locateExistingDevice,
     startEvents,
     stopEvents,
     createDevice,

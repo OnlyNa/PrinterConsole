@@ -55,6 +55,8 @@ type Device struct {
 	MDNSServiceName      string     `json:"mdns_service_name,omitempty"`
 	MDNSHostname         string     `json:"mdns_hostname,omitempty"`
 	MACAddress           string     `json:"mac_address,omitempty"`
+	KnownIPs             []string   `json:"known_ips,omitempty"`
+	KnownMACs            []string   `json:"known_macs,omitempty"`
 	HardwareSN           string     `json:"hardware_sn,omitempty"`
 	AutoConnect          bool       `json:"auto_connect"`
 	DiscoverySource      string     `json:"discovery_source,omitempty"`
@@ -92,6 +94,7 @@ type DeviceInput struct {
 	HardwareSN           string   `json:"hardware_sn,omitempty"`
 	AutoConnect          *bool    `json:"auto_connect,omitempty"`
 	DiscoverySource      string   `json:"discovery_source,omitempty"`
+	AllowDuplicate       bool     `json:"allow_duplicate,omitempty"`
 }
 
 // NormalizeAndValidate fills safe defaults and strictly validates all fields

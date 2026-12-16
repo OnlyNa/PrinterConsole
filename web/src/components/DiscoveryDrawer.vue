@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { NAlert, NButton, NCheckbox, NDrawer, NDrawerContent, NEmpty, NInput, NSpace, NTag, useMessage } from 'naive-ui'
+import { ApiError } from '../api/client'
 import { useConsoleStore } from '../stores/console'
-import type { DiscoveredDeviceRecord } from '../types'
+import type { ConflictDeviceSummary, DeviceConflictDetails, DeviceView, DiscoveredDeviceRecord } from '../types'
 
 const emit = defineEmits<{ (e: 'open-subnet-scan'): void }>()
 
@@ -11,6 +12,25 @@ const message = useMessage()
 const filterQuery = ref('')
 const selectedIds = ref<string[]>([])
 const importingBatch = ref(false)
+const updatingAddressId = ref<string | null>(null)
+
+function findMatchingDevices(rec: DiscoveredDeviceRecord): DeviceView[] {
+  const mac = (rec.mac_address || '').toLowerCase().trim()
+  const ip = (rec.primary_ip || '').trim()
+  return store.devices.filter((v) => {
+    const d = v.device
+    const devMacs = [d.mac_address, ...(d.known_macs || [])]
+      .filter(Boolean)
+      .map((m) => m!.toLowerCase().trim())
+    const macMatch = Boolean(mac && devMacs.includes(mac))
+    const ipMatch = Boolean(ip && (d.host === ip || (d.known_ips || []).includes(ip)))
+    return macMatch || ipMatch
+  })
+}
+
+function isBlockedRecord(rec: DiscoveredDeviceRecord): boolean {
+  return rec.identity_conflict || findMatchingDevices(rec).length > 0
+}
 
 const visibleItems = computed(() => {
   const q = filterQuery.value.trim().toLowerCase()
@@ -35,12 +55,12 @@ function toggleSelect(id: string, checked: boolean) {
 }
 
 function toggleSelectAll() {
-  const visible = visibleItems.value.map((d) => d.discovery_id)
-  const allSelected = visible.length > 0 && visible.every((id) => selectedIds.value.includes(id))
+  const selectable = visibleItems.value.filter((d) => !isBlockedRecord(d)).map((d) => d.discovery_id)
+  const allSelected = selectable.length > 0 && selectable.every((id) => selectedIds.value.includes(id))
   if (allSelected) {
-    selectedIds.value = selectedIds.value.filter((id) => !visible.includes(id))
+    selectedIds.value = selectedIds.value.filter((id) => !selectable.includes(id))
   } else {
-    const merged = new Set([...selectedIds.value, ...visible])
+    const merged = new Set([...selectedIds.value, ...selectable])
     selectedIds.value = Array.from(merged)
   }
 }
@@ -54,7 +74,30 @@ async function addOne(rec: DiscoveredDeviceRecord, connectAfter: boolean) {
       await store.connectStream(view.device.id).catch(() => {})
     }
   } catch (err: any) {
+    if (err instanceof ApiError && err.code === 'device_conflict') {
+      const details = err.details as DeviceConflictDetails | undefined
+      const first: ConflictDeviceSummary | undefined = details?.existing_devices?.[0]
+      message.warning(
+        first
+          ? `${err.message}（已有设备：${first.name} / ${first.host}）`
+          : err.message,
+      )
+      return
+    }
     message.error(err?.message || '添加设备失败')
+  }
+}
+
+async function handleUpdateAddress(rec: DiscoveredDeviceRecord, targetDeviceId: string) {
+  updatingAddressId.value = rec.discovery_id
+  try {
+    const view = await store.updateDiscoveredAddress(rec.discovery_id, targetDeviceId)
+    selectedIds.value = selectedIds.value.filter((id) => id !== rec.discovery_id)
+    message.success(`已更新“${view.device.name}”地址为 ${view.device.host}`)
+  } catch (err: any) {
+    message.error(err?.message || '更新已有设备地址失败')
+  } finally {
+    updatingAddressId.value = null
   }
 }
 
@@ -144,6 +187,7 @@ async function addBatch() {
             <div class="disc-left">
               <NCheckbox
                 :checked="selectedIds.includes(rec.discovery_id)"
+                :disabled="isBlockedRecord(rec)"
                 @update:checked="(v: boolean) => toggleSelect(rec.discovery_id, v)"
               />
               <div class="disc-meta">
@@ -151,8 +195,11 @@ async function addBatch() {
                   <span class="dot" :class="rec.network_state === 'ONLINE' ? 'dot-ok' : 'dot-err'" />
                   <span class="disc-name">{{ rec.service_name || rec.hostname }}</span>
                   <NTag v-if="rec.moonraker_auth_required" size="tiny" type="warning" :bordered="false">需认证</NTag>
-                  <NTag v-if="rec.identity_conflict" size="tiny" type="error" :bordered="false" :title="rec.conflict_reason">
+                  <NTag v-if="rec.identity_conflict" size="tiny" type="error" :bordered="false">
                     身份冲突
+                  </NTag>
+                  <NTag v-else-if="findMatchingDevices(rec).length > 0" size="tiny" type="warning" :bordered="false">
+                    地址/标识重合
                   </NTag>
                 </div>
                 <div class="disc-sub mono">
@@ -160,12 +207,38 @@ async function addBatch() {
                   <span v-if="rec.mac_address">MAC {{ rec.mac_address }}</span>
                   <span v-if="rec.interface_name">{{ rec.interface_name }}</span>
                 </div>
+                <div v-if="rec.identity_conflict && rec.conflict_reason" class="disc-conflict-msg">
+                  {{ rec.conflict_reason }}
+                </div>
+                <div v-for="match in findMatchingDevices(rec)" :key="match.device.id" class="disc-match-row">
+                  <span>
+                    匹配已有设备：<strong>{{ match.device.name }}</strong> ({{ match.device.host }})
+                    <template v-if="match.device.known_ips?.length">
+                      · 曾用 {{ match.device.known_ips.join(', ') }}
+                    </template>
+                  </span>
+                  <NSpace size="small">
+                    <NButton size="tiny" quaternary @click="store.locateExistingDevice(match.device.host)">
+                      查看已有设备
+                    </NButton>
+                    <NButton
+                      v-if="match.device.host !== rec.primary_ip"
+                      size="tiny"
+                      type="warning"
+                      secondary
+                      :loading="updatingAddressId === rec.discovery_id"
+                      @click="handleUpdateAddress(rec, match.device.id)"
+                    >
+                      更新地址
+                    </NButton>
+                  </NSpace>
+                </div>
               </div>
             </div>
 
             <NSpace size="small" style="flex-shrink: 0">
-              <NButton size="tiny" secondary @click="addOne(rec, false)">添加</NButton>
-              <NButton size="tiny" type="primary" @click="addOne(rec, true)">添加并连屏</NButton>
+              <NButton size="tiny" secondary :disabled="isBlockedRecord(rec)" @click="addOne(rec, false)">添加</NButton>
+              <NButton size="tiny" type="primary" :disabled="isBlockedRecord(rec)" @click="addOne(rec, true)">添加并连屏</NButton>
             </NSpace>
           </div>
         </div>
@@ -274,5 +347,23 @@ async function addBatch() {
   gap: 8px;
   font-size: 11px;
   color: var(--pc-muted);
+}
+.disc-conflict-msg {
+  font-size: 12px;
+  color: var(--pc-red);
+  line-height: 1.4;
+}
+.disc-match-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--pc-surface-alt);
+  border: 1px solid var(--pc-border);
+  font-size: 12px;
+  color: var(--pc-text-secondary);
 }
 </style>

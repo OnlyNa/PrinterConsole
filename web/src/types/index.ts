@@ -26,6 +26,8 @@ export interface Device {
   mdns_service_name?: string
   mdns_hostname?: string
   mac_address?: string
+  known_ips?: string[]
+  known_macs?: string[]
   hardware_sn?: string
   auto_connect: boolean
   discovery_source?: string
@@ -52,6 +54,24 @@ export interface DeviceInput {
   sort_order: number
   ai_mode: AIMode
   auto_connect?: boolean
+  allow_duplicate?: boolean
+}
+
+export interface ConflictDeviceSummary {
+  id: string
+  name: string
+  host: string
+  ssh_port: number
+  mac_address?: string
+  moonraker_uuid?: string
+  known_ips?: string[]
+  match_fields: string[]
+}
+
+export interface DeviceConflictDetails {
+  conflict_type: string
+  conflict_reason: string
+  existing_devices: ConflictDeviceSummary[]
 }
 
 export interface HostKeyChallenge {

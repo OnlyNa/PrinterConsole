@@ -35,6 +35,32 @@ type DeviceView struct {
 	Status device.DeviceStatus `json:"status"`
 }
 
+// ConflictDeviceSummary describes an existing managed device involved in a duplication or identity conflict.
+type ConflictDeviceSummary struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Host          string   `json:"host"`
+	SSHPort       int      `json:"ssh_port"`
+	MACAddress    string   `json:"mac_address,omitempty"`
+	MoonrakerUUID string   `json:"moonraker_uuid,omitempty"`
+	KnownIPs      []string `json:"known_ips,omitempty"`
+	MatchFields   []string `json:"match_fields"`
+}
+
+// DeviceConflictError is returned when creating or authorizing a device would duplicate or collide with existing records.
+type DeviceConflictError struct {
+	ConflictType    string                  `json:"conflict_type"`
+	ConflictReason  string                  `json:"conflict_reason"`
+	ExistingDevices []ConflictDeviceSummary `json:"existing_devices"`
+}
+
+func (e *DeviceConflictError) Error() string {
+	if e.ConflictReason != "" {
+		return e.ConflictReason
+	}
+	return "device conflict detected"
+}
+
 // Service is the unified application layer shared by the HTTP/WebSocket API and MCP Server.
 // 应用服务层：统一承载设备管理、SSH/VNC 生命周期、控制权协调、服务端截图与输入，
 // 保证 Web 与 MCP 行为和权限完全一致。
@@ -60,6 +86,7 @@ type Service struct {
 
 	devMu          sync.Mutex
 	devCancels     map[string]context.CancelFunc // deviceID -> background reconnect/connect cancel
+	createMu       sync.Mutex
 	installMu      sync.Mutex
 	installActive  map[string]bool
 	autoConnectMu  sync.Mutex
@@ -271,9 +298,96 @@ func (s *Service) GetDevice(ctx context.Context, id string) (*DeviceView, error)
 	return &DeviceView{Device: *d, Status: st}, nil
 }
 
+func appendUniqueString(slice []string, val string) ([]string, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return slice, false
+	}
+	for _, item := range slice {
+		if strings.EqualFold(item, val) {
+			return slice, false
+		}
+	}
+	return append(slice, val), true
+}
+
+func hasMACInDevice(d *device.Device, mac string) bool {
+	if mac == "" {
+		return false
+	}
+	if d.MACAddress != "" && strings.EqualFold(d.MACAddress, mac) {
+		return true
+	}
+	for _, m := range d.KnownMACs {
+		if m != "" && strings.EqualFold(m, mac) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) detectDeviceConflicts(ctx context.Context, in device.DeviceInput) (*DeviceConflictError, error) {
+	existing, err := s.store.ListDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matches []ConflictDeviceSummary
+	for _, d := range existing {
+		var fields []string
+		if d.Host == in.Host && d.SSHPort == in.SSHPort {
+			fields = append(fields, "host_port")
+		}
+		if in.MACAddress != "" && hasMACInDevice(d, in.MACAddress) {
+			fields = append(fields, "mac_address")
+		}
+		if in.MoonrakerUUID != "" && d.MoonrakerUUID != "" && d.MoonrakerUUID == in.MoonrakerUUID {
+			// Cloned-image fleet devices share UUID across physically distinct MACs.
+			distinctPhysical := in.MACAddress != "" && d.MACAddress != "" && !hasMACInDevice(d, in.MACAddress)
+			if !distinctPhysical {
+				fields = append(fields, "moonraker_uuid")
+			}
+		}
+		if len(fields) > 0 {
+			matches = append(matches, ConflictDeviceSummary{
+				ID:            d.ID,
+				Name:          d.Name,
+				Host:          d.Host,
+				SSHPort:       d.SSHPort,
+				MACAddress:    d.MACAddress,
+				MoonrakerUUID: d.MoonrakerUUID,
+				KnownIPs:      append([]string(nil), d.KnownIPs...),
+				MatchFields:   fields,
+			})
+		}
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	first := matches[0]
+	reason := fmt.Sprintf("检测到与已有设备“%s”(%s:%d) 存在标识/地址重合（%s）", first.Name, first.Host, first.SSHPort, strings.Join(first.MatchFields, ", "))
+	return &DeviceConflictError{
+		ConflictType:    "duplicate_device",
+		ConflictReason:  reason,
+		ExistingDevices: matches,
+	}, nil
+}
+
 func (s *Service) CreateDevice(ctx context.Context, in device.DeviceInput) (*DeviceView, error) {
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+	return s.createDeviceLocked(ctx, in)
+}
+
+func (s *Service) createDeviceLocked(ctx context.Context, in device.DeviceInput) (*DeviceView, error) {
 	if err := in.NormalizeAndValidate(); err != nil {
 		return nil, err
+	}
+	if !in.AllowDuplicate {
+		if conflictErr, err := s.detectDeviceConflicts(ctx, in); err != nil {
+			return nil, err
+		} else if conflictErr != nil {
+			return nil, conflictErr
+		}
 	}
 	id := "dev-" + uuid.NewString()[:8]
 	useNoXDamage := true
@@ -287,6 +401,10 @@ func (s *Service) CreateDevice(ctx context.Context, in device.DeviceInput) (*Dev
 	discSource := in.DiscoverySource
 	if discSource == "" {
 		discSource = "manual"
+	}
+	var knownMACs []string
+	if in.MACAddress != "" {
+		knownMACs = []string{strings.ToLower(strings.TrimSpace(in.MACAddress))}
 	}
 	dev := &device.Device{
 		ID:                   id,
@@ -311,7 +429,9 @@ func (s *Service) CreateDevice(ctx context.Context, in device.DeviceInput) (*Dev
 		MoonrakerVersion:     in.MoonrakerVersion,
 		MDNSServiceName:      in.MDNSServiceName,
 		MDNSHostname:         in.MDNSHostname,
-		MACAddress:           in.MACAddress,
+		MACAddress:           strings.ToLower(strings.TrimSpace(in.MACAddress)),
+		KnownIPs:             []string{in.Host},
+		KnownMACs:            knownMACs,
 		HardwareSN:           in.HardwareSN,
 		AutoConnect:          autoConnect,
 		DiscoverySource:      discSource,
@@ -1335,6 +1455,9 @@ func (s *Service) RefreshDeviceAddress(ctx context.Context, deviceID string) (*D
 // managed Device Registry with READ_ONLY AI permissions. Does not install x11vnc
 // or try default passwords automatically.
 func (s *Service) AuthorizeDiscoveredDevice(ctx context.Context, discoveryID string, overrides *device.DeviceInput) (*DeviceView, error) {
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
 	rec, ok := s.moonraker.GetDiscovered(discoveryID)
 	if !ok {
 		return nil, fmt.Errorf("%w: discovered device %s", storage.ErrNotFound, discoveryID)
@@ -1410,14 +1533,55 @@ func (s *Service) AuthorizeDiscoveredDevice(ctx context.Context, discoveryID str
 		if overrides.AutoConnect != nil {
 			in.AutoConnect = overrides.AutoConnect
 		}
+		if overrides.AllowDuplicate {
+			in.AllowDuplicate = true
+		}
 	}
 
-	view, err := s.CreateDevice(ctx, in)
+	if rec.IdentityConflict && !in.AllowDuplicate {
+		conflictErr, _ := s.detectDeviceConflicts(ctx, in)
+		var existing []ConflictDeviceSummary
+		if conflictErr != nil {
+			existing = conflictErr.ExistingDevices
+		}
+		return nil, &DeviceConflictError{
+			ConflictType:    "identity_conflict",
+			ConflictReason:  rec.ConflictReason,
+			ExistingDevices: existing,
+		}
+	}
+
+	view, err := s.createDeviceLocked(ctx, in)
 	if err != nil {
 		return nil, err
 	}
+	s.moonraker.BindManagedDevice(ctx, discoveryID, view.Device.ID, false)
 	_ = s.moonraker.Refresh(ctx)
 	return view, nil
+}
+
+// UpdateDeviceAddressFromDiscovery updates an existing managed device's host to a discovered record's IP
+// after verifying SSH identity where applicable, preserving historical IPs in KnownIPs.
+func (s *Service) UpdateDeviceAddressFromDiscovery(ctx context.Context, discoveryID, targetDeviceID string) (*DeviceView, error) {
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
+	rec, ok := s.moonraker.GetDiscovered(discoveryID)
+	if !ok {
+		return nil, fmt.Errorf("%w: discovered device %s", storage.ErrNotFound, discoveryID)
+	}
+	if rec.PrimaryIP == "" {
+		return nil, fmt.Errorf("discovered device has no usable IP address")
+	}
+	target, err := s.store.GetDevice(ctx, targetDeviceID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.handleDiscoveredAddressChange(ctx, target.ID, target.Host, rec.PrimaryIP, *rec); err != nil {
+		return nil, err
+	}
+	s.moonraker.BindManagedDevice(ctx, discoveryID, target.ID, true)
+	return s.GetDevice(ctx, target.ID)
 }
 
 // handleDiscoveredAddressChange verifies the new IP's SSH identity before updating
@@ -1459,6 +1623,8 @@ func (s *Service) handleDiscoveredAddressChange(ctx context.Context, devID, oldH
 	// Close stale connections on old IP before switching.
 	s.teardownDeviceConnections(devID, fmt.Sprintf("IP changed %s -> %s", oldHost, newHost))
 
+	dev.KnownIPs, _ = appendUniqueString(dev.KnownIPs, oldHost)
+	dev.KnownIPs, _ = appendUniqueString(dev.KnownIPs, newHost)
 	dev.Host = newHost
 	if rec.UUID != "" {
 		dev.MoonrakerUUID = rec.UUID
@@ -1482,7 +1648,11 @@ func (s *Service) handleDiscoveredAddressChange(ctx context.Context, devID, oldH
 		dev.MDNSHostname = rec.Hostname
 	}
 	if rec.MACAddress != "" {
-		dev.MACAddress = rec.MACAddress
+		normMAC := strings.ToLower(strings.TrimSpace(rec.MACAddress))
+		dev.KnownMACs, _ = appendUniqueString(dev.KnownMACs, normMAC)
+		if dev.MACAddress == "" {
+			dev.MACAddress = normMAC
+		}
 	}
 
 	if err := s.store.UpdateDevice(ctx, dev); err != nil {
@@ -1540,8 +1710,19 @@ func (s *Service) syncDiscoveredMetadata(ctx context.Context, devID string, rec 
 		dev.MDNSHostname = rec.Hostname
 		changed = true
 	}
-	if rec.MACAddress != "" && dev.MACAddress != rec.MACAddress {
-		dev.MACAddress = rec.MACAddress
+	if rec.MACAddress != "" {
+		normMAC := strings.ToLower(strings.TrimSpace(rec.MACAddress))
+		if updatedMACs, added := appendUniqueString(dev.KnownMACs, normMAC); added {
+			dev.KnownMACs = updatedMACs
+			changed = true
+		}
+		if dev.MACAddress == "" {
+			dev.MACAddress = normMAC
+			changed = true
+		}
+	}
+	if updatedIPs, added := appendUniqueString(dev.KnownIPs, dev.Host); added {
+		dev.KnownIPs = updatedIPs
 		changed = true
 	}
 	if changed {

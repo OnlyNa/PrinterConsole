@@ -514,3 +514,112 @@ func TestClonedImageFleetAndColocatedServices(t *testing.T) {
 		t.Fatalf("expected .215 as independent unmanaged device without conflict noise, got %+v", byIP["192.168.110.215"])
 	}
 }
+
+func TestDeterministicMultiNICSelectionAndStaleLinkCleanup(t *testing.T) {
+	// 1. Multi-NIC Moonraker system_info deterministically picks MAC matching probed IP (or wired eth0).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/server/info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"moonraker_version": "v0.9.3",
+					"instance_uuid":     "uuid-multi-nic",
+				},
+			})
+		case "/machine/system_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"system_info": map[string]any{
+						"host_info": map[string]any{"hostname": "dual-nic-printer"},
+						"network": map[string]any{
+							"lo":      map[string]any{"mac_address": "00:00:00:00:00:00"},
+							"docker0": map[string]any{"mac_address": "02:42:ac:11:00:01"},
+							"wlan0":   map[string]any{"mac_address": "aa:bb:cc:dd:ee:02", "ip_addresses": []map[string]string{{"address": "192.168.1.50"}}},
+							"eth0":    map[string]any{"mac_address": "aa:bb:cc:dd:ee:01", "ip_addresses": []map[string]string{{"address": "10.0.0.10"}}},
+						},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port, _ := strconv.Atoi(portStr)
+	for i := 0; i < 10; i++ {
+		res := ProbeMoonrakerHTTP(context.Background(), host, port, 0, "", 2*time.Second)
+		if res.MACAddress != "aa:bb:cc:dd:ee:01" {
+			t.Fatalf("expected deterministic wired MAC aa:bb:cc:dd:ee:01 on iteration %d, got %q", i, res.MACAddress)
+		}
+		if len(res.AllMACs) != 2 {
+			t.Fatalf("expected 2 physical MACs (excluding lo/docker0), got %v", res.AllMACs)
+		}
+	}
+
+	// 2. When a device migrates IP, superseded discovery records must have ManagedDeviceID cleared.
+	st, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var mu sync.Mutex
+	dev := &device.Device{
+		ID:            "dev-mig",
+		Name:          "Mig-01",
+		Host:          "192.0.2.10",
+		SSHPort:       22,
+		SSHUser:       "anisoprint",
+		VNCPort:       5900,
+		AIMode:        device.AIReadOnly,
+		MoonrakerUUID: "uuid-mig",
+		MACAddress:    "11:22:33:44:55:66",
+		AutoConnect:   true,
+	}
+	_ = st.CreateDevice(context.Background(), dev)
+
+	var onlineMap sync.Map
+	onlineMap.Store("192.0.2.10", true)
+	mgr := NewMoonrakerManager(st, RegistryHooks{
+		ListManagedDevices: func(ctx context.Context) ([]*device.Device, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			cp := *dev
+			return []*device.Device{&cp}, nil
+		},
+		IsHostReachable: func(_ context.Context, h string, _ int) bool {
+			v, _ := onlineMap.Load(h)
+			b, _ := v.(bool)
+			return b
+		},
+		ProbeMoonraker: func(_ context.Context, ip string, _ int, _ int, _ string, _ time.Duration) MoonrakerProbeResult {
+			return MoonrakerProbeResult{Reachable: true, UUID: "uuid-mig", MACAddress: "11:22:33:44:55:66"}
+		},
+		OnAddressChanged: func(_, _, newHost string, _ storage.DiscoveredDeviceRecord) error {
+			mu.Lock()
+			dev.Host = newHost
+			mu.Unlock()
+			return nil
+		},
+	}, nil)
+
+	ctx := context.Background()
+	mgr.HandleMDNSEvent(ctx, MDNSEvent{Kind: MDNSEventUpsert, ServiceName: "m", Port: 7125, IPv4s: []string{"192.0.2.10"}, TXT: map[string]string{"uuid": "uuid-mig"}, TTL: 120})
+	onlineMap.Store("192.0.2.10", false)
+	onlineMap.Store("192.0.2.20", true)
+	mgr.HandleMDNSEvent(ctx, MDNSEvent{Kind: MDNSEventUpsert, ServiceName: "m", Port: 7125, IPv4s: []string{"192.0.2.20"}, TXT: map[string]string{"uuid": "uuid-mig"}, TTL: 120})
+
+	linkedCount := 0
+	for _, r := range mgr.ListDiscovered() {
+		if r.ManagedDeviceID == "dev-mig" {
+			linkedCount++
+			if r.PrimaryIP != "192.0.2.20" {
+				t.Fatalf("expected only new IP 192.0.2.20 linked, got %s", r.PrimaryIP)
+			}
+		}
+	}
+	if linkedCount != 1 {
+		t.Fatalf("expected exactly 1 linked discovery record after migration, got %d", linkedCount)
+	}
+}

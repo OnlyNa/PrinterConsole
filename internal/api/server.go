@@ -118,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/discovery/config", s.handleGetDiscoveryConfig)
 	mux.HandleFunc("PUT /api/v1/discovery/config", s.handleUpdateDiscoveryConfig)
 	mux.HandleFunc("POST /api/v1/discovery/devices/{discovery_id}/authorize", s.handleAuthorizeDiscoveredDevice)
+	mux.HandleFunc("POST /api/v1/discovery/devices/{discovery_id}/update-address", s.handleUpdateDiscoveredDeviceAddress)
 
 	mux.HandleFunc("GET /api/v1/discovery/subnets", s.handleDiscoverySubnets)
 	mux.HandleFunc("POST /api/v1/discovery/scan", s.handleDiscoveryStart)
@@ -197,6 +198,11 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := s.svc.CreateDevice(r.Context(), in)
 	if err != nil {
+		var conflictErr *application.DeviceConflictError
+		if errors.As(err, &conflictErr) {
+			s.writeServiceError(w, r, err)
+			return
+		}
 		s.writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
@@ -642,6 +648,23 @@ func (s *Server) handleAuthorizeDiscoveredDevice(w http.ResponseWriter, r *http.
 	s.writeJSON(w, http.StatusCreated, view)
 }
 
+func (s *Server) handleUpdateDiscoveredDeviceAddress(w http.ResponseWriter, r *http.Request) {
+	discID := r.PathValue("discovery_id")
+	var req struct {
+		TargetDeviceID string `json:"target_device_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.TargetDeviceID) == "" {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", "target_device_id is required", nil)
+		return
+	}
+	view, err := s.svc.UpdateDeviceAddressFromDiscovery(r.Context(), discID, strings.TrimSpace(req.TargetDeviceID))
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, view)
+}
+
 func (s *Server) handleRefreshDeviceAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -936,6 +959,7 @@ func (s *Server) writeServiceError(w http.ResponseWriter, r *http.Request, err e
 	status := http.StatusInternalServerError
 	var untrusted *security.HostKeyUntrustedError
 	var mismatch *security.HostKeyMismatchError
+	var devConflict *application.DeviceConflictError
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
 		status = http.StatusNotFound
@@ -943,7 +967,7 @@ func (s *Server) writeServiceError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusForbidden
 	case errors.Is(err, control.ErrControlBusy), errors.Is(err, control.ErrHumanPriority),
 		errors.Is(err, vncpkg.ErrVNCNotInstalled), errors.Is(err, vncpkg.ErrPortConflict),
-		errors.As(err, &untrusted), errors.As(err, &mismatch):
+		errors.As(err, &untrusted), errors.As(err, &mismatch), errors.As(err, &devConflict):
 		status = http.StatusConflict
 	case errors.Is(err, context.DeadlineExceeded):
 		status = http.StatusGatewayTimeout
@@ -955,6 +979,8 @@ func (s *Server) writeServiceError(w http.ResponseWriter, r *http.Request, err e
 		details = untrusted
 	} else if errors.As(err, &mismatch) {
 		details = mismatch
+	} else if errors.As(err, &devConflict) {
+		details = devConflict
 	}
 	s.writeError(w, r, status, code, err.Error(), details)
 }
@@ -962,6 +988,7 @@ func (s *Server) writeServiceError(w http.ResponseWriter, r *http.Request, err e
 func classifyErrorCode(err error) string {
 	var untrusted *security.HostKeyUntrustedError
 	var mismatch *security.HostKeyMismatchError
+	var devConflict *application.DeviceConflictError
 	switch {
 	case err == nil:
 		return ""
@@ -971,6 +998,8 @@ func classifyErrorCode(err error) string {
 		return "host_key_untrusted"
 	case errors.As(err, &mismatch):
 		return "host_key_mismatch"
+	case errors.As(err, &devConflict):
+		return "device_conflict"
 	case errors.Is(err, vncpkg.ErrVNCNotInstalled):
 		return "vnc_not_installed"
 	case errors.Is(err, vncpkg.ErrPortConflict):

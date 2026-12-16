@@ -320,6 +320,42 @@ func (m *MoonrakerManager) GetDiscovered(discoveryID string) (*storage.Discovere
 	return &cp, true
 }
 
+// BindManagedDevice synchronously associates a discovered record with a managed device ID
+// and optionally clears stale links from previous records pointing to that device.
+func (m *MoonrakerManager) BindManagedDevice(ctx context.Context, discoveryID, deviceID string, clearOtherLinks bool) {
+	m.mu.Lock()
+	var updated []*storage.DiscoveredDeviceRecord
+	if r, ok := m.records[discoveryID]; ok {
+		r.ManagedDeviceID = deviceID
+		r.IdentityConflict = false
+		r.ConflictReason = ""
+		cp := *r
+		cp.IPv4Addresses = append([]string(nil), r.IPv4Addresses...)
+		cp.IPv6Addresses = append([]string(nil), r.IPv6Addresses...)
+		updated = append(updated, &cp)
+	}
+	if clearOtherLinks && deviceID != "" {
+		for id, r := range m.records {
+			if id != discoveryID && r.ManagedDeviceID == deviceID {
+				r.ManagedDeviceID = ""
+				r.IdentityConflict = false
+				r.ConflictReason = ""
+				cp := *r
+				cp.IPv4Addresses = append([]string(nil), r.IPv4Addresses...)
+				cp.IPv6Addresses = append([]string(nil), r.IPv6Addresses...)
+				updated = append(updated, &cp)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if m.store != nil {
+		for _, cp := range updated {
+			_ = m.store.UpsertDiscoveredDevice(ctx, cp)
+		}
+	}
+}
+
 func (m *MoonrakerManager) ListInterfaces() ([]NetworkInterfaceInfo, error) {
 	cfg := m.GetConfig()
 	infos, _, err := InspectInterfaces(cfg.SelectedInterfaces)
@@ -815,18 +851,33 @@ func (m *MoonrakerManager) reconcileWithManaged(ctx context.Context, rec *storag
 	}
 
 	var uuidMatches []*device.Device
-	var hostMatch *device.Device
+	var hostMatches []*device.Device
 	var macMatches []*device.Device
 	var hostNameMatches []*device.Device
+
+	deviceHasMAC := func(d *device.Device, mac string) bool {
+		if mac == "" {
+			return false
+		}
+		if d.MACAddress != "" && strings.EqualFold(d.MACAddress, mac) {
+			return true
+		}
+		for _, km := range d.KnownMACs {
+			if km != "" && strings.EqualFold(km, mac) {
+				return true
+			}
+		}
+		return false
+	}
 
 	for _, d := range managed {
 		if rec.UUID != "" && d.MoonrakerUUID != "" && d.MoonrakerUUID == rec.UUID {
 			uuidMatches = append(uuidMatches, d)
 		}
 		if containsIP(rec.IPv4Addresses, d.Host) || containsIP(rec.IPv6Addresses, d.Host) || d.Host == rec.PrimaryIP {
-			hostMatch = d
+			hostMatches = append(hostMatches, d)
 		}
-		if rec.MACAddress != "" && d.MACAddress != "" && strings.EqualFold(rec.MACAddress, d.MACAddress) {
+		if deviceHasMAC(d, rec.MACAddress) {
 			macMatches = append(macMatches, d)
 		}
 		if rec.Hostname != "" && d.MDNSHostname != "" && strings.EqualFold(rec.Hostname, d.MDNSHostname) {
@@ -835,6 +886,13 @@ func (m *MoonrakerManager) reconcileWithManaged(ctx context.Context, rec *storag
 	}
 
 	// 1. Hardware MAC address uniquely identifies a physical printer even across cloned-image UUIDs.
+	if len(macMatches) > 1 {
+		rec.ManagedDeviceID = ""
+		rec.IdentityConflict = true
+		rec.ConflictReason = fmt.Sprintf("发现 %d 条已管理设备记录共享相同 MAC (%s)，请人工核实重复记录", len(macMatches), rec.MACAddress)
+		m.notifyConflict(rec, macMatches[0].ID, prev)
+		return
+	}
 	if len(macMatches) == 1 {
 		target := macMatches[0]
 		if target.Host == rec.PrimaryIP || containsIP(rec.IPv4Addresses, target.Host) || containsIP(rec.IPv6Addresses, target.Host) {
@@ -856,9 +914,17 @@ func (m *MoonrakerManager) reconcileWithManaged(ctx context.Context, rec *storag
 		return
 	}
 
-	// 2. Exact Host IP match (verify hardware MAC has not changed on this IP).
-	if hostMatch != nil {
-		if rec.MACAddress != "" && hostMatch.MACAddress != "" && !strings.EqualFold(rec.MACAddress, hostMatch.MACAddress) {
+	// 2. Exact Host IP match (verify hardware MAC and UUID have not changed on this IP).
+	if len(hostMatches) > 1 {
+		rec.ManagedDeviceID = ""
+		rec.IdentityConflict = true
+		rec.ConflictReason = fmt.Sprintf("发现 %d 条已管理设备记录使用相同 IP (%s)，请人工核实重复记录", len(hostMatches), rec.PrimaryIP)
+		m.notifyConflict(rec, hostMatches[0].ID, prev)
+		return
+	}
+	if len(hostMatches) == 1 {
+		hostMatch := hostMatches[0]
+		if rec.MACAddress != "" && hostMatch.MACAddress != "" && !deviceHasMAC(hostMatch, rec.MACAddress) {
 			rec.IdentityConflict = true
 			rec.ConflictReason = fmt.Sprintf("IP %s 当前绑定设备 %s (MAC=%s) 与探测 MAC=%s 不一致", rec.PrimaryIP, hostMatch.Name, hostMatch.MACAddress, rec.MACAddress)
 			m.notifyConflict(rec, hostMatch.ID, prev)
@@ -867,7 +933,7 @@ func (m *MoonrakerManager) reconcileWithManaged(ctx context.Context, rec *storag
 		// Co-located companion services (e.g. Harbormaster) share the host IP with a different service UUID;
 		// only treat a UUID mismatch as a conflict when neither hardware MAC nor companion service explains it.
 		isCompanion := !strings.HasPrefix(strings.ToLower(rec.ServiceName), "moonraker") && strings.Contains(strings.ToLower(rec.ServiceName), "harbormaster")
-		if rec.UUID != "" && hostMatch.MoonrakerUUID != "" && hostMatch.MoonrakerUUID != rec.UUID && !isCompanion && rec.MACAddress == "" {
+		if rec.UUID != "" && hostMatch.MoonrakerUUID != "" && hostMatch.MoonrakerUUID != rec.UUID && !isCompanion && !deviceHasMAC(hostMatch, rec.MACAddress) {
 			rec.IdentityConflict = true
 			rec.ConflictReason = fmt.Sprintf("IP %s 当前绑定设备 %s (UUID=%s) 与广播 UUID=%s 不一致", rec.PrimaryIP, hostMatch.Name, hostMatch.MoonrakerUUID, rec.UUID)
 			m.notifyConflict(rec, hostMatch.ID, prev)
@@ -964,12 +1030,38 @@ func (m *MoonrakerManager) migrateManagedAddress(ctx context.Context, rec *stora
 	rec.ManagedDeviceID = target.ID
 	rec.IdentityConflict = false
 	rec.ConflictReason = ""
+	m.clearSupersededManagedLinks(ctx, target.ID, rec.DiscoveryID)
 	m.emitEvent("device.address_changed", target.ID, map[string]any{
 		"device_id": target.ID,
 		"old_host":  oldHost,
 		"new_host":  rec.PrimaryIP,
 		"uuid":      rec.UUID,
 	})
+}
+
+func (m *MoonrakerManager) clearSupersededManagedLinks(ctx context.Context, deviceID, activeDiscoveryID string) {
+	if deviceID == "" {
+		return
+	}
+	m.mu.Lock()
+	var cleared []*storage.DiscoveredDeviceRecord
+	for id, r := range m.records {
+		if id != activeDiscoveryID && r.ManagedDeviceID == deviceID {
+			r.ManagedDeviceID = ""
+			r.IdentityConflict = false
+			r.ConflictReason = ""
+			cp := *r
+			cp.IPv4Addresses = append([]string(nil), r.IPv4Addresses...)
+			cp.IPv6Addresses = append([]string(nil), r.IPv6Addresses...)
+			cleared = append(cleared, &cp)
+		}
+	}
+	m.mu.Unlock()
+	if m.store != nil {
+		for _, cp := range cleared {
+			_ = m.store.UpsertDiscoveredDevice(ctx, cp)
+		}
+	}
 }
 
 func maxPort(p, fallback int) int {

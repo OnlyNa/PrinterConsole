@@ -197,6 +197,8 @@ func (s *Store) ensureDeviceColumns(ctx context.Context) error {
 		{"mdns_service_name", "TEXT NOT NULL DEFAULT ''"},
 		{"mdns_hostname", "TEXT NOT NULL DEFAULT ''"},
 		{"mac_address", "TEXT NOT NULL DEFAULT ''"},
+		{"known_ips", "TEXT NOT NULL DEFAULT '[]'"},
+		{"known_macs", "TEXT NOT NULL DEFAULT '[]'"},
 		{"hardware_sn", "TEXT NOT NULL DEFAULT ''"},
 		{"auto_connect", "INTEGER NOT NULL DEFAULT 1"},
 		{"discovery_source", "TEXT NOT NULL DEFAULT 'manual'"},
@@ -224,21 +226,23 @@ func (s *Store) CreateDevice(ctx context.Context, d *device.Device) error {
 	if d.DiscoverySource == "" {
 		d.DiscoverySource = "manual"
 	}
+	knownIPsJSON, _ := json.Marshal(d.KnownIPs)
+	knownMACsJSON, _ := json.Marshal(d.KnownMACs)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO devices (
 			id, name, host, ssh_port, ssh_user, auth_type, ssh_key_path, credential_ref,
 			vnc_port, x11_display, xauthority_path, use_noxdamage, group_name, notes,
 			sort_order, ai_mode,
 			moonraker_uuid, moonraker_port, moonraker_https_port, moonraker_route_prefix,
-			moonraker_version, mdns_service_name, mdns_hostname, mac_address, hardware_sn,
+			moonraker_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
 			auto_connect, discovery_source,
 			created_at, updated_at, last_online_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.Name, d.Host, d.SSHPort, d.SSHUser, string(d.AuthType), d.SSHKeyPath, d.CredentialRef,
 		d.VNCPort, d.X11Display, d.XauthorityPath, boolToInt(d.UseNoXDamage), d.GroupName, d.Notes,
 		d.SortOrder, string(d.AIMode),
 		d.MoonrakerUUID, d.MoonrakerPort, d.MoonrakerHTTPSPort, d.MoonrakerRoutePrefix,
-		d.MoonrakerVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress, d.HardwareSN,
+		d.MoonrakerVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress, string(knownIPsJSON), string(knownMACsJSON), d.HardwareSN,
 		boolToInt(d.AutoConnect), d.DiscoverySource,
 		d.CreatedAt.UTC().Format(time.RFC3339Nano), d.UpdatedAt.UTC().Format(time.RFC3339Nano), lastOnline,
 	)
@@ -250,20 +254,24 @@ func (s *Store) UpdateDevice(ctx context.Context, d *device.Device) error {
 	if d.DiscoverySource == "" {
 		d.DiscoverySource = "manual"
 	}
+	knownIPsJSON, _ := json.Marshal(d.KnownIPs)
+	knownMACsJSON, _ := json.Marshal(d.KnownMACs)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE devices SET
 			name = ?, host = ?, ssh_port = ?, ssh_user = ?, auth_type = ?, ssh_key_path = ?,
 			credential_ref = ?, vnc_port = ?, x11_display = ?, xauthority_path = ?,
 			use_noxdamage = ?, group_name = ?, notes = ?, sort_order = ?, ai_mode = ?,
 			moonraker_uuid = ?, moonraker_port = ?, moonraker_https_port = ?, moonraker_route_prefix = ?,
-			moonraker_version = ?, mdns_service_name = ?, mdns_hostname = ?, mac_address = ?, hardware_sn = ?,
+			moonraker_version = ?, mdns_service_name = ?, mdns_hostname = ?, mac_address = ?,
+			known_ips = ?, known_macs = ?, hardware_sn = ?,
 			auto_connect = ?, discovery_source = ?, updated_at = ?
 		WHERE id = ?`,
 		d.Name, d.Host, d.SSHPort, d.SSHUser, string(d.AuthType), d.SSHKeyPath,
 		d.CredentialRef, d.VNCPort, d.X11Display, d.XauthorityPath,
 		boolToInt(d.UseNoXDamage), d.GroupName, d.Notes, d.SortOrder, string(d.AIMode),
 		d.MoonrakerUUID, d.MoonrakerPort, d.MoonrakerHTTPSPort, d.MoonrakerRoutePrefix,
-		d.MoonrakerVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress, d.HardwareSN,
+		d.MoonrakerVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress,
+		string(knownIPsJSON), string(knownMACsJSON), d.HardwareSN,
 		boolToInt(d.AutoConnect), d.DiscoverySource,
 		d.UpdatedAt.UTC().Format(time.RFC3339Nano), d.ID,
 	)
@@ -300,7 +308,7 @@ func (s *Store) GetDevice(ctx context.Context, id string) (*device.Device, error
 		       vnc_port, x11_display, xauthority_path, use_noxdamage, group_name, notes,
 		       sort_order, ai_mode,
 		       moonraker_uuid, moonraker_port, moonraker_https_port, moonraker_route_prefix,
-		       moonraker_version, mdns_service_name, mdns_hostname, mac_address, hardware_sn,
+		       moonraker_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
 		       auto_connect, discovery_source,
 		       created_at, updated_at, last_online_at
 		FROM devices WHERE id = ?`, id)
@@ -317,7 +325,7 @@ func (s *Store) ListDevices(ctx context.Context) ([]*device.Device, error) {
 		       vnc_port, x11_display, xauthority_path, use_noxdamage, group_name, notes,
 		       sort_order, ai_mode,
 		       moonraker_uuid, moonraker_port, moonraker_https_port, moonraker_route_prefix,
-		       moonraker_version, mdns_service_name, mdns_hostname, mac_address, hardware_sn,
+		       moonraker_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
 		       auto_connect, discovery_source,
 		       created_at, updated_at, last_online_at
 		FROM devices
@@ -344,26 +352,30 @@ type scanner interface {
 
 func scanDevice(sc scanner) (*device.Device, error) {
 	var (
-		d           device.Device
-		authType    string
-		aiMode      string
-		noXDamage   int
-		autoConnect int
-		createdStr  string
-		updatedStr  string
-		lastStr     sql.NullString
+		d             device.Device
+		authType      string
+		aiMode        string
+		noXDamage     int
+		autoConnect   int
+		knownIPsJSON  string
+		knownMACsJSON string
+		createdStr    string
+		updatedStr    string
+		lastStr       sql.NullString
 	)
 	if err := sc.Scan(
 		&d.ID, &d.Name, &d.Host, &d.SSHPort, &d.SSHUser, &authType, &d.SSHKeyPath, &d.CredentialRef,
 		&d.VNCPort, &d.X11Display, &d.XauthorityPath, &noXDamage, &d.GroupName, &d.Notes,
 		&d.SortOrder, &aiMode,
 		&d.MoonrakerUUID, &d.MoonrakerPort, &d.MoonrakerHTTPSPort, &d.MoonrakerRoutePrefix,
-		&d.MoonrakerVersion, &d.MDNSServiceName, &d.MDNSHostname, &d.MACAddress, &d.HardwareSN,
+		&d.MoonrakerVersion, &d.MDNSServiceName, &d.MDNSHostname, &d.MACAddress, &knownIPsJSON, &knownMACsJSON, &d.HardwareSN,
 		&autoConnect, &d.DiscoverySource,
 		&createdStr, &updatedStr, &lastStr,
 	); err != nil {
 		return nil, err
 	}
+	_ = json.Unmarshal([]byte(knownIPsJSON), &d.KnownIPs)
+	_ = json.Unmarshal([]byte(knownMACsJSON), &d.KnownMACs)
 	d.AuthType = device.AuthType(authType)
 	d.AIMode = device.AIMode(aiMode)
 	d.UseNoXDamage = noXDamage != 0

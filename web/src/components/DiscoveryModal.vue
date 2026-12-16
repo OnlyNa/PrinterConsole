@@ -103,6 +103,12 @@ async function cancelScan() {
   stopPoll()
 }
 
+function findExistingByHost(host: string, port: number) {
+  return store.devices.find(
+    (v) => v.device.ssh_port === port && (v.device.host === host || (v.device.known_ips || []).includes(host)),
+  )
+}
+
 function toggleHost(host: string, checked: boolean) {
   if (checked) {
     if (!selectedHosts.value.includes(host)) selectedHosts.value.push(host)
@@ -151,11 +157,14 @@ const columns: DataTableColumns<CandidateDevice> = [
     title: '选择',
     key: 'select',
     width: 56,
-    render: (row) =>
-      h(NCheckbox, {
+    render: (row) => {
+      const existing = findExistingByHost(row.host, row.ssh_port)
+      return h(NCheckbox, {
         checked: selectedHosts.value.includes(row.host),
+        disabled: Boolean(existing),
         'onUpdate:checked': (v: boolean) => toggleHost(row.host, v),
-      }),
+      })
+    },
   },
   { title: 'IP 地址', key: 'host', width: 140 },
   { title: '主机名', key: 'hostname', render: (r) => r.hostname || '-' },
@@ -163,8 +172,28 @@ const columns: DataTableColumns<CandidateDevice> = [
   {
     title: '状态',
     key: 'status',
-    width: 110,
-    render: () => h(NTag, { size: 'small', type: 'warning', bordered: false }, () => '待验证候选'),
+    width: 190,
+    render: (row) => {
+      const existing = findExistingByHost(row.host, row.ssh_port)
+      if (!existing) {
+        return h(NTag, { size: 'small', type: 'warning', bordered: false }, () => '待验证候选')
+      }
+      return h(NSpace, { size: 4, align: 'center' }, () => [
+        h(NTag, { size: 'small', type: 'info', bordered: false }, () => `已有：${existing.device.name}`),
+        h(
+          NButton,
+          {
+            size: 'tiny',
+            quaternary: true,
+            onClick: () => {
+              emit('update:show', false)
+              store.locateExistingDevice(existing.device.host)
+            },
+          },
+          () => '查看',
+        ),
+      ])
+    },
   },
 ]
 </script>

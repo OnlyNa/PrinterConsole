@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ type MoonrakerProbeResult struct {
 	UUID         string
 	Hostname     string
 	MACAddress   string
+	AllMACs      []string
 	KlippyState  string
 	Error        string
 }
@@ -79,7 +81,7 @@ func ProbeMoonrakerHTTP(ctx context.Context, ip string, port, httpsPort int, rou
 	var lastErr string
 	for _, target := range schemes {
 		baseURL := fmt.Sprintf("%s://%s%s", target.scheme, net.JoinHostPort(ip, strconv.Itoa(target.port)), basePath)
-		res := probeBaseURL(ctx, client, baseURL)
+		res := probeBaseURL(ctx, client, baseURL, ip)
 		if res.Reachable {
 			return res
 		}
@@ -88,7 +90,7 @@ func ProbeMoonrakerHTTP(ctx context.Context, ip string, port, httpsPort int, rou
 	return MoonrakerProbeResult{Reachable: false, Error: lastErr}
 }
 
-func probeBaseURL(ctx context.Context, client *http.Client, baseURL string) MoonrakerProbeResult {
+func probeBaseURL(ctx context.Context, client *http.Client, baseURL, probedIP string) MoonrakerProbeResult {
 	var out MoonrakerProbeResult
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/server/info", nil)
@@ -137,8 +139,9 @@ func probeBaseURL(ctx context.Context, client *http.Client, baseURL string) Moon
 			out.UUID = uuid
 		}
 	}
-	if mac, host := fetchSystemInfo(ctx, client, baseURL); mac != "" || host != "" {
+	if mac, allMACs, host := fetchSystemInfo(ctx, client, baseURL, probedIP); mac != "" || len(allMACs) > 0 || host != "" {
 		out.MACAddress = mac
+		out.AllMACs = allMACs
 		out.Hostname = host
 	}
 	return out
@@ -168,24 +171,50 @@ func fetchMoonrakerUUID(ctx context.Context, client *http.Client, baseURL string
 	return strings.TrimSpace(res.Result.Value)
 }
 
-func fetchSystemInfo(ctx context.Context, client *http.Client, baseURL string) (mac, hostname string) {
+func isVirtualInterfaceName(name string) bool {
+	l := strings.ToLower(strings.TrimSpace(name))
+	if l == "" || l == "lo" {
+		return true
+	}
+	for _, p := range []string{"docker", "br-", "veth", "virbr", "tun", "tap", "wg", "tailscale", "zt"} {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWiredInterfaceName(name string) bool {
+	l := strings.ToLower(strings.TrimSpace(name))
+	for _, p := range []string{"eth", "enp", "eno", "ens", "enx", "em", "ethernet"} {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func fetchSystemInfo(ctx context.Context, client *http.Client, baseURL, probedIP string) (mac string, allMACs []string, hostname string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/machine/system_info", nil)
 	if err != nil {
-		return "", ""
+		return "", nil, ""
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", ""
+		return "", nil, ""
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", ""
+		return "", nil, ""
 	}
 	var res struct {
 		Result struct {
 			SystemInfo struct {
 				Network map[string]struct {
-					MacAddress string `json:"mac_address"`
+					MacAddress  string `json:"mac_address"`
+					IPAddresses []struct {
+						Address string `json:"address"`
+					} `json:"ip_addresses"`
 				} `json:"network"`
 				HostInfo struct {
 					Hostname string `json:"hostname"`
@@ -194,15 +223,58 @@ func fetchSystemInfo(ctx context.Context, client *http.Client, baseURL string) (
 		} `json:"result"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&res); err != nil {
-		return "", ""
+		return "", nil, ""
 	}
 	hostname = strings.TrimSpace(res.Result.SystemInfo.HostInfo.Hostname)
-	for ifName, ni := range res.Result.SystemInfo.Network {
-		if ifName == "lo" || ni.MacAddress == "" || ni.MacAddress == "00:00:00:00:00:00" {
+
+	ifNames := make([]string, 0, len(res.Result.SystemInfo.Network))
+	for ifName := range res.Result.SystemInfo.Network {
+		ifNames = append(ifNames, ifName)
+	}
+	sort.Strings(ifNames)
+
+	macSet := make(map[string]struct{})
+	var ipMatchedMAC string
+	var wiredMAC string
+	var fallbackMAC string
+
+	for _, ifName := range ifNames {
+		if isVirtualInterfaceName(ifName) {
 			continue
 		}
-		mac = strings.ToLower(strings.TrimSpace(ni.MacAddress))
-		break
+		ni := res.Result.SystemInfo.Network[ifName]
+		normMAC := strings.ToLower(strings.TrimSpace(ni.MacAddress))
+		if normMAC == "" || normMAC == "00:00:00:00:00:00" {
+			continue
+		}
+		if _, seen := macSet[normMAC]; !seen {
+			macSet[normMAC] = struct{}{}
+			allMACs = append(allMACs, normMAC)
+		}
+		if probedIP != "" && ipMatchedMAC == "" {
+			for _, addr := range ni.IPAddresses {
+				if strings.TrimSpace(addr.Address) == probedIP {
+					ipMatchedMAC = normMAC
+					break
+				}
+			}
+		}
+		if wiredMAC == "" && isWiredInterfaceName(ifName) {
+			wiredMAC = normMAC
+		}
+		if fallbackMAC == "" {
+			fallbackMAC = normMAC
+		}
 	}
-	return mac, hostname
+	sort.Strings(allMACs)
+
+	switch {
+	case ipMatchedMAC != "":
+		mac = ipMatchedMAC
+	case wiredMAC != "":
+		mac = wiredMAC
+	default:
+		mac = fallbackMAC
+	}
+	return mac, allMACs, hostname
 }
