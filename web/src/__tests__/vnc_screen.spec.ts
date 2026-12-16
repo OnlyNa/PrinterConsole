@@ -215,4 +215,42 @@ describe('VncScreen reconnect lifecycle', () => {
 
     unmount()
   })
+
+  it('emits first-frame only after canvas has non-zero dimensions and clears on disconnect', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const firstFrames: Array<{ w: number; h: number }> = []
+    const states: string[] = []
+    const app = createApp({
+      setup() {
+        return () =>
+          h(VncScreen, {
+            deviceId: 'dev-ff',
+            sessionId: 'tab-1',
+            active: true,
+            autoReconnect: false,
+            onState: (s: string) => states.push(s),
+            onFirstFrame: (w: number, h: number) => firstFrames.push({ w, h }),
+          })
+      },
+    })
+    app.mount(host)
+    await nextTick()
+
+    instances[0].emit('connect')
+    expect(states.at(-1)).toBe('connected')
+    // No canvas yet -> first-frame must NOT have fired on RFB handshake alone
+    expect(firstFrames).toHaveLength(0)
+
+    const canvas = document.createElement('canvas')
+    canvas.width = 800
+    canvas.height = 480
+    instances[0].target.appendChild(canvas)
+    vi.advanceTimersByTime(50)
+
+    expect(firstFrames).toEqual([{ w: 800, h: 480 }])
+
+    app.unmount()
+    host.remove()
+  })
 })

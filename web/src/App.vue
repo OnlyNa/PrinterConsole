@@ -182,6 +182,7 @@ function selectGridCols(cols: 2 | 3 | 4) {
               <button
                 class="seg-btn"
                 :class="{ active: store.statusFilter === 'all' }"
+                :title="`全部 ${store.devices.length} · 在线 ${store.onlineCount} · 服务就绪 ${store.vncReadyCount}`"
                 @click="selectStatusFilter('all')"
               >
                 <span>全部</span>
@@ -190,12 +191,16 @@ function selectGridCols(cols: 2 | 3 | 4) {
               <button
                 class="seg-btn"
                 :class="{ active: store.statusFilter === 'streaming' }"
+                :title="`当前窗口实时画面 ${store.liveFrameCount} 台（远端服务就绪 ${store.vncReadyCount} 台 / 设备在线 ${store.onlineCount} 台）`"
                 @click="selectStatusFilter('streaming')"
               >
                 <span class="dot dot-green" />
-                <span>画面中</span>
-                <span class="mono seg-cnt">{{ store.streamingCount }}</span>
+                <span>本窗画面</span>
+                <span class="mono seg-cnt">{{ store.liveFrameCount }}</span>
               </button>
+              <span class="seg-substat mono" title="远端设备在线数 / x11vnc 服务就绪数">
+                在线 {{ store.onlineCount }} · 就绪 {{ store.vncReadyCount }}
+              </span>
               <button
                 class="seg-btn"
                 :class="{ active: store.statusFilter === 'attention' }"
@@ -555,6 +560,12 @@ function selectGridCols(cols: 2 | 3 | 4) {
 }
 .dot-muted {
   background: var(--pc-muted);
+}
+.seg-substat {
+  font-size: 12px;
+  color: var(--pc-muted);
+  padding: 0 8px;
+  white-space: nowrap;
 }
 .disc-pill-btn {
   height: 30px;

@@ -29,12 +29,71 @@ const emit = defineEmits<{
   (e: 'state', val: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error', detail?: string): void
   (e: 'desktop-name', name: string): void
   (e: 'dimensions', w: number, h: number): void
+  (e: 'first-frame', w: number, h: number): void
 }>()
 
 const stageRef = ref<HTMLElement | null>(null)
 let rfb: RFB | null = null
 let reconnectTimer: number | null = null
 let reconnectAttempt = 0
+let frameCheckTimer: number | null = null
+let stageObserver: MutationObserver | null = null
+let hasFirstFrame = false
+let lastReportedW = 0
+let lastReportedH = 0
+
+function clearFrameWatchers() {
+  if (frameCheckTimer !== null) {
+    clearTimeout(frameCheckTimer)
+    frameCheckTimer = null
+  }
+  if (stageObserver) {
+    stageObserver.disconnect()
+    stageObserver = null
+  }
+}
+
+function inspectCanvasFrame(instance: RFB) {
+  if (rfb !== instance) return
+  const canvas = stageRef.value?.querySelector('canvas')
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return
+  if (canvas.width !== lastReportedW || canvas.height !== lastReportedH) {
+    lastReportedW = canvas.width
+    lastReportedH = canvas.height
+    emit('dimensions', canvas.width, canvas.height)
+  }
+  if (!hasFirstFrame) {
+    hasFirstFrame = true
+    emit('first-frame', canvas.width, canvas.height)
+  }
+}
+
+function startFrameWatchers(instance: RFB) {
+  clearFrameWatchers()
+  hasFirstFrame = false
+  lastReportedW = 0
+  lastReportedH = 0
+  inspectCanvasFrame(instance)
+  if (stageRef.value && typeof MutationObserver !== 'undefined') {
+    stageObserver = new MutationObserver(() => inspectCanvasFrame(instance))
+    stageObserver.observe(stageRef.value, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['width', 'height'],
+    })
+  }
+  const pollOnce = () => {
+    if (rfb !== instance) return
+    inspectCanvasFrame(instance)
+    if (!hasFirstFrame) {
+      frameCheckTimer = window.setTimeout(pollOnce, 50)
+    }
+  }
+  if (!hasFirstFrame) {
+    frameCheckTimer = window.setTimeout(pollOnce, 20)
+  }
+}
 
 function clearReconnectTimer() {
   if (reconnectTimer !== null) {
@@ -45,6 +104,8 @@ function clearReconnectTimer() {
 
 function cleanupRfb() {
   clearReconnectTimer()
+  clearFrameWatchers()
+  hasFirstFrame = false
   const old = rfb
   rfb = null
   if (old) {
@@ -80,19 +141,19 @@ function openConnection() {
     clearReconnectTimer()
     reconnectAttempt = 0
     emit('state', 'connected')
-    const canvas = stageRef.value?.querySelector('canvas')
-    if (canvas && canvas.width > 0 && canvas.height > 0) {
-      emit('dimensions', canvas.width, canvas.height)
-    }
+    startFrameWatchers(instance)
   })
 
   instance.addEventListener('desktopname', (e: CustomEvent<{ name: string }>) => {
     if (rfb !== instance) return
     if (e.detail?.name) emit('desktop-name', e.detail.name)
+    inspectCanvasFrame(instance)
   })
 
   instance.addEventListener('disconnect', (e: CustomEvent<{ clean: boolean; reason?: string }>) => {
     if (rfb !== instance) return
+    clearFrameWatchers()
+    hasFirstFrame = false
     rfb = null
     if (!props.active) {
       emit('state', 'idle')

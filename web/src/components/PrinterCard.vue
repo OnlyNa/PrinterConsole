@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NPopover, NProgress, NSpace, NSpin, NTag, NTooltip, useMessage } from 'naive-ui'
 import VncScreen from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
@@ -29,6 +29,7 @@ const emit = defineEmits<{
 }>()
 
 const localState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle')
+const hasFirstFrame = ref(false)
 const localDetail = ref('')
 const dims = ref<{ w: number; h: number } | null>(null)
 const showInlineInstall = ref(false)
@@ -118,13 +119,13 @@ const autoStreamTarget = computed(() => store.isAutoStreamTarget(props.view))
 
 const isConnectingStage = computed(() => {
   if (isBlocked.value || isInstallingVnc.value || showInlineInstall.value) return false
-  if (props.streamActive && localState.value !== 'connected') return true
+  if (props.streamActive && (localState.value !== 'connected' || !hasFirstFrame.value)) return true
   if (!props.streamActive && autoStreamTarget.value) return true
   return false
 })
 
 const statusColor = computed(() => {
-  if (localState.value === 'connected' || props.view.status.stream_state === 'STREAMING') return 'var(--pc-green)'
+  if (localState.value === 'connected' && hasFirstFrame.value) return 'var(--pc-green)'
   if (isConnectingStage.value) {
     if (props.view.status.summary_status === 'VNC_READY' || props.view.status.summary_status === 'SSH_CONNECTED') {
       return '#38bdf8'
@@ -155,7 +156,8 @@ const statusColor = computed(() => {
 })
 
 const statusLabel = computed(() => {
-  if (localState.value === 'connected') return '实时画面'
+  if (localState.value === 'connected' && hasFirstFrame.value) return '实时画面'
+  if (localState.value === 'connected' && !hasFirstFrame.value) return '正在同步首帧画面...'
   if (localState.value === 'reconnecting') return '画面重连中...'
   if (props.streamActive && (localState.value === 'connecting' || localState.value === 'idle')) {
     return '正在加载实时画面...'
@@ -174,7 +176,7 @@ const statusLabel = computed(() => {
     return autoMap[props.view.status.summary_status] || '正在自动连接...'
   }
   if (isManualDisconnected.value && !props.streamActive && !isBlocked.value) {
-    return '已手动断开'
+    return props.view.status.vnc_state === 'VNC_READY' ? '已手动断开（服务就绪）' : '已手动断开'
   }
   const map: Record<string, string> = {
     UNKNOWN: '未连接',
@@ -184,8 +186,8 @@ const statusLabel = computed(() => {
     VNC_NOT_INSTALLED: '未安装 x11vnc',
     VNC_INSTALLING: '正在安装 x11vnc',
     VNC_STARTING: '启动 VNC',
-    VNC_READY: 'VNC 就绪',
-    STREAMING: '实时画面',
+    VNC_READY: '画面服务就绪',
+    STREAMING: '后台推流中（未出画）',
     RECONNECTING: '重连中',
     AUTH_FAILED: '认证失败',
     HOST_KEY_UNTRUSTED: '待确认指纹',
@@ -199,6 +201,7 @@ const statusLabel = computed(() => {
 })
 
 const connectingHint = computed(() => {
+  if (localState.value === 'connected' && !hasFirstFrame.value) return '已建立 RFB 会话，等待首帧渲染'
   if (props.streamActive) return '正在同步首帧画面'
   return '已开启自动连屏，正在建立远端会话'
 })
@@ -206,11 +209,46 @@ const connectingHint = computed(() => {
 function onScreenState(val: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error', detail?: string) {
   localState.value = val
   localDetail.value = detail || ''
+  if (val !== 'connected') {
+    hasFirstFrame.value = false
+  }
+  if (val === 'connected') {
+    store.setLocalStreamState(props.view.device.id, hasFirstFrame.value ? 'live_frame' : 'handshake')
+  } else if (val === 'connecting') {
+    store.setLocalStreamState(props.view.device.id, 'connecting')
+  } else if (val === 'reconnecting') {
+    store.setLocalStreamState(props.view.device.id, 'reconnecting')
+  } else if (val === 'error') {
+    store.setLocalStreamState(props.view.device.id, 'error')
+  } else {
+    store.setLocalStreamState(props.view.device.id, 'disconnected')
+  }
+}
+
+function onFirstFrame(w: number, h: number) {
+  hasFirstFrame.value = true
+  dims.value = { w, h }
+  store.setLocalStreamState(props.view.device.id, 'live_frame')
 }
 
 function onDims(w: number, h: number) {
   dims.value = { w, h }
 }
+
+watch(
+  () => props.streamActive,
+  (active) => {
+    if (!active) {
+      hasFirstFrame.value = false
+      localState.value = 'idle'
+      store.setLocalStreamState(props.view.device.id, 'disconnected')
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  store.setLocalStreamState(props.view.device.id, 'disconnected')
+})
 </script>
 
 <template>
@@ -333,10 +371,11 @@ function onDims(w: number, h: number) {
         :compression-level="6"
         @state="onScreenState"
         @dimensions="onDims"
+        @first-frame="onFirstFrame"
       />
 
       <Transition name="overlay-fade">
-        <div v-if="!streamActive || localState !== 'connected'" class="screen-overlay">
+        <div v-if="!streamActive || localState !== 'connected' || !hasFirstFrame" class="screen-overlay">
           <template v-if="isInstallingVnc">
             <div class="overlay-badge">
               <span class="status-dot" :style="{ backgroundColor: statusColor }" />

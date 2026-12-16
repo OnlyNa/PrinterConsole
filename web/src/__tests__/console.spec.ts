@@ -590,4 +590,32 @@ describe('console store', () => {
     )
     expect(store.duplicateNameSet.has('anisoprint')).toBe(false)
   })
+
+  it('counts VNC_READY separately from current-window live frames and clears on disconnect', () => {
+    const store = useConsoleStore()
+    const v1 = makeView('dev-1', 'SK3-01')
+    v1.status.reachability = 'ONLINE'
+    v1.status.vnc_state = 'VNC_READY'
+    v1.status.summary_status = 'VNC_READY'
+    v1.status.stream_state = 'STREAMING'
+
+    const v2 = makeView('dev-2', 'SK3-02')
+    v2.status.reachability = 'ONLINE'
+    v2.status.vnc_state = 'VNC_READY'
+    v2.status.summary_status = 'VNC_READY'
+
+    store.devices = [v1, v2]
+    // Before local canvas first frame arrives, liveFrameCount must be 0 even if VNC_READY/STREAMING
+    expect(store.onlineCount).toBe(2)
+    expect(store.vncReadyCount).toBe(2)
+    expect(store.liveFrameCount).toBe(0)
+
+    store.setLocalStreamState('dev-1', 'live_frame')
+    expect(store.liveFrameCount).toBe(1)
+    store.statusFilter = 'streaming'
+    expect(store.filteredDevices.map((v) => v.device.id)).toEqual(['dev-1'])
+
+    store.setLocalStreamState('dev-1', 'disconnected')
+    expect(store.liveFrameCount).toBe(0)
+  })
 })

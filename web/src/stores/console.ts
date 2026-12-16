@@ -49,6 +49,9 @@ export const useConsoleStore = defineStore('console', () => {
 
   // Track which devices the user wants actively streaming in Overview, persisted across restarts.
   const desiredStreams = ref<Record<string, boolean>>({})
+  const localStreamStates = ref<
+    Record<string, 'idle' | 'connecting' | 'handshake' | 'live_frame' | 'reconnecting' | 'disconnected' | 'error'>
+  >({})
   const rememberedStreams = ref<Record<string, boolean>>(loadBoolMap(REMEMBERED_STREAMS_KEY))
   const manualDisconnected = ref<Record<string, boolean>>(loadBoolMap(MANUAL_DISCONNECT_KEY))
   const selectedDeviceIds = ref<string[]>([])
@@ -82,7 +85,7 @@ export const useConsoleStore = defineStore('console', () => {
         return false
       }
       if (statusFilter.value === 'streaming') {
-        if (v.status.stream_state !== 'STREAMING' && v.status.summary_status !== 'VNC_READY') return false
+        if (localStreamStates.value[v.device.id] !== 'live_frame') return false
       } else if (statusFilter.value === 'attention') {
         if (
           ![
@@ -111,8 +114,19 @@ export const useConsoleStore = defineStore('console', () => {
     })
   })
 
-  const streamingCount = computed(() =>
-    devices.value.filter((v) => v.status.stream_state === 'STREAMING' || v.status.summary_status === 'VNC_READY').length,
+  const liveFrameCount = computed(() =>
+    devices.value.filter((v) => localStreamStates.value[v.device.id] === 'live_frame').length,
+  )
+
+  const streamingCount = liveFrameCount
+
+  const vncReadyCount = computed(() =>
+    devices.value.filter(
+      (v) =>
+        v.status.vnc_state === 'VNC_READY' ||
+        v.status.summary_status === 'VNC_READY' ||
+        v.status.stream_state === 'STREAMING',
+    ).length,
   )
 
   const attentionCount = computed(() =>
@@ -131,7 +145,7 @@ export const useConsoleStore = defineStore('console', () => {
   )
 
   const onlineCount = computed(() =>
-    devices.value.filter((v) => v.status.reachability === 'ONLINE' || v.status.stream_state === 'STREAMING').length,
+    devices.value.filter((v) => v.status.reachability === 'ONLINE').length,
   )
 
   const offlineCount = computed(() =>
@@ -163,6 +177,13 @@ export const useConsoleStore = defineStore('console', () => {
     } catch {
       // ignore storage quota errors
     }
+  }
+
+  function setLocalStreamState(
+    id: string,
+    state: 'idle' | 'connecting' | 'handshake' | 'live_frame' | 'reconnecting' | 'disconnected' | 'error',
+  ) {
+    localStreamStates.value[id] = state
   }
 
   function rememberStream(id: string) {
@@ -439,6 +460,7 @@ export const useConsoleStore = defineStore('console', () => {
 
   async function deleteDevice(id: string) {
     delete desiredStreams.value[id]
+    delete localStreamStates.value[id]
     delete rememberedStreams.value[id]
     delete manualDisconnected.value[id]
     saveStreamPrefs()
@@ -724,6 +746,7 @@ export const useConsoleStore = defineStore('console', () => {
     logDrawerDeviceId,
     logDrawerDevice,
     desiredStreams,
+    localStreamStates,
     selectedDeviceIds,
     heldLeases,
     tabSessionId,
@@ -734,6 +757,8 @@ export const useConsoleStore = defineStore('console', () => {
     groups,
     filteredDevices,
     streamingCount,
+    liveFrameCount,
+    vncReadyCount,
     attentionCount,
     onlineCount,
     offlineCount,
@@ -760,6 +785,7 @@ export const useConsoleStore = defineStore('console', () => {
     testDevice,
     connectStream,
     disconnectStream,
+    setLocalStreamState,
     toggleSelectDevice,
     selectDeviceIds,
     clearSelectedDevices,
