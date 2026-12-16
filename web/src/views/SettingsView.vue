@@ -37,10 +37,61 @@ const activeTab = ref<SettingsTab>('all')
 const mcpInfo = ref<MCPInfo | null>(null)
 const knownHosts = ref<KnownHostRecord[]>([])
 const discConfig = ref<DiscoveryConfig | null>(null)
+const discBaseline = ref<DiscoveryConfig | null>(null)
 const credConfig = ref<DefaultCredentialsConfig | null>(null)
+const credBaseline = ref<DefaultCredentialsConfig | null>(null)
 const credPassword = ref('')
 const credSyncMode = ref<DefaultCredentialsSyncMode>('new_only')
 const credImpact = ref<DefaultCredentialsImpact | null>(null)
+
+function cloneCred(src: DefaultCredentialsConfig): DefaultCredentialsConfig {
+  return { ...src }
+}
+
+function cloneDisc(src: DiscoveryConfig): DiscoveryConfig {
+  return {
+    ...src,
+    selected_interfaces: [...(src.selected_interfaces ?? [])],
+  }
+}
+
+const isCredDirty = computed(() => {
+  if (!credConfig.value || !credBaseline.value) return false
+  if (credPassword.value.length > 0) return true
+  return JSON.stringify(credConfig.value) !== JSON.stringify(credBaseline.value)
+})
+
+const isDiscDirty = computed(() => {
+  if (!discConfig.value || !discBaseline.value) return false
+  return JSON.stringify(discConfig.value) !== JSON.stringify(discBaseline.value)
+})
+
+function resetCredDraft() {
+  if (credBaseline.value) {
+    credConfig.value = cloneCred(credBaseline.value)
+  }
+  credPassword.value = ''
+}
+
+function resetDiscDraft() {
+  if (discBaseline.value) {
+    discConfig.value = cloneDisc(discBaseline.value)
+  }
+}
+
+function selectSettingsTab(nextTab: SettingsTab) {
+  if (nextTab === activeTab.value) return
+  const leavingDirty =
+    (activeTab.value === 'credentials' && isCredDirty.value) ||
+    (activeTab.value === 'discovery' && isDiscDirty.value)
+  if (leavingDirty && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    const ok = window.confirm('当前标签页存在未保存修改，切换将放弃未保存内容，确定继续吗？')
+    if (!ok) return
+    if (activeTab.value === 'credentials') resetCredDraft()
+    if (activeTab.value === 'discovery') resetDiscDraft()
+  }
+  activeTab.value = nextTab
+}
 const confirmSyncModalOpen = ref(false)
 const savingCred = ref(false)
 const interfaces = ref<NetworkInterfaceInfo[]>([])
@@ -88,11 +139,13 @@ async function load() {
   ])
   mcpInfo.value = m
   knownHosts.value = kh.known_hosts ?? []
-  discConfig.value = dc
+  discBaseline.value = cloneDisc(dc)
+  discConfig.value = cloneDisc(dc)
   interfaces.value = ifRes.interfaces ?? []
   store.discoveryStatus = st
-  credConfig.value = cc
-  store.defaultCredentials = cc
+  credBaseline.value = cloneCred(cc)
+  credConfig.value = cloneCred(cc)
+  store.defaultCredentials = cloneCred(cc)
   credImpact.value = impact
 }
 
@@ -136,7 +189,8 @@ async function executeSaveCredentials() {
       apply_to_existing: credSyncMode.value === 'sync_all_inherited',
       sync_mode: credSyncMode.value,
     })
-    credConfig.value = res
+    credBaseline.value = cloneCred(res)
+    credConfig.value = cloneCred(res)
     credPassword.value = ''
     confirmSyncModalOpen.value = false
     credImpact.value = await api.getDefaultCredentialsImpact().catch(() => credImpact.value)
@@ -185,7 +239,8 @@ async function clearSavedDefaultPassword() {
       apply_to_existing: false,
       sync_mode: 'new_only',
     })
-    credConfig.value = res
+    credBaseline.value = cloneCred(res)
+    credConfig.value = cloneCred(res)
     credPassword.value = ''
     message.info('已清除全局默认密码')
   } finally {
@@ -197,7 +252,9 @@ async function saveDiscoveryConfig() {
   if (!discConfig.value) return
   savingDisc.value = true
   try {
-    discConfig.value = await api.updateDiscoveryConfig(discConfig.value)
+    const updated = await api.updateDiscoveryConfig(discConfig.value)
+    discBaseline.value = cloneDisc(updated)
+    discConfig.value = cloneDisc(updated)
     await load()
     message.success('Moonraker 自动发现配置已保存')
   } catch (err: any) {
@@ -357,7 +414,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           :key="t.key"
           class="seg-tab"
           :class="{ active: activeTab === t.key }"
-          @click="activeTab = t.key"
+          @click="selectSettingsTab(t.key)"
         >
           {{ t.label }}
           <span v-if="t.key === 'known_hosts' && knownHosts.length" class="seg-count">{{ knownHosts.length }}</span>
@@ -615,9 +672,13 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
               </template>
             </div>
           </div>
-          <NButton size="small" type="primary" :loading="savingCred" @click="saveCredentialsConfig">
-            保存全局默认凭据
-          </NButton>
+          <NSpace size="small" align="center">
+            <NTag v-if="isCredDirty" size="tiny" type="warning" :bordered="false">有未保存修改</NTag>
+            <NButton v-if="isCredDirty" size="small" quaternary @click="resetCredDraft">取消修改</NButton>
+            <NButton size="small" type="primary" :loading="savingCred" @click="saveCredentialsConfig">
+              保存全局默认凭据
+            </NButton>
+          </NSpace>
         </div>
       </div>
 
@@ -755,7 +816,9 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
 
           <div class="setting-footer">
             <span class="muted">修改网卡或间隔配置后点击保存立即生效</span>
-            <NSpace size="small">
+            <NSpace size="small" align="center">
+              <NTag v-if="isDiscDirty" size="tiny" type="warning" :bordered="false">有未保存修改</NTag>
+              <NButton v-if="isDiscDirty" size="small" quaternary @click="resetDiscDraft">取消修改</NButton>
               <NButton size="small" secondary @click="store.triggerMoonrakerRefresh()">立即刷新发现</NButton>
               <NButton size="small" type="primary" :loading="savingDisc" @click="saveDiscoveryConfig">保存发现配置</NButton>
             </NSpace>

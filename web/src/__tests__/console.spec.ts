@@ -1373,4 +1373,97 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     app.unmount()
     host.remove()
   })
+
+  it('isolates SettingsView credentials draft from store.defaultCredentials and supports reset', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    const mcpSpy = vi.spyOn(api, 'getMcpInfo').mockResolvedValue({
+      enabled: false,
+      endpoint: 'http://127.0.0.1:8080/mcp',
+      token_masked: 'pc_***',
+      has_token: true,
+      header_name: 'Authorization',
+      header_hint: 'Bearer <token>',
+    })
+    const khSpy = vi.spyOn(api, 'listKnownHosts').mockResolvedValue({ known_hosts: [] })
+    const dcSpy = vi.spyOn(api, 'getDiscoveryConfig').mockResolvedValue({
+      enabled: true,
+      auto_connect_authorized: true,
+      selected_interfaces: [],
+      initial_window_sec: 10,
+      query_interval_sec: 30,
+      http_probe_timeout_sec: 3,
+      health_check_interval_sec: 15,
+      failure_threshold: 3,
+      max_concurrent_health_checks: 4,
+      max_concurrent_ssh: 4,
+      max_concurrent_auto_vnc: 4,
+    })
+    const ifSpy = vi.spyOn(api, 'listDiscoveryInterfaces').mockResolvedValue({ interfaces: [] })
+    const stSpy = vi.spyOn(api, 'getDiscoveryStatus').mockResolvedValue(dummyDiscoveryStatus)
+    const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue({
+      ssh_port: 22,
+      ssh_user: 'anisoprint',
+      auth_type: 'key',
+      ssh_key_path: '',
+      has_password: false,
+      vnc_port: 5900,
+      x11_display: ':0',
+      xauthority_path: '/home/anisoprint/.Xauthority',
+      use_as_sudo: true,
+    })
+    const impSpy = vi.spyOn(api, 'getDefaultCredentialsImpact').mockResolvedValue({
+      total_devices: 0,
+      inherited_devices: 0,
+      auth_failed_count: 0,
+      active_ssh_count: 0,
+      active_streaming_count: 0,
+      active_streaming_names: [],
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, SettingsView },
+      template: '<NMessageProvider><SettingsView /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+    await nextTick()
+
+    const userInput = Array.from(host.querySelectorAll('input')).find(
+      (i) => i.value === 'anisoprint',
+    ) as HTMLInputElement
+    expect(userInput).toBeTruthy()
+    userInput.value = 'dirty-user'
+    userInput.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    // Editing draft must NOT leak into store.defaultCredentials before Save
+    expect(store.defaultCredentials?.ssh_user).toBe('anisoprint')
+    expect(host.textContent).toContain('有未保存修改')
+
+    const resetBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('取消修改'),
+    ) as HTMLButtonElement
+    expect(resetBtn).toBeTruthy()
+    resetBtn.click()
+    await nextTick()
+
+    expect(userInput.value).toBe('anisoprint')
+    expect(host.textContent).not.toContain('有未保存修改')
+
+    mcpSpy.mockRestore()
+    khSpy.mockRestore()
+    dcSpy.mockRestore()
+    ifSpy.mockRestore()
+    stSpy.mockRestore()
+    credSpy.mockRestore()
+    impSpy.mockRestore()
+    app.unmount()
+    host.remove()
+  })
 })
