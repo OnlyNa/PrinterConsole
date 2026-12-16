@@ -1328,6 +1328,8 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     await nextTick()
 
     expect(host.textContent).toContain('返回设备与日志')
+    expect(host.textContent).toContain('运维')
+    expect(host.textContent).toContain('适应窗口')
 
     await store.closeDeviceControl()
     expect(store.nav).toBe('devices')

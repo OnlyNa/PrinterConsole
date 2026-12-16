@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NPopover, NSlider, useMessage } from 'naive-ui'
+import { NDropdown, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
+import type { DropdownOption } from 'naive-ui'
 import { downloadFileWithProgress } from '../api/client'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import VncScreen from '../components/VncScreen.vue'
@@ -29,6 +30,71 @@ const terminalWidth = ref(savedWidth >= 320 && savedWidth <= 680 ? savedWidth : 
 const resizingTerminal = ref(false)
 
 const devView = computed(() => store.activeControlDevice)
+
+const deviceSwitchOptions = computed(() =>
+  store.devices.map((v) => ({
+    label: `${v.device.name} (${v.device.host})`,
+    value: v.device.id,
+  })),
+)
+
+function handleSwitchDevice(nextId: string) {
+  if (!nextId || nextId === devView.value?.device.id) return
+  store.openDeviceControl(nextId, { requestControl: hasMyControl.value })
+}
+
+const opsMenuOptions = computed<DropdownOption[]>(() => {
+  const active = devView.value
+  const streamOn = active ? !!store.desiredStreams[active.device.id] : false
+  return [
+    { label: '重连画面通道', key: 'reconnect' },
+    { label: '测试 SSH/VNC 连接', key: 'test' },
+    { label: '安装 / 修复 x11vnc 服务', key: 'install_vnc' },
+    { type: 'divider', key: 'div-stream' },
+    streamOn
+      ? { label: '断开预览连接', key: 'disconnect' }
+      : { label: '建立远程连接', key: 'connect' },
+  ]
+})
+
+async function handleOpsAction(key: string) {
+  const active = devView.value
+  if (!active) return
+  const id = active.device.id
+  switch (key) {
+    case 'reconnect':
+      vncRef.value?.connectNow()
+      message.info('正在重新建立画面连接')
+      break
+    case 'test':
+      try {
+        const res = await store.testDevice(id)
+        if (res.ok) {
+          message.success(`诊断通过 (${res.status.summary_status})`)
+        } else {
+          message.warning(res.error || res.status.last_error || '远端不可达')
+        }
+      } catch (err: any) {
+        message.error(err?.message || '诊断失败')
+      }
+      break
+    case 'install_vnc':
+      try {
+        await store.startInstallVnc(id, '')
+        message.info('已启动远端 VNC 安装与修复任务')
+      } catch (err: any) {
+        message.error(err?.message || '启动 VNC 安装失败（请检查凭据或 sudo 密码）')
+      }
+      break
+    case 'connect':
+      await store.connectStream(id).catch((err: any) => message.error(err?.message || '连接失败'))
+      break
+    case 'disconnect':
+      await store.disconnectDevices([id], { persistManualDisconnect: false }).catch(() => {})
+      message.info('已断开本窗画面流')
+      break
+  }
+}
 
 const returnLabel = computed(() => {
   switch (store.controlReturnContext?.fromNav) {
@@ -257,7 +323,13 @@ onBeforeUnmount(() => {
         </button>
 
         <div class="ctrl-identity">
-          <span class="ctrl-name">{{ devView.device.name }}</span>
+          <NSelect
+            size="tiny"
+            :value="devView.device.id"
+            :options="deviceSwitchOptions"
+            class="ctrl-device-select"
+            @update:value="(v: string) => handleSwitchDevice(v)"
+          />
           <span class="ctrl-meta mono">{{ devView.device.host }}</span>
           <span v-if="dims" class="ctrl-dims mono">{{ dims.w }}×{{ dims.h }}</span>
         </div>
@@ -308,48 +380,11 @@ onBeforeUnmount(() => {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
             </svg>
-            <span>{{ scaleViewport ? '自适应' : '原始 1:1' }}</span>
+            <span>{{ scaleViewport ? '适应窗口' : '1:1 原尺寸' }}</span>
           </button>
 
           <span class="dock-sep" />
 
-          <NPopover trigger="click" placement="bottom">
-            <template #trigger>
-              <button type="button" class="dock-item">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="4" y1="21" x2="4" y2="14" />
-                  <line x1="4" y1="10" x2="4" y2="3" />
-                  <line x1="12" y1="21" x2="12" y2="12" />
-                  <line x1="12" y1="8" x2="12" y2="3" />
-                  <line x1="20" y1="21" x2="20" y2="16" />
-                  <line x1="20" y1="12" x2="20" y2="3" />
-                  <line x1="1" y1="14" x2="7" y2="14" />
-                  <line x1="9" y1="8" x2="15" y2="8" />
-                  <line x1="17" y1="16" x2="23" y2="16" />
-                </svg>
-                <span>画质 {{ qualityLevel }}</span>
-              </button>
-            </template>
-            <div style="width: 220px; padding: 6px 4px">
-              <div style="font-size: 12px; margin-bottom: 4px">画质等级 (0-9): {{ qualityLevel }}</div>
-              <NSlider v-model:value="qualityLevel" :min="0" :max="9" :step="1" />
-              <div style="font-size: 12px; margin: 10px 0 4px">压缩等级 (0-9): {{ compressionLevel }}</div>
-              <NSlider v-model:value="compressionLevel" :min="0" :max="9" :step="1" />
-            </div>
-          </NPopover>
-
-          <span class="dock-sep" />
-
-          <button type="button" class="dock-item" @click="vncRef?.connectNow()">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-              <path d="M21 3v5h-5" />
-            </svg>
-            <span>重连</span>
-          </button>
-        </div>
-
-        <div class="ctrl-dock">
           <button
             type="button"
             class="dock-item"
@@ -384,6 +419,33 @@ onBeforeUnmount(() => {
             </svg>
             <span>截图</span>
           </button>
+        </div>
+
+        <div class="ctrl-dock">
+          <NPopover trigger="click" placement="bottom">
+            <template #trigger>
+              <button type="button" class="dock-item">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14" />
+                  <line x1="4" y1="10" x2="4" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12" y2="3" />
+                  <line x1="20" y1="21" x2="20" y2="16" />
+                  <line x1="20" y1="12" x2="20" y2="3" />
+                  <line x1="1" y1="14" x2="7" y2="14" />
+                  <line x1="9" y1="8" x2="15" y2="8" />
+                  <line x1="17" y1="16" x2="23" y2="16" />
+                </svg>
+                <span>画质 {{ qualityLevel }}</span>
+              </button>
+            </template>
+            <div style="width: 220px; padding: 6px 4px">
+              <div style="font-size: 12px; margin-bottom: 4px">画质等级 (0-9): {{ qualityLevel }}</div>
+              <NSlider v-model:value="qualityLevel" :min="0" :max="9" :step="1" />
+              <div style="font-size: 12px; margin: 10px 0 4px">压缩等级 (0-9): {{ compressionLevel }}</div>
+              <NSlider v-model:value="compressionLevel" :min="0" :max="9" :step="1" />
+            </div>
+          </NPopover>
 
           <span class="dock-sep" />
 
@@ -396,6 +458,14 @@ onBeforeUnmount(() => {
             </svg>
             <span>{{ isFullscreen ? '退出' : '全屏' }}</span>
           </button>
+
+          <span class="dock-sep" />
+
+          <NDropdown trigger="click" :options="opsMenuOptions" @select="(k) => handleOpsAction(String(k))">
+            <button type="button" class="dock-item ops-trigger">
+              <span>运维 ▾</span>
+            </button>
+          </NDropdown>
         </div>
       </div>
     </header>
@@ -532,19 +602,20 @@ onBeforeUnmount(() => {
 
 .ctrl-identity {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  padding: 0 4px;
+  padding: 0 2px;
+  min-width: 0;
 }
-.ctrl-name {
-  font-weight: 600;
-  font-size: 14px;
-  color: var(--pc-text);
+.ctrl-device-select {
+  width: 210px;
+  max-width: 34vw;
 }
 .ctrl-meta,
 .ctrl-dims {
   font-size: 12px;
   color: var(--pc-muted);
+  white-space: nowrap;
 }
 
 .lease-pill {
@@ -720,6 +791,21 @@ onBeforeUnmount(() => {
   max-width: 680px;
   min-height: 0;
   height: 100%;
+}
+
+@media (max-width: 960px) {
+  .control-toolbar {
+    padding: 6px 10px;
+    gap: 8px;
+  }
+  .ctrl-left,
+  .ctrl-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .ctrl-dims {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {
