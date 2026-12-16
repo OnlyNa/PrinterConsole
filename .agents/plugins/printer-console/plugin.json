@@ -1,0 +1,11 @@
+{
+  "name": "printer-console",
+  "displayName": "Printer Console",
+  "description": "Connects Antigravity to the local Printer Console Streamable HTTP MCP server for querying managed 3D printers, capturing screenshots, and authorized screen control.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "列出当前已纳管的 3D 打印机设备及连接状态",
+    "截取指定打印机当前的屏幕画面并检查状态",
+    "查看 Printer Console 中可用的设备与控制工具"
+  ]
+}

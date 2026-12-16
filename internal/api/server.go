@@ -1,0 +1,996 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+
+	"printer-console/internal/application"
+	"printer-console/internal/config"
+	"printer-console/internal/control"
+	"printer-console/internal/device"
+	"printer-console/internal/discovery"
+	"printer-console/internal/proxy"
+	"printer-console/internal/security"
+	"printer-console/internal/storage"
+	vncpkg "printer-console/internal/vnc"
+)
+
+type ErrorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
+}
+
+type ErrorResponse struct {
+	Error     ErrorBody `json:"error"`
+	RequestID string    `json:"request_id"`
+}
+
+// Server wires HTTP REST, WebSocket VNC proxy, WebSocket event hub, MCP endpoint,
+// and embedded frontend assets into one local-first HTTP handler.
+type Server struct {
+	cfg        config.Config
+	svc        *application.Service
+	mcpH       http.Handler
+	mcpEnabled atomic.Bool
+	webFS      fs.FS
+	log        *slog.Logger
+	upgrader   websocket.Upgrader
+}
+
+func NewServer(cfg config.Config, svc *application.Service, mcpHandler http.Handler, webFS fs.FS, log *slog.Logger) *Server {
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Server{
+		cfg:   cfg,
+		svc:   svc,
+		mcpH:  mcpHandler,
+		webFS: webFS,
+		log:   log,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  32 * 1024,
+			WriteBufferSize: 32 * 1024,
+			CheckOrigin: func(r *http.Request) bool {
+				return security.IsAllowedOrigin(r, cfg.AllowLAN)
+			},
+		},
+	}
+	s.mcpEnabled.Store(svc.GetMCPEnabled(context.Background()))
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+
+	mux.HandleFunc("GET /api/v1/devices", s.handleListDevices)
+	mux.HandleFunc("POST /api/v1/devices", s.handleCreateDevice)
+	mux.HandleFunc("GET /api/v1/devices/{id}", s.handleGetDevice)
+	mux.HandleFunc("PUT /api/v1/devices/{id}", s.handleUpdateDevice)
+	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.handleDeleteDevice)
+
+	mux.HandleFunc("POST /api/v1/devices/{id}/test", s.handleTestDevice)
+	mux.HandleFunc("POST /api/v1/devices/{id}/connect", s.handleConnectDevice)
+	mux.HandleFunc("POST /api/v1/devices/{id}/disconnect", s.handleDisconnectDevice)
+	mux.HandleFunc("POST /api/v1/devices/{id}/refresh-address", s.handleRefreshDeviceAddress)
+
+	mux.HandleFunc("GET /api/v1/devices/{id}/vnc/status", s.handleVNCStatus)
+	mux.HandleFunc("POST /api/v1/devices/{id}/vnc/install", s.handleVNCInstall)
+	mux.HandleFunc("POST /api/v1/devices/{id}/vnc/start", s.handleVNCStart)
+	mux.HandleFunc("POST /api/v1/devices/{id}/vnc/stop", s.handleVNCStop)
+
+	mux.HandleFunc("GET /api/v1/devices/{id}/screen/info", s.handleScreenInfo)
+	mux.HandleFunc("GET /api/v1/devices/{id}/screen/screenshot", s.handleScreenshot)
+	mux.HandleFunc("GET /api/v1/devices/{id}/logs", s.handleListDeviceLogs)
+	mux.HandleFunc("GET /api/v1/devices/{id}/logs/export", s.handleExportDeviceLogs)
+	mux.HandleFunc("GET /api/v1/devices/{id}/logs/file", s.handleDownloadDeviceLogFile)
+
+	mux.HandleFunc("POST /api/v1/devices/{id}/control/acquire", s.handleControlAcquire)
+	mux.HandleFunc("POST /api/v1/devices/{id}/control/release", s.handleControlRelease)
+	mux.HandleFunc("POST /api/v1/devices/{id}/control/revoke", s.handleControlRevoke)
+
+	mux.HandleFunc("GET /api/v1/ssh/known-hosts", s.handleListKnownHosts)
+	mux.HandleFunc("POST /api/v1/ssh/known-hosts/trust", s.handleTrustKnownHost)
+	mux.HandleFunc("DELETE /api/v1/ssh/known-hosts", s.handleDeleteKnownHost)
+
+	mux.HandleFunc("GET /api/v1/discovery/status", s.handleMoonrakerStatus)
+	mux.HandleFunc("GET /api/v1/discovery/devices", s.handleListDiscoveredDevices)
+	mux.HandleFunc("GET /api/v1/discovery/interfaces", s.handleListDiscoveryInterfaces)
+	mux.HandleFunc("POST /api/v1/discovery/refresh", s.handleRefreshDiscovery)
+	mux.HandleFunc("GET /api/v1/discovery/config", s.handleGetDiscoveryConfig)
+	mux.HandleFunc("PUT /api/v1/discovery/config", s.handleUpdateDiscoveryConfig)
+	mux.HandleFunc("POST /api/v1/discovery/devices/{discovery_id}/authorize", s.handleAuthorizeDiscoveredDevice)
+
+	mux.HandleFunc("GET /api/v1/discovery/subnets", s.handleDiscoverySubnets)
+	mux.HandleFunc("POST /api/v1/discovery/scan", s.handleDiscoveryStart)
+	mux.HandleFunc("GET /api/v1/discovery/{task_id}", s.handleDiscoveryGet)
+	mux.HandleFunc("DELETE /api/v1/discovery/{task_id}", s.handleDiscoveryCancel)
+
+	mux.HandleFunc("GET /api/v1/audit", s.handleListAudit)
+	mux.HandleFunc("GET /api/v1/settings/mcp", s.handleMCPInfo)
+	mux.HandleFunc("PUT /api/v1/settings/mcp", s.handleUpdateMCP)
+	mux.HandleFunc("GET /api/v1/settings/credentials", s.handleGetDefaultCredentials)
+	mux.HandleFunc("PUT /api/v1/settings/credentials", s.handleUpdateDefaultCredentials)
+
+	mux.HandleFunc("GET /ws/v1/vnc/{device_id}", s.handleVNCWebSocket)
+	mux.HandleFunc("GET /ws/v1/events", s.handleEventsWebSocket)
+	mux.HandleFunc("GET /ws/v1/devices/{id}/terminal", s.handleTerminalWebSocket)
+
+	if s.mcpH != nil {
+		mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !s.mcpEnabled.Load() {
+				s.writeError(w, r, http.StatusForbidden, "mcp_disabled", "AI MCP access is currently disabled in settings", nil)
+				return
+			}
+			s.mcpH.ServeHTTP(w, r)
+		}))
+	}
+
+	if s.webFS != nil {
+		fileServer := http.FileServer(http.FS(s.webFS))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") || r.URL.Path == "/mcp" {
+				s.writeError(w, r, http.StatusNotFound, "not_found", "endpoint not found", nil)
+				return
+			}
+			clean := strings.TrimPrefix(r.URL.Path, "/")
+			if clean == "" {
+				clean = "index.html"
+			}
+			if _, err := fs.Stat(s.webFS, clean); err == nil {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+			// SPA fallback
+			indexBytes, err := fs.ReadFile(s.webFS, "index.html")
+			if err != nil {
+				http.Error(w, "frontend assets unavailable", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(indexBytes)
+		})
+	}
+
+	return security.LocalHTTPGuard(s.cfg.AllowLAN, mux)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"time":   time.Now().UTC(),
+	})
+}
+
+func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	list, err := s.svc.ListDevices(r.Context())
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"devices": list})
+}
+
+func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
+	var in device.DeviceInput
+	if err := decodeJSON(r, &in); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	view, err := s.svc.CreateDevice(r.Context(), in)
+	if err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
+		return
+	}
+	s.writeJSON(w, http.StatusCreated, view)
+}
+
+func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	view, err := s.svc.GetDevice(r.Context(), id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in device.DeviceInput
+	if err := decodeJSON(r, &in); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	view, err := s.svc.UpdateDevice(r.Context(), id, in)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.svc.DeleteDevice(r.Context(), id); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Server) handleTestDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	st, err := s.svc.TestConnection(ctx, id)
+	if err != nil && errors.Is(err, storage.ErrNotFound) {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"status": st,
+		"ok":     err == nil,
+		"error":  errString(err),
+	})
+}
+
+func (s *Server) handleConnectDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	st, err := s.svc.ConnectDevice(ctx, id, "web", "web-operator")
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			s.writeServiceError(w, r, err)
+			return
+		}
+		s.writeJSON(w, http.StatusConflict, map[string]any{
+			"status": st,
+			"error": ErrorBody{
+				Code:    classifyErrorCode(err),
+				Message: err.Error(),
+				Details: st.HostKeyChallenge,
+			},
+		})
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"status": st})
+}
+
+func (s *Server) handleDisconnectDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		SessionID string `json:"session_id"`
+	}
+	_ = decodeJSONOptional(r, &req)
+	st, err := s.svc.DisconnectDevice(r.Context(), id, req.SessionID, "web", "web-operator")
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"status": st})
+}
+
+func (s *Server) handleVNCStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	info, err := s.svc.GetVNCStatus(ctx, id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleVNCInstall(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Authorized   bool   `json:"authorized"`
+		SudoPassword string `json:"sudo_password"`
+		Async        bool   `json:"async"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if !req.Authorized {
+		s.writeError(w, r, http.StatusBadRequest, "consent_required", "explicit user authorization is required to install x11vnc", nil)
+		return
+	}
+	if req.Async {
+		st, err := s.svc.StartInstallVNCAsync(r.Context(), id, req.SudoPassword)
+		if err != nil {
+			s.writeServiceError(w, r, err)
+			return
+		}
+		s.writeJSON(w, http.StatusAccepted, map[string]any{"status": st, "async": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	st, err := s.svc.InstallVNC(ctx, id, req.SudoPassword)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"status": st})
+}
+
+func (s *Server) handleVNCStart(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	st, err := s.svc.StartVNC(ctx, id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"status": st})
+}
+
+func (s *Server) handleVNCStop(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.svc.StopManagedVNC(ctx, id); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"stopped": true})
+}
+
+func (s *Server) handleScreenInfo(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	info, err := s.svc.GetScreenInfo(ctx, id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	format := r.URL.Query().Get("format")
+	if format == "" {
+		format = "png"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	shot, err := s.svc.GetScreenshot(ctx, id, format, "web", "web-operator")
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	mime := "image/png"
+	if shot.Format == "jpeg" {
+		mime = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("X-Frame-Id", shot.FrameID)
+	w.Header().Set("X-Screen-Width", strconv.Itoa(shot.Width))
+	w.Header().Set("X-Screen-Height", strconv.Itoa(shot.Height))
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.%s"`, id, shot.FrameID, shot.Format))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(shot.Data)
+}
+
+func (s *Server) handleListDeviceLogs(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	files, err := s.svc.ListDeviceLogs(ctx, id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"files": files,
+		"export_scopes": []string{
+			"full",
+			"recent",
+			"logs_only",
+		},
+	})
+}
+
+func (s *Server) handleExportDeviceLogs(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	scope := r.URL.Query().Get("scope")
+
+	tmp, err := os.CreateTemp("", "printer-console-log-*.zip")
+	if err != nil {
+		s.writeError(w, r, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	defer cancel()
+	filename, _, err := s.svc.ExportDeviceLogsZip(ctx, id, scope, tmp)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+
+	info, statErr := tmp.Stat()
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		s.writeError(w, r, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	if statErr == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, tmp)
+}
+
+func (s *Server) handleDownloadDeviceLogFile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	relPath := r.URL.Query().Get("path")
+	if strings.TrimSpace(relPath) == "" {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", "query parameter path is required", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	// Stream single logs through a temp file so remote errors return proper JSON error codes.
+	tmp, err := os.CreateTemp("", "printer-console-logfile-*")
+	if err != nil {
+		s.writeError(w, r, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+	filename, err := s.svc.StreamDeviceLogFile(ctx, id, relPath, tmp)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	info, statErr := tmp.Stat()
+	_, _ = tmp.Seek(0, io.SeekStart)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	if statErr == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, tmp)
+}
+
+func (s *Server) handleControlAcquire(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		SessionID string `json:"session_id"`
+		ClientID  string `json:"client_id"`
+		Takeover  bool   `json:"takeover"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if req.SessionID == "" {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", "session_id is required", nil)
+		return
+	}
+	if req.ClientID == "" {
+		req.ClientID = "web-operator"
+	}
+	lease, err := s.svc.AcquireControl(r.Context(), id, control.OwnerWeb, req.SessionID, req.ClientID, req.Takeover)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"lease": lease})
+}
+
+func (s *Server) handleControlRelease(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		SessionID string `json:"session_id"`
+		LeaseID   string `json:"lease_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if err := s.svc.ReleaseControl(id, req.LeaseID, control.OwnerWeb, req.SessionID); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"released": true})
+}
+
+func (s *Server) handleControlRevoke(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	revoked := s.svc.RevokeControl(id, "web-operator", "human operator revoked control")
+	s.writeJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
+}
+
+func (s *Server) handleListKnownHosts(w http.ResponseWriter, r *http.Request) {
+	list, err := s.svc.ListKnownHosts(r.Context())
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"known_hosts": list})
+}
+
+func (s *Server) handleTrustKnownHost(w http.ResponseWriter, r *http.Request) {
+	var rec security.KnownHostRecord
+	if err := decodeJSON(r, &rec); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if rec.HostPort == "" || rec.PublicKeyBase64 == "" || rec.FingerprintSHA256 == "" {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", "host_port, fingerprint_sha256 and public_key_base64 are required", nil)
+		return
+	}
+	if err := s.svc.TrustHostKey(r.Context(), rec); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"trusted": true, "host_port": rec.HostPort})
+}
+
+func (s *Server) handleDeleteKnownHost(w http.ResponseWriter, r *http.Request) {
+	hostPort := r.URL.Query().Get("host_port")
+	if hostPort == "" {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", "host_port query parameter is required", nil)
+		return
+	}
+	if err := s.svc.DeleteKnownHost(r.Context(), hostPort); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleMoonrakerStatus(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, http.StatusOK, s.svc.GetMoonrakerStatus())
+}
+
+func (s *Server) handleListDiscoveredDevices(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"devices": s.svc.ListDiscoveredDevices(),
+		"status":  s.svc.GetMoonrakerStatus(),
+	})
+}
+
+func (s *Server) handleListDiscoveryInterfaces(w http.ResponseWriter, r *http.Request) {
+	ifaces, err := s.svc.ListDiscoveryInterfaces()
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"interfaces": ifaces})
+}
+
+func (s *Server) handleRefreshDiscovery(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.RefreshMoonrakerDiscovery(r.Context()); err != nil {
+		s.writeError(w, r, http.StatusConflict, "discovery_unavailable", err.Error(), nil)
+		return
+	}
+	s.writeJSON(w, http.StatusAccepted, map[string]any{
+		"refreshing": true,
+		"status":     s.svc.GetMoonrakerStatus(),
+	})
+}
+
+func (s *Server) handleGetDiscoveryConfig(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, http.StatusOK, s.svc.GetDiscoveryConfig())
+}
+
+func (s *Server) handleUpdateDiscoveryConfig(w http.ResponseWriter, r *http.Request) {
+	var cfg discovery.DiscoveryConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	updated, err := s.svc.UpdateDiscoveryConfig(r.Context(), cfg)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAuthorizeDiscoveredDevice(w http.ResponseWriter, r *http.Request) {
+	discID := r.PathValue("discovery_id")
+	var overrides device.DeviceInput
+	_ = decodeJSONOptional(r, &overrides)
+	view, err := s.svc.AuthorizeDiscoveredDevice(r.Context(), discID, &overrides)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusCreated, view)
+}
+
+func (s *Server) handleRefreshDeviceAddress(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	view, rec, err := s.svc.RefreshDeviceAddress(ctx, id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"device":     view,
+		"discovered": rec,
+	})
+}
+
+func (s *Server) handleDiscoverySubnets(w http.ResponseWriter, r *http.Request) {
+	subnets, err := s.svc.ListLocalSubnets()
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"subnets": subnets})
+}
+
+func (s *Server) handleDiscoveryStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CIDR    string `json:"cidr"`
+		SSHPort int    `json:"ssh_port"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	task, err := s.svc.StartDiscoveryScan(req.CIDR, req.SSHPort)
+	if err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "invalid_cidr", err.Error(), nil)
+		return
+	}
+	s.writeJSON(w, http.StatusAccepted, task)
+}
+
+func (s *Server) handleDiscoveryGet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("task_id")
+	task, ok := s.svc.GetDiscoveryTask(id)
+	if !ok {
+		s.writeError(w, r, http.StatusNotFound, "not_found", "scan task not found", nil)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, task)
+}
+
+func (s *Server) handleDiscoveryCancel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("task_id")
+	ok := s.svc.CancelDiscoveryTask(id)
+	if !ok {
+		s.writeError(w, r, http.StatusNotFound, "not_found", "scan task not found or already finished", nil)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+}
+
+func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.URL.Query().Get("device_id")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	logs, err := s.svc.ListAuditLogs(r.Context(), deviceID, limit)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"audit_logs": logs})
+}
+
+func (s *Server) handleMCPInfo(w http.ResponseWriter, r *http.Request) {
+	listenAddr := s.cfg.ListenAddr
+	if r.Host != "" {
+		listenAddr = r.Host
+	}
+	endpoint := "http://" + listenAddr + "/mcp"
+	adapterName := "printer-console-mcp-adapter-linux-amd64"
+	if runtime.GOOS == "windows" {
+		adapterName = "printer-console-mcp-adapter-windows-amd64.exe"
+	}
+	adapterPath := adapterName
+	if exe, err := os.Executable(); err == nil {
+		adapterPath = filepath.Join(filepath.Dir(exe), adapterName)
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":      s.mcpEnabled.Load(),
+		"endpoint":     endpoint,
+		"server_url":   "http://" + listenAddr,
+		"token":        s.cfg.MCPToken,
+		"header_name":  "Authorization",
+		"header_hint":  "Bearer <token>",
+		"adapter_path": adapterPath,
+	})
+}
+
+func (s *Server) handleUpdateMCP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if err := s.svc.SetMCPEnabled(r.Context(), req.Enabled); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.mcpEnabled.Store(req.Enabled)
+	s.handleMCPInfo(w, r)
+}
+
+func (s *Server) handleGetDefaultCredentials(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, http.StatusOK, s.svc.GetDefaultCredentials(r.Context()))
+}
+
+func (s *Server) handleUpdateDefaultCredentials(w http.ResponseWriter, r *http.Request) {
+	var req device.DefaultCredentialsInput
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	cfg, err := s.svc.UpdateDefaultCredentials(r.Context(), req)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("device_id")
+	sessionID := r.URL.Query().Get("session_id")
+	if sessionID == "" {
+		sessionID = "ws-" + uuid.NewString()[:12]
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(r.Context(), 20*time.Second)
+	vncConn, _, err := s.svc.OpenWebVNCTunnel(dialCtx, deviceID)
+	dialCancel()
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+
+	// Negotiate subprotocol if noVNC requests "binary".
+	var respHeader http.Header
+	for _, proto := range websocket.Subprotocols(r) {
+		if proto == "binary" {
+			respHeader = http.Header{"Sec-WebSocket-Protocol": []string{"binary"}}
+			break
+		}
+	}
+
+	ws, err := s.upgrader.Upgrade(w, r, respHeader)
+	if err != nil {
+		_ = vncConn.Close()
+		return
+	}
+
+	sessCtx, sessCancel := context.WithCancel(r.Context())
+	defer sessCancel()
+
+	isWritable := func() bool {
+		return s.svc.Control().HasSessionWriteLease(deviceID, sessionID)
+	}
+	onBlocked := func(msgType byte) {
+		s.log.Warn("blocked unauthorized RFB input from read-only websocket",
+			"device_id", deviceID, "session_id", sessionID, "rfb_msg_type", msgType)
+	}
+
+	proxy.BridgeSession(
+		sessCtx,
+		ws,
+		vncConn,
+		deviceID,
+		sessionID,
+		isWritable,
+		onBlocked,
+		func(sess *proxy.ActiveSession) { s.svc.RegisterWebSession(sess, sessCancel) },
+		func(sess *proxy.ActiveSession) { s.svc.UnregisterWebSession(sess) },
+		s.log,
+	)
+}
+
+func (s *Server) handleEventsWebSocket(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+
+	ch, unsub := s.svc.MonitorHub().Subscribe()
+	defer unsub()
+
+	// Send initial snapshot of all device statuses.
+	if snap, err := json.Marshal(map[string]any{
+		"type":      "snapshot",
+		"statuses":  s.svc.MonitorHub().AllStatuses(),
+		"timestamp": time.Now().UTC(),
+	}); err == nil {
+		_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if err := ws.WriteMessage(websocket.TextMessage, snap); err != nil {
+			return
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	pingTicker := time.NewTicker(25 * time.Second)
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-r.Context().Done():
+			return
+		case msg, ok := <-ch:
+			if !ok {
+				return
+			}
+			_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := ws.WriteMessage(websocket.TextMessage, msg); err != nil {
+				return
+			}
+		case <-pingTicker.C:
+			_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	lim := io.LimitReader(r.Body, 1<<20)
+	dec := json.NewDecoder(lim)
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+func decodeJSONOptional(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	defer r.Body.Close()
+	lim := io.LimitReader(r.Body, 1<<20)
+	err := json.NewDecoder(lim).Decode(dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func (s *Server) writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status int, code, msg string, details any) {
+	reqID := r.Header.Get("X-Request-Id")
+	if reqID == "" {
+		reqID = uuid.NewString()[:8]
+	}
+	s.writeJSON(w, status, ErrorResponse{
+		Error: ErrorBody{
+			Code:    code,
+			Message: msg,
+			Details: details,
+		},
+		RequestID: reqID,
+	})
+}
+
+func (s *Server) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	code := classifyErrorCode(err)
+	status := http.StatusInternalServerError
+	var untrusted *security.HostKeyUntrustedError
+	var mismatch *security.HostKeyMismatchError
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, control.ErrControlDenied), errors.Is(err, control.ErrLeaseInvalid):
+		status = http.StatusForbidden
+	case errors.Is(err, control.ErrControlBusy), errors.Is(err, control.ErrHumanPriority),
+		errors.Is(err, vncpkg.ErrVNCNotInstalled), errors.Is(err, vncpkg.ErrPortConflict),
+		errors.As(err, &untrusted), errors.As(err, &mismatch):
+		status = http.StatusConflict
+	case errors.Is(err, context.DeadlineExceeded):
+		status = http.StatusGatewayTimeout
+	default:
+		status = http.StatusBadRequest
+	}
+	var details any
+	if errors.As(err, &untrusted) {
+		details = untrusted
+	} else if errors.As(err, &mismatch) {
+		details = mismatch
+	}
+	s.writeError(w, r, status, code, err.Error(), details)
+}
+
+func classifyErrorCode(err error) string {
+	var untrusted *security.HostKeyUntrustedError
+	var mismatch *security.HostKeyMismatchError
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, storage.ErrNotFound):
+		return "not_found"
+	case errors.As(err, &untrusted):
+		return "host_key_untrusted"
+	case errors.As(err, &mismatch):
+		return "host_key_mismatch"
+	case errors.Is(err, vncpkg.ErrVNCNotInstalled):
+		return "vnc_not_installed"
+	case errors.Is(err, vncpkg.ErrPortConflict):
+		return "vnc_port_conflict"
+	case errors.Is(err, control.ErrControlBusy):
+		return "control_busy"
+	case errors.Is(err, control.ErrHumanPriority):
+		return "human_priority"
+	case errors.Is(err, control.ErrControlDenied):
+		return "control_denied"
+	case errors.Is(err, control.ErrLeaseInvalid):
+		return "lease_invalid"
+	default:
+		return "internal_error"
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

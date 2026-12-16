@@ -1,0 +1,279 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { createApp, nextTick } from 'vue'
+import { api, terminalWsUrl } from '../api/client'
+import App from '../App.vue'
+import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import { useConsoleStore } from '../stores/console'
+import type { DeviceView } from '../types'
+
+vi.mock('@novnc/novnc', () => ({
+  default: class extends EventTarget {
+    disconnect() {}
+  },
+}))
+
+function makeView(id: string, name: string, group = 'SK3', aiMode: 'DISABLED' | 'READ_ONLY' | 'INTERACTIVE' = 'READ_ONLY'): DeviceView {
+  return {
+    device: {
+      id,
+      name,
+      host: `192.168.110.${id.slice(-1)}`,
+      ssh_port: 22,
+      ssh_user: 'anisoprint',
+      auth_type: 'key',
+      ssh_key_path: '',
+      has_credential: false,
+      vnc_port: 5900,
+      x11_display: ':0',
+      xauthority_path: '/home/anisoprint/.Xauthority',
+      use_noxdamage: true,
+      group_name: group,
+      notes: '',
+      sort_order: 0,
+      ai_mode: aiMode,
+      auto_connect: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    status: {
+      device_id: id,
+      reachability: 'ONLINE',
+      ssh_state: 'CONNECTED',
+      vnc_state: 'VNC_READY',
+      stream_state: 'IDLE',
+      control_mode: 'READ_ONLY',
+      summary_status: 'VNC_READY',
+      active_web_streams: 0,
+      has_ai_session: false,
+      updated_at: new Date().toISOString(),
+    },
+  }
+}
+
+describe('console store', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.restoreAllMocks()
+  })
+
+  it('filters devices by group and search query', () => {
+    const store = useConsoleStore()
+    store.devices = [
+      makeView('dev-1', 'SK3-Alpha', 'Lab-A'),
+      makeView('dev-2', 'SK3-Beta', 'Lab-B'),
+      makeView('dev-3', 'Proto-Gamma', 'Lab-A'),
+    ]
+
+    expect(store.filteredDevices).toHaveLength(3)
+    store.selectedGroup = 'Lab-A'
+    expect(store.filteredDevices.map((d) => d.device.id)).toEqual(['dev-1', 'dev-3'])
+
+    store.searchQuery = 'gamma'
+    expect(store.filteredDevices.map((d) => d.device.id)).toEqual(['dev-3'])
+  })
+
+  it('persists theme and grid columns', () => {
+    const store = useConsoleStore()
+    store.setTheme('light')
+    store.setGridCols(3)
+    expect(store.theme).toBe('light')
+    expect(store.gridCols).toBe(3)
+    expect(localStorage.getItem('pc-theme')).toBe('light')
+    expect(localStorage.getItem('pc-grid-cols')).toBe('3')
+  })
+
+  it('keeps preview screens mounted across navigation but removes disconnected streams', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    vi.spyOn(store, 'refreshDevices').mockResolvedValue()
+    vi.spyOn(store, 'startEvents').mockImplementation(() => {})
+    store.devices = [makeView('dev-1', 'SK3-01'), makeView('dev-2', 'SK3-02')]
+    store.desiredStreams = { 'dev-1': true, 'dev-2': true }
+    const host = document.createElement('div')
+    const app = createApp(App).use(pinia)
+    app.mount(host)
+    try {
+      const screens = host.querySelectorAll('.vnc-stage')
+      expect(screens).toHaveLength(2)
+      store.nav = 'devices'
+      await nextTick()
+      expect(host.contains(screens[0])).toBe(true)
+      store.desiredStreams['dev-2'] = false
+      store.nav = 'overview'
+      await nextTick()
+      expect(host.querySelector('.vnc-stage')).toBe(screens[0])
+      expect(host.querySelectorAll('.vnc-stage')).toHaveLength(1)
+    } finally {
+      app.unmount()
+    }
+  })
+
+  it('tracks unmanaged discovered devices and offline counts', () => {
+    const store = useConsoleStore()
+    const v1 = makeView('dev-1', 'SK3-1')
+    v1.status.reachability = 'OFFLINE'
+    store.devices = [v1]
+    store.discoveredDevices = [
+      {
+        discovery_id: 'mdns:sk3-new',
+        service_name: 'sk3-new',
+        hostname: 'sk3-new',
+        primary_ip: '192.168.110.201',
+        ipv4_addresses: ['192.168.110.201'],
+        ipv6_addresses: [],
+        port: 7125,
+        discovery_source: 'moonraker_mdns',
+        moonraker_reachable: true,
+        moonraker_auth_required: false,
+        discovery_state: 'DISCOVERED',
+        network_state: 'ONLINE',
+        identity_conflict: false,
+        ttl: 120,
+        first_seen: new Date().toISOString(),
+        last_seen: new Date().toISOString(),
+      },
+      {
+        discovery_id: 'mdns:sk3-1',
+        service_name: 'sk3-1',
+        hostname: 'sk3-1',
+        primary_ip: '192.168.110.1',
+        ipv4_addresses: ['192.168.110.1'],
+        ipv6_addresses: [],
+        port: 7125,
+        discovery_source: 'moonraker_mdns',
+        moonraker_reachable: true,
+        moonraker_auth_required: false,
+        discovery_state: 'DISCOVERED',
+        network_state: 'ONLINE',
+        managed_device_id: 'dev-1',
+        identity_conflict: false,
+        ttl: 120,
+        first_seen: new Date().toISOString(),
+        last_seen: new Date().toISOString(),
+      },
+    ]
+
+    expect(store.offlineCount).toBe(1)
+    expect(store.unmanagedDiscovered.map((d) => d.discovery_id)).toEqual(['mdns:sk3-new'])
+  })
+
+  it('auto-restores remembered streams unless manually disconnected', () => {
+    const store1 = useConsoleStore()
+    const v1 = makeView('dev-1', 'SK3-01')
+    v1.device.auto_connect = false
+    store1.devices = [v1]
+    store1.openDeviceControl('dev-1')
+    expect(localStorage.getItem('pc-remembered-streams')).toContain('dev-1')
+
+    // Simulate reload into a fresh Pinia store: VNC_READY auto-enables desiredStreams
+    setActivePinia(createPinia())
+    const store2 = useConsoleStore()
+    store2.devices = [makeView('dev-1', 'SK3-01')]
+    store2.applyStatus({ ...v1.status, vnc_state: 'VNC_READY', summary_status: 'VNC_READY' })
+    expect(store2.desiredStreams['dev-1']).toBe(true)
+
+    // Manual disconnect suppresses auto-stream until reconnected
+    store2.disconnectStream('dev-1')
+    expect(store2.desiredStreams['dev-1']).toBe(false)
+    expect(store2.isManualDisconnected('dev-1')).toBe(true)
+    expect(store2.isAutoStreamTarget(store2.devices[0])).toBe(false)
+    store2.applyStatus({ ...v1.status, vnc_state: 'VNC_READY', summary_status: 'VNC_READY' })
+    expect(store2.desiredStreams['dev-1']).toBe(false)
+  })
+
+  it('syncs control lease status immediately on acquire and release', async () => {
+    const store = useConsoleStore()
+    store.devices = [makeView('dev-1', 'SK3-01')]
+    vi.spyOn(api, 'acquireControl').mockResolvedValue({
+      lease: {
+        lease_id: 'lease-123',
+        owner_type: 'web',
+        client_id: 'web-operator',
+        acquired_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60000).toISOString(),
+      },
+    })
+    vi.spyOn(api, 'releaseControl').mockResolvedValue({ released: true })
+
+    await store.acquireControl('dev-1')
+    expect(store.heldLeases['dev-1']).toBe('lease-123')
+    expect(store.devices[0].status.control_mode).toBe('WEB_CONTROL')
+    expect(store.devices[0].status.control_lease?.lease_id).toBe('lease-123')
+
+    await store.releaseControl('dev-1')
+    expect(store.heldLeases['dev-1']).toBeUndefined()
+    expect(store.devices[0].status.control_mode).toBe('READ_ONLY')
+  })
+
+  it('builds terminal WebSocket URL and streams command output with history', async () => {
+    expect(terminalWsUrl('dev-1', 'web-abc')).toMatch(/\/ws\/v1\/devices\/dev-1\/terminal\?session_id=web-abc$/)
+
+    const sent: string[] = []
+    let latestSocket: any = null
+    class MockWebSocket {
+      static OPEN = 1
+      static CONNECTING = 0
+      readyState = 1
+      onmessage: ((ev: MessageEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: (() => void) | null = null
+      constructor(public url: string) {
+        latestSocket = this
+      }
+      send(data: string) {
+        sent.push(data)
+      }
+      close() {
+        this.readyState = 3
+      }
+    }
+    vi.stubGlobal('WebSocket', MockWebSocket)
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const view = makeView('dev-term', 'SK3-Term')
+    const app = createApp(DeviceTerminalPanel, { devView: view, sessionId: 'tab-1' })
+    app.use(pinia)
+    app.mount(host)
+
+    latestSocket.onmessage({
+      data: JSON.stringify({ type: 'init', cwd: '/home/anisoprint', ssh_user: 'anisoprint', host: '192.168.110.1' }),
+    })
+    await nextTick()
+
+    const input = host.querySelector('.term-input') as HTMLInputElement
+    expect(input.disabled).toBe(false)
+    expect(host.querySelector('.term-cwd-prompt')?.textContent).toContain('~ $')
+
+    input.value = 'cd /var/log'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+
+    expect(sent).toHaveLength(1)
+    const req = JSON.parse(sent[0])
+    expect(req.type).toBe('exec')
+    expect(req.command).toBe('cd /var/log')
+
+    latestSocket.onmessage({ data: JSON.stringify({ type: 'start', id: req.id, command: 'cd /var/log', cwd: '/home/anisoprint' }) })
+    latestSocket.onmessage({ data: JSON.stringify({ type: 'output', id: req.id, stream: 'stdout', line: 'ok' }) })
+    latestSocket.onmessage({ data: JSON.stringify({ type: 'exit', id: req.id, exit_code: 0, cwd: '/var/log', duration_ms: 12 }) })
+    await nextTick()
+
+    expect(host.querySelector('.term-cwd-prompt')?.textContent).toContain('/var/log $')
+    expect(host.textContent).toContain('exit 0 · 12ms')
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await nextTick()
+    expect(input.value).toBe('cd /var/log')
+
+    app.unmount()
+    host.remove()
+    vi.unstubAllGlobals()
+  })
+})

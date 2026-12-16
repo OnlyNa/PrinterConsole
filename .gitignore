@@ -1,0 +1,18 @@
+# Build outputs
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Node / Frontend
+node_modules/
+
+# Test and coverage files
+*.test
+*.out
+coverage.txt
+
+# OS / Editor
+.DS_Store
+Thumbs.db

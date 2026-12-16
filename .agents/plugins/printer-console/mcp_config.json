@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "printer-console": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer 2wV70_67OkidfpiULq860H81KuDw3EtK"
+      }
+    }
+  }
+}

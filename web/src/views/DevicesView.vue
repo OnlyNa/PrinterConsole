@@ -1,0 +1,139 @@
+<script setup lang="ts">
+import { h, ref } from 'vue'
+import { NButton, NDataTable, NPopconfirm, NSpace, NTag, useMessage } from 'naive-ui'
+import type { DataTableColumns } from 'naive-ui'
+import { useConsoleStore } from '../stores/console'
+import type { Device, DeviceView } from '../types'
+
+const emit = defineEmits<{
+  (e: 'add'): void
+  (e: 'edit', dev: Device): void
+}>()
+
+const store = useConsoleStore()
+const message = useMessage()
+const testingId = ref<string | null>(null)
+
+async function handleTest(v: DeviceView) {
+  testingId.value = v.device.id
+  try {
+    const res = await store.testDevice(v.device.id)
+    if (res.ok) {
+      message.success(`${v.device.name} 测试通过 (${res.status.summary_status})`)
+    } else {
+      message.warning(`${v.device.name}: ${res.error || res.status.last_error}`)
+    }
+  } catch (err: any) {
+    message.error(err?.message || '测试失败')
+  } finally {
+    testingId.value = null
+  }
+}
+
+async function handleConnect(v: DeviceView) {
+  try {
+    await store.connectStream(v.device.id)
+    store.openDeviceControl(v.device.id)
+  } catch (err: any) {
+    message.error(err?.message || '连接失败')
+  }
+}
+
+async function handleDelete(v: DeviceView) {
+  await store.deleteDevice(v.device.id)
+  message.success(`已删除 ${v.device.name}`)
+}
+
+const columns: DataTableColumns<DeviceView> = [
+  { title: '名称', key: 'name', render: (r) => r.device.name, width: 150 },
+  {
+    title: '主机 / SSH',
+    key: 'host',
+    width: 195,
+    render: (r) => `${r.device.ssh_user}@${r.device.host}:${r.device.ssh_port}`,
+  },
+  { title: 'MAC', key: 'mac', width: 145, render: (r) => r.device.mac_address || '-' },
+  { title: '分组', key: 'group', render: (r) => r.device.group_name, width: 105 },
+  {
+    title: 'AI 权限',
+    key: 'ai_mode',
+    width: 115,
+    render: (r) => {
+      const typeMap: Record<string, 'default' | 'info' | 'warning' | 'error'> = {
+        DISABLED: 'error',
+        READ_ONLY: 'info',
+        INTERACTIVE: 'warning',
+      }
+      return h(NTag, { size: 'small', type: typeMap[r.device.ai_mode] || 'default', bordered: false }, () => r.device.ai_mode)
+    },
+  },
+  {
+    title: '状态',
+    key: 'status',
+    width: 140,
+    render: (r) => h(NTag, { size: 'small', bordered: false }, () => r.status.summary_status),
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 310,
+    render: (r) =>
+      h(NSpace, { size: 'small' }, () => [
+        h(
+          NButton,
+          { size: 'tiny', secondary: true, loading: testingId.value === r.device.id, onClick: () => handleTest(r) },
+          () => '测试',
+        ),
+        h(NButton, { size: 'tiny', type: 'primary', secondary: true, onClick: () => handleConnect(r) }, () => '连接控制'),
+        h(
+          NButton,
+          {
+            size: 'tiny',
+            quaternary: true,
+            onClick: () => {
+              store.logDrawerDeviceId = r.device.id
+            },
+          },
+          () => '导出日志',
+        ),
+        h(NButton, { size: 'tiny', quaternary: true, onClick: () => emit('edit', r.device) }, () => '编辑'),
+        h(
+          NPopconfirm,
+          { onPositiveClick: () => handleDelete(r) },
+          {
+            default: () => `确定删除 ${r.device.name} 吗？会立即断开相关连接。`,
+            trigger: () => h(NButton, { size: 'tiny', type: 'error', quaternary: true }, () => '删除'),
+          },
+        ),
+      ]),
+  },
+]
+</script>
+
+<template>
+  <div class="devices-view">
+    <div class="view-head">
+      <h3>设备与日志管理 ({{ store.filteredDevices.length }})</h3>
+      <NButton type="primary" size="small" @click="emit('add')">+ 添加设备</NButton>
+    </div>
+    <NDataTable :columns="columns" :data="store.filteredDevices" size="small" :pagination="{ pageSize: 20 }" />
+  </div>
+</template>
+
+<style scoped>
+.devices-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.view-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+</style>

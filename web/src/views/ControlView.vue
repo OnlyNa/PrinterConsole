@@ -1,0 +1,621 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NPopover, NSlider, useMessage } from 'naive-ui'
+import { downloadFileWithProgress } from '../api/client'
+import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import VncScreen from '../components/VncScreen.vue'
+import { useConsoleStore } from '../stores/console'
+
+const store = useConsoleStore()
+const message = useMessage()
+
+const containerRef = ref<HTMLElement | null>(null)
+const vncRef = ref<InstanceType<typeof VncScreen> | null>(null)
+const scaleViewport = ref(true)
+const qualityLevel = ref(6)
+const compressionLevel = ref(2)
+const streamState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle')
+const streamDetail = ref('')
+const dims = ref<{ w: number; h: number } | null>(null)
+const acquiring = ref(false)
+const isFullscreen = ref(false)
+const terminalOpen = ref(false)
+const savedWidth = Number(localStorage.getItem('pc-terminal-width'))
+const terminalWidth = ref(savedWidth >= 320 && savedWidth <= 680 ? savedWidth : 440)
+const resizingTerminal = ref(false)
+
+const devView = computed(() => store.activeControlDevice)
+
+const hasMyControl = computed(() => {
+  if (!devView.value) return false
+  const myLease = store.heldLeases[devView.value.device.id]
+  return (
+    !!myLease &&
+    devView.value.status.control_mode === 'WEB_CONTROL' &&
+    devView.value.status.control_lease?.lease_id === myLease
+  )
+})
+
+const isAIControlling = computed(() => devView.value?.status.control_mode === 'AI_CONTROL')
+const isOtherWebControlling = computed(
+  () => devView.value?.status.control_mode === 'WEB_CONTROL' && !hasMyControl.value,
+)
+
+async function ensureAutoControl() {
+  if (!devView.value || acquiring.value) return
+  if (hasMyControl.value || isAIControlling.value || isOtherWebControlling.value) return
+  acquiring.value = true
+  try {
+    await store.acquireControl(devView.value.device.id, false)
+  } catch {
+    // Conflict (occupied by AI or another tab) surfaces via status badge + takeover button.
+  } finally {
+    acquiring.value = false
+  }
+}
+
+function handleStreamState(
+  s: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error',
+  d?: string,
+) {
+  streamState.value = s
+  streamDetail.value = d || ''
+  if (s === 'connected') {
+    ensureAutoControl()
+  }
+}
+
+async function handleTakeover() {
+  if (!devView.value) return
+  acquiring.value = true
+  try {
+    await store.acquireControl(devView.value.device.id, true)
+    message.success('已开启直接触控操作权限')
+  } catch (err: any) {
+    message.error(err?.message || '获取控制权失败')
+  } finally {
+    acquiring.value = false
+  }
+}
+
+async function handleSaveScreenshot() {
+  if (!devView.value) return
+  const dataUrl = vncRef.value?.capturePngDataUrl()
+  if (dataUrl) {
+    const a = document.createElement('a')
+    a.href = dataUrl
+    a.download = `${devView.value.device.name}-${Date.now()}.png`
+    a.click()
+    return
+  }
+  try {
+    await downloadFileWithProgress(
+      `/api/v1/devices/${encodeURIComponent(devView.value.device.id)}/screen/screenshot?download=1`,
+      `${devView.value.device.name}.png`,
+    )
+    message.success('已保存屏幕截图')
+  } catch (err: any) {
+    message.error(err?.message || '保存截图失败')
+  }
+}
+
+function toggleFullscreen() {
+  if (!containerRef.value) return
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {})
+  } else {
+    containerRef.value.requestFullscreen().catch(() => {})
+  }
+}
+
+function syncFullscreen() {
+  isFullscreen.value = document.fullscreenElement === containerRef.value
+}
+
+function startResizeTerminal(ev: PointerEvent) {
+  ev.preventDefault()
+  resizingTerminal.value = true
+  const startX = ev.clientX
+  const startWidth = terminalWidth.value
+
+  function onMove(moveEv: PointerEvent) {
+    const delta = startX - moveEv.clientX
+    const maxAllowed = Math.min(680, Math.max(360, window.innerWidth - 360))
+    const next = Math.max(320, Math.min(maxAllowed, startWidth + delta))
+    terminalWidth.value = next
+  }
+
+  function onUp() {
+    resizingTerminal.value = false
+    localStorage.setItem('pc-terminal-width', String(terminalWidth.value))
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
+
+function handleBeforeUnload() {
+  if (devView.value && hasMyControl.value) {
+    navigator.sendBeacon(
+      `/api/v1/devices/${encodeURIComponent(devView.value.device.id)}/control/release`,
+      new Blob(
+        [JSON.stringify({ session_id: store.tabSessionId, lease_id: store.heldLeases[devView.value.device.id] || '' })],
+        { type: 'application/json' },
+      ),
+    )
+  }
+}
+
+watch(
+  () => devView.value?.device.id,
+  () => {
+    ensureAutoControl()
+  },
+)
+
+onMounted(() => {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+  document.addEventListener('fullscreenchange', syncFullscreen)
+  ensureAutoControl()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+  if (devView.value && hasMyControl.value) {
+    store.releaseControl(devView.value.device.id).catch(() => {})
+  }
+})
+</script>
+
+<template>
+  <div v-if="devView" ref="containerRef" class="control-view">
+    <header class="control-toolbar">
+      <div class="ctrl-left">
+        <button type="button" class="back-pill" @click="store.closeDeviceControl()">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          <span>返回总览</span>
+        </button>
+
+        <div class="ctrl-identity">
+          <span class="ctrl-name">{{ devView.device.name }}</span>
+          <span class="ctrl-meta mono">{{ devView.device.host }}</span>
+          <span v-if="dims" class="ctrl-dims mono">{{ dims.w }}×{{ dims.h }}</span>
+        </div>
+
+        <span v-if="hasMyControl" class="lease-pill active">
+          <span class="lease-dot" />
+          直接触控已开启
+        </span>
+        <span v-else-if="acquiring" class="lease-pill pending">
+          <span class="lease-dot" />
+          正在开启控制...
+        </span>
+        <template v-else-if="isAIControlling">
+          <span class="lease-pill warn">
+            <span class="lease-dot" />
+            AI 控制中 ({{ devView.status.control_lease?.client_id }})
+          </span>
+          <button type="button" class="takeover-pill" @click="handleTakeover">人工接管</button>
+        </template>
+        <template v-else-if="isOtherWebControlling">
+          <span class="lease-pill info">
+            <span class="lease-dot" />
+            其他窗口控制中
+          </span>
+          <button type="button" class="takeover-pill" @click="handleTakeover">接管控制</button>
+        </template>
+        <template v-else>
+          <span class="lease-pill muted">
+            <span class="lease-dot" />
+            只读观察
+          </span>
+          <button type="button" class="enable-ctrl-pill" @click="handleTakeover">开启控制</button>
+        </template>
+      </div>
+
+      <div class="ctrl-right">
+        <div class="ctrl-dock">
+          <button
+            type="button"
+            class="dock-item"
+            :class="{ 'is-active': scaleViewport }"
+            @click="scaleViewport = !scaleViewport"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+            </svg>
+            <span>{{ scaleViewport ? '自适应' : '原始 1:1' }}</span>
+          </button>
+
+          <span class="dock-sep" />
+
+          <NPopover trigger="click" placement="bottom">
+            <template #trigger>
+              <button type="button" class="dock-item">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14" />
+                  <line x1="4" y1="10" x2="4" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12" y2="3" />
+                  <line x1="20" y1="21" x2="20" y2="16" />
+                  <line x1="20" y1="12" x2="20" y2="3" />
+                  <line x1="1" y1="14" x2="7" y2="14" />
+                  <line x1="9" y1="8" x2="15" y2="8" />
+                  <line x1="17" y1="16" x2="23" y2="16" />
+                </svg>
+                <span>画质 {{ qualityLevel }}</span>
+              </button>
+            </template>
+            <div style="width: 220px; padding: 6px 4px">
+              <div style="font-size: 12px; margin-bottom: 4px">画质等级 (0-9): {{ qualityLevel }}</div>
+              <NSlider v-model:value="qualityLevel" :min="0" :max="9" :step="1" />
+              <div style="font-size: 12px; margin: 10px 0 4px">压缩等级 (0-9): {{ compressionLevel }}</div>
+              <NSlider v-model:value="compressionLevel" :min="0" :max="9" :step="1" />
+            </div>
+          </NPopover>
+
+          <span class="dock-sep" />
+
+          <button type="button" class="dock-item" @click="vncRef?.connectNow()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+            <span>重连</span>
+          </button>
+        </div>
+
+        <div class="ctrl-dock">
+          <button
+            type="button"
+            class="dock-item"
+            :class="{ 'is-active': terminalOpen }"
+            @click="terminalOpen = !terminalOpen"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5" />
+              <line x1="12" y1="19" x2="20" y2="19" />
+            </svg>
+            <span>命令行</span>
+          </button>
+
+          <span class="dock-sep" />
+
+          <button type="button" class="dock-item" @click="store.logDrawerDeviceId = devView.device.id">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="16" y1="13" x2="8" y2="13" />
+              <line x1="16" y1="17" x2="8" y2="17" />
+            </svg>
+            <span>日志</span>
+          </button>
+
+          <span class="dock-sep" />
+
+          <button type="button" class="dock-item" @click="handleSaveScreenshot">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+            <span>截图</span>
+          </button>
+
+          <span class="dock-sep" />
+
+          <button type="button" class="dock-item" :class="{ 'is-active': isFullscreen }" @click="toggleFullscreen">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
+            <span>{{ isFullscreen ? '退出' : '全屏' }}</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="control-body" :class="{ 'is-resizing': resizingTerminal }">
+      <div class="control-stage">
+        <VncScreen
+          ref="vncRef"
+          :device-id="devView.device.id"
+          :session-id="store.tabSessionId"
+          :active="true"
+          :view-only="!hasMyControl"
+          :scale-viewport="scaleViewport"
+          :quality-level="qualityLevel"
+          :compression-level="compressionLevel"
+          @state="handleStreamState"
+          @dimensions="(w, h) => (dims = { w, h })"
+        />
+        <div v-if="streamState !== 'connected'" class="stage-banner">
+          <span>{{ streamState === 'connecting' ? '正在建立 SSH VNC 画面通道...' : streamDetail || streamState }}</span>
+        </div>
+      </div>
+
+      <template v-if="terminalOpen">
+        <div
+          class="split-handle"
+          role="separator"
+          aria-orientation="vertical"
+          title="拖拽调整命令行面板宽度"
+          @pointerdown="startResizeTerminal"
+        />
+        <div class="terminal-pane" :style="{ '--term-width': `${terminalWidth}px` }">
+          <DeviceTerminalPanel
+            :dev-view="devView"
+            :session-id="store.tabSessionId"
+            @close="terminalOpen = false"
+          />
+        </div>
+      </template>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.control-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  gap: 10px;
+  background: var(--pc-bg);
+}
+
+.control-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--pc-border);
+  border-radius: 10px;
+  background: var(--pc-surface);
+}
+
+.ctrl-left,
+.ctrl-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.back-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  color: var(--pc-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.back-pill:hover {
+  background: var(--pc-hover);
+  border-color: var(--pc-border-strong);
+}
+
+.ctrl-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 4px;
+}
+.ctrl-name {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--pc-text);
+}
+.ctrl-meta,
+.ctrl-dims {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+
+.lease-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--pc-border);
+}
+.lease-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.lease-pill.active {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--pc-green);
+}
+.lease-pill.pending,
+.lease-pill.warn {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.3);
+  color: var(--pc-amber);
+}
+.lease-pill.info {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.3);
+  color: #38bdf8;
+}
+.lease-pill.muted {
+  background: var(--pc-surface-alt);
+  color: var(--pc-muted);
+}
+
+.takeover-pill {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.16);
+  color: var(--pc-red);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.takeover-pill:hover {
+  background: rgba(248, 113, 113, 0.24);
+}
+
+.enable-ctrl-pill {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--pc-green);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ctrl-dock {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  gap: 2px;
+}
+
+.dock-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pc-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.dock-item:hover {
+  background: var(--pc-hover);
+  color: var(--pc-text);
+}
+.dock-item.is-active {
+  background: var(--pc-surface);
+  color: var(--pc-green);
+}
+
+.dock-sep {
+  width: 1px;
+  height: 13px;
+  background: var(--pc-border);
+}
+
+.control-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  gap: 0;
+}
+.control-body.is-resizing {
+  user-select: none;
+}
+.control-body.is-resizing .control-stage {
+  pointer-events: none;
+}
+
+.control-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--pc-border);
+  background: #0a0c10;
+}
+
+.split-handle {
+  flex-shrink: 0;
+  width: 10px;
+  cursor: col-resize;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.split-handle::after {
+  content: '';
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--pc-border);
+  transition: background 0.15s ease;
+}
+.split-handle:hover::after,
+.control-body.is-resizing .split-handle::after {
+  background: var(--pc-border-strong);
+}
+
+.terminal-pane {
+  flex-shrink: 0;
+  width: var(--term-width, 440px);
+  min-width: 300px;
+  max-width: 680px;
+  min-height: 0;
+  height: 100%;
+}
+
+@media (max-width: 900px) {
+  .control-body {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .split-handle {
+    display: none;
+  }
+  .terminal-pane {
+    width: 100%;
+    max-width: none;
+    height: 45%;
+    min-height: 240px;
+  }
+}
+
+.stage-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-border-strong);
+  color: var(--pc-text);
+  font-size: 12px;
+}
+</style>

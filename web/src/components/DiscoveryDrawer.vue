@@ -1,0 +1,278 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { NAlert, NButton, NCheckbox, NDrawer, NDrawerContent, NEmpty, NInput, NSpace, NTag, useMessage } from 'naive-ui'
+import { useConsoleStore } from '../stores/console'
+import type { DiscoveredDeviceRecord } from '../types'
+
+const emit = defineEmits<{ (e: 'open-subnet-scan'): void }>()
+
+const store = useConsoleStore()
+const message = useMessage()
+const filterQuery = ref('')
+const selectedIds = ref<string[]>([])
+const importingBatch = ref(false)
+
+const visibleItems = computed(() => {
+  const q = filterQuery.value.trim().toLowerCase()
+  return store.discoveredDevices.filter((d) => {
+    if (d.managed_device_id) return false
+    if (!q) return true
+    return (
+      d.service_name.toLowerCase().includes(q) ||
+      d.hostname.toLowerCase().includes(q) ||
+      d.primary_ip.toLowerCase().includes(q) ||
+      (d.mac_address || '').toLowerCase().includes(q)
+    )
+  })
+})
+
+function toggleSelect(id: string, checked: boolean) {
+  if (checked) {
+    if (!selectedIds.value.includes(id)) selectedIds.value.push(id)
+  } else {
+    selectedIds.value = selectedIds.value.filter((x) => x !== id)
+  }
+}
+
+function toggleSelectAll() {
+  const visible = visibleItems.value.map((d) => d.discovery_id)
+  const allSelected = visible.length > 0 && visible.every((id) => selectedIds.value.includes(id))
+  if (allSelected) {
+    selectedIds.value = selectedIds.value.filter((id) => !visible.includes(id))
+  } else {
+    const merged = new Set([...selectedIds.value, ...visible])
+    selectedIds.value = Array.from(merged)
+  }
+}
+
+async function addOne(rec: DiscoveredDeviceRecord, connectAfter: boolean) {
+  try {
+    const view = await store.authorizeDiscovered(rec.discovery_id)
+    selectedIds.value = selectedIds.value.filter((id) => id !== rec.discovery_id)
+    message.success(`已添加 ${view.device.name} (${view.device.host})`)
+    if (connectAfter) {
+      await store.connectStream(view.device.id).catch(() => {})
+    }
+  } catch (err: any) {
+    message.error(err?.message || '添加设备失败')
+  }
+}
+
+async function addBatch() {
+  if (selectedIds.value.length === 0) return
+  importingBatch.value = true
+  let count = 0
+  try {
+    for (const id of [...selectedIds.value]) {
+      await store.authorizeDiscovered(id)
+      count++
+    }
+    selectedIds.value = []
+    message.success(`已批量导入 ${count} 台打印机（自动继承全局默认凭据）`)
+  } catch (err: any) {
+    message.error(err?.message || '批量导入失败')
+  } finally {
+    importingBatch.value = false
+  }
+}
+</script>
+
+<template>
+  <NDrawer v-model:show="store.discoveryDrawerOpen" :width="580" placement="right">
+    <NDrawerContent closable>
+      <template #header>
+        <div class="drawer-head-wrap">
+          <div class="drawer-title">局域网新发现打印机 · Moonraker ZeroConf</div>
+          <div class="drawer-sub">
+            添加时自动继承全局默认账户密码；已屏蔽无意义的克隆镜像 UUID 提示
+          </div>
+        </div>
+      </template>
+
+      <div class="drawer-body">
+        <NAlert v-if="store.discoveryStatus?.warning" type="warning" size="small" :bordered="false">
+          {{ store.discoveryStatus.warning }}
+        </NAlert>
+
+        <div class="drawer-toolbar">
+          <NInput
+            v-model:value="filterQuery"
+            size="small"
+            clearable
+            placeholder="搜索实例名 / IP / MAC..."
+            style="flex: 1; min-width: 180px"
+          />
+          <NSpace size="small">
+            <NButton size="small" secondary :loading="store.discoveryRefreshing" @click="store.triggerMoonrakerRefresh()">
+              刷新探测
+            </NButton>
+            <NButton size="small" quaternary @click="emit('open-subnet-scan')">网段兜底扫描</NButton>
+          </NSpace>
+        </div>
+
+        <div class="batch-row">
+          <span class="muted">
+            待导入 {{ visibleItems.length }} 台
+            <template v-if="store.discoveryStatus?.active_interfaces?.length">
+              · 网卡 {{ store.discoveryStatus.active_interfaces.join(', ') }}
+            </template>
+          </span>
+          <NSpace size="small">
+            <NButton size="tiny" quaternary @click="toggleSelectAll">全选 / 反选</NButton>
+            <NButton
+              size="tiny"
+              type="primary"
+              :disabled="selectedIds.length === 0"
+              :loading="importingBatch"
+              @click="addBatch"
+            >
+              批量添加 ({{ selectedIds.length }})
+            </NButton>
+          </NSpace>
+        </div>
+
+        <div v-if="visibleItems.length === 0" class="empty-box">
+          <NEmpty description="暂无未添加的局域网打印机">
+            <template #extra>
+              <NButton size="small" secondary @click="store.triggerMoonrakerRefresh()">再次探测</NButton>
+            </template>
+          </NEmpty>
+        </div>
+
+        <div v-else class="disc-list">
+          <div v-for="rec in visibleItems" :key="rec.discovery_id" class="disc-item">
+            <div class="disc-left">
+              <NCheckbox
+                :checked="selectedIds.includes(rec.discovery_id)"
+                @update:checked="(v: boolean) => toggleSelect(rec.discovery_id, v)"
+              />
+              <div class="disc-meta">
+                <div class="disc-name-row">
+                  <span class="dot" :class="rec.network_state === 'ONLINE' ? 'dot-ok' : 'dot-err'" />
+                  <span class="disc-name">{{ rec.service_name || rec.hostname }}</span>
+                  <NTag v-if="rec.moonraker_auth_required" size="tiny" type="warning" :bordered="false">需认证</NTag>
+                  <NTag v-if="rec.identity_conflict" size="tiny" type="error" :bordered="false" :title="rec.conflict_reason">
+                    身份冲突
+                  </NTag>
+                </div>
+                <div class="disc-sub mono">
+                  <span>{{ rec.primary_ip }}:{{ rec.port }}</span>
+                  <span v-if="rec.mac_address">MAC {{ rec.mac_address }}</span>
+                  <span v-if="rec.interface_name">{{ rec.interface_name }}</span>
+                </div>
+              </div>
+            </div>
+
+            <NSpace size="small" style="flex-shrink: 0">
+              <NButton size="tiny" secondary @click="addOne(rec, false)">添加</NButton>
+              <NButton size="tiny" type="primary" @click="addOne(rec, true)">添加并连屏</NButton>
+            </NSpace>
+          </div>
+        </div>
+      </div>
+    </NDrawerContent>
+  </NDrawer>
+</template>
+
+<style scoped>
+.drawer-head-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.drawer-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.drawer-sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--pc-muted);
+}
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.drawer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.batch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--pc-surface-alt);
+  border: 1px solid var(--pc-border);
+  font-size: 12px;
+}
+.muted {
+  color: var(--pc-muted);
+}
+.empty-box {
+  padding: 28px 0;
+}
+.disc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.disc-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-border);
+}
+.disc-item:hover {
+  border-color: var(--pc-border-strong);
+}
+.disc-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.disc-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.disc-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dot-ok {
+  background: var(--pc-green);
+}
+.dot-err {
+  background: var(--pc-red);
+}
+.disc-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+.disc-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--pc-muted);
+}
+</style>

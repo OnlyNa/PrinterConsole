@@ -1,0 +1,934 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import {
+  NButton,
+  NCheckbox,
+  NCode,
+  NInput,
+  NInputNumber,
+  NModal,
+  NSelect,
+  NSpace,
+  NSwitch,
+  NTag,
+  useMessage,
+} from 'naive-ui'
+import { api } from '../api/client'
+import { useConsoleStore } from '../stores/console'
+import type {
+  AuthType,
+  DefaultCredentialsConfig,
+  DiscoveryConfig,
+  KnownHostRecord,
+  MCPInfo,
+  NetworkInterfaceInfo,
+} from '../types'
+
+type SettingsTab = 'all' | 'mcp' | 'credentials' | 'discovery' | 'known_hosts'
+
+const store = useConsoleStore()
+const message = useMessage()
+const activeTab = ref<SettingsTab>('all')
+
+const mcpInfo = ref<MCPInfo | null>(null)
+const knownHosts = ref<KnownHostRecord[]>([])
+const discConfig = ref<DiscoveryConfig | null>(null)
+const credConfig = ref<DefaultCredentialsConfig | null>(null)
+const credPassword = ref('')
+const applyCredToExisting = ref(true)
+const savingCred = ref(false)
+const interfaces = ref<NetworkInterfaceInfo[]>([])
+const savingDisc = ref(false)
+const savingMcp = ref(false)
+const showToken = ref(false)
+const mcpMode = ref<'http' | 'stdio'>('http')
+const showMcpGuide = ref(false)
+
+const tabs: { key: SettingsTab; label: string }[] = [
+  { key: 'all', label: '全部设置' },
+  { key: 'mcp', label: 'AI 与 MCP' },
+  { key: 'credentials', label: '全局默认凭据' },
+  { key: 'discovery', label: '局域网发现' },
+  { key: 'known_hosts', label: 'SSH 主机指纹' },
+]
+
+const authOptions: { label: string; value: AuthType }[] = [
+  { label: '密码认证 (系统加密存储)', value: 'password' },
+  { label: 'SSH 私钥 (~/.ssh/id_ed25519 / id_rsa)', value: 'key' },
+  { label: 'SSH Agent', value: 'agent' },
+]
+
+async function load() {
+  const [m, kh, dc, ifRes, st, cc] = await Promise.all([
+    api.getMcpInfo(),
+    api.listKnownHosts(),
+    api.getDiscoveryConfig(),
+    api.listDiscoveryInterfaces(),
+    api.getDiscoveryStatus(),
+    api.getDefaultCredentials(),
+  ])
+  mcpInfo.value = m
+  knownHosts.value = kh.known_hosts ?? []
+  discConfig.value = dc
+  interfaces.value = ifRes.interfaces ?? []
+  store.discoveryStatus = st
+  credConfig.value = cc
+  store.defaultCredentials = cc
+}
+
+onMounted(load)
+
+const ifaceOptions = computed(() =>
+  interfaces.value
+    .filter((i) => i.up && !i.loopback)
+    .map((i) => ({
+      label: `${i.name} [${i.kind}] ${i.ipv4s.join(', ') || '(无IPv4)'}${i.recommended ? ' ★推荐' : ''}`,
+      value: i.name,
+    })),
+)
+
+async function toggleMcpEnabled(val: boolean) {
+  savingMcp.value = true
+  try {
+    mcpInfo.value = await api.updateMcpEnabled(val)
+    message.success(val ? '已允许 AI 客户端通过 MCP 访问' : '已关闭 AI MCP 访问')
+  } catch (err: any) {
+    message.error(err?.message || '更新 MCP 状态失败')
+  } finally {
+    savingMcp.value = false
+  }
+}
+
+async function saveCredentialsConfig() {
+  if (!credConfig.value) return
+  savingCred.value = true
+  try {
+    const res = await store.saveDefaultCredentials({
+      ssh_port: credConfig.value.ssh_port,
+      ssh_user: credConfig.value.ssh_user,
+      auth_type: credConfig.value.auth_type,
+      ssh_key_path: credConfig.value.ssh_key_path,
+      password: credPassword.value || undefined,
+      vnc_port: credConfig.value.vnc_port,
+      x11_display: credConfig.value.x11_display,
+      xauthority_path: credConfig.value.xauthority_path,
+      use_as_sudo: credConfig.value.use_as_sudo,
+      apply_to_existing: applyCredToExisting.value,
+    })
+    credConfig.value = res
+    credPassword.value = ''
+    message.success('全局默认账户凭据已保存' + (applyCredToExisting.value ? '并同步至现有未自定义密码的设备' : ''))
+  } catch (err: any) {
+    message.error(err?.message || '保存全局凭据失败')
+  } finally {
+    savingCred.value = false
+  }
+}
+
+async function clearSavedDefaultPassword() {
+  if (!credConfig.value) return
+  savingCred.value = true
+  try {
+    const res = await store.saveDefaultCredentials({
+      ssh_port: credConfig.value.ssh_port,
+      ssh_user: credConfig.value.ssh_user,
+      auth_type: credConfig.value.auth_type,
+      ssh_key_path: credConfig.value.ssh_key_path,
+      clear_password: true,
+      vnc_port: credConfig.value.vnc_port,
+      x11_display: credConfig.value.x11_display,
+      xauthority_path: credConfig.value.xauthority_path,
+      use_as_sudo: credConfig.value.use_as_sudo,
+      apply_to_existing: false,
+    })
+    credConfig.value = res
+    credPassword.value = ''
+    message.info('已清除全局默认密码')
+  } finally {
+    savingCred.value = false
+  }
+}
+
+async function saveDiscoveryConfig() {
+  if (!discConfig.value) return
+  savingDisc.value = true
+  try {
+    discConfig.value = await api.updateDiscoveryConfig(discConfig.value)
+    await load()
+    message.success('Moonraker 自动发现配置已保存')
+  } catch (err: any) {
+    message.error(err?.message || '保存配置失败')
+  } finally {
+    savingDisc.value = false
+  }
+}
+
+const maskedToken = computed(() => {
+  if (!mcpInfo.value?.token) return ''
+  if (showToken.value) return mcpInfo.value.token
+  return mcpInfo.value.token.slice(0, 6) + '••••••••••••' + mcpInfo.value.token.slice(-4)
+})
+
+const aiSetupPrompt = computed(() => {
+  const ep = mcpInfo.value?.endpoint || 'http://127.0.0.1:8080/mcp'
+  const tok = mcpInfo.value?.token || '<YOUR_MCP_TOKEN>'
+  return `请将 Printer Console 添加为本机的 MCP 服务器（名称 \`printer-console\`，传输方式 Streamable HTTP，Endpoint：\`${ep}\`，请求头 \`Authorization: Bearer ${tok}\`），写入当前 AI 客户端的 MCP 配置，并说明如何重载使其生效。`
+})
+
+const mcpHttpSnippet = computed(() => {
+  const ep = mcpInfo.value?.endpoint || 'http://127.0.0.1:8080/mcp'
+  const tok = showToken.value ? mcpInfo.value?.token || '<TOKEN>' : '<YOUR_MCP_TOKEN>'
+  return JSON.stringify(
+    {
+      mcpServers: {
+        'printer-console': {
+          url: ep,
+          headers: {
+            Authorization: `Bearer ${tok}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  )
+})
+
+const mcpStdioSnippet = computed(() => {
+  const bin = mcpInfo.value?.adapter_path || 'printer-console-mcp-adapter-windows-amd64.exe'
+  const srv = mcpInfo.value?.server_url || 'http://127.0.0.1:8080'
+  const tok = showToken.value ? mcpInfo.value?.token || '<TOKEN>' : '<YOUR_MCP_TOKEN>'
+  return `"${bin}" --server ${srv} --token ${tok}`
+})
+
+function copyText(val: string, label: string) {
+  navigator.clipboard.writeText(val).then(() => message.success(`已复制${label}`))
+}
+
+async function removeKnownHost(hostPort: string) {
+  await api.deleteKnownHost(hostPort)
+  knownHosts.value = knownHosts.value.filter((h) => h.host_port !== hostPort)
+  message.info(`已移除 ${hostPort} 的信任记录`)
+}
+
+function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
+  return activeTab.value === 'all' || activeTab.value === tab
+}
+</script>
+
+<template>
+  <div class="settings-view">
+    <!-- Category Switch Bar -->
+    <div class="settings-nav-bar">
+      <div class="seg-tabs">
+        <button
+          v-for="t in tabs"
+          :key="t.key"
+          class="seg-tab"
+          :class="{ active: activeTab === t.key }"
+          @click="activeTab = t.key"
+        >
+          {{ t.label }}
+          <span v-if="t.key === 'known_hosts' && knownHosts.length" class="seg-count">{{ knownHosts.length }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Section 1: AI / MCP -->
+    <section v-if="showSection('mcp')" class="setting-section">
+      <div class="section-head">
+        <span class="section-heading">AI 访问 (MCP)</span>
+        <span class="section-sub">控制本地 AI 客户端的只读观察与交互接入权限</span>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">允许 AI 客户端访问</div>
+            <div class="row-desc">
+              本机的 AI 客户端可通过 MCP 查看打印机发现列表、屏幕截图与导出诊断日志。新设备默认仅授予只读权限（<code>READ_ONLY</code>），人工接管控制租约永远优先。
+            </div>
+          </div>
+          <div class="row-control">
+            <NButton size="small" secondary @click="showMcpGuide = true">使用说明</NButton>
+            <div class="switch-wrap">
+              <NSwitch
+                v-if="mcpInfo"
+                :value="mcpInfo.enabled"
+                :loading="savingMcp"
+                @update:value="toggleMcpEnabled"
+              />
+              <span class="switch-state" :class="{ on: mcpInfo?.enabled }">
+                {{ mcpInfo?.enabled ? '已开启' : '已关闭' }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="mcpInfo" class="setting-row">
+          <div class="row-text">
+            <div class="row-title">访问状态</div>
+            <div class="row-desc mono">
+              {{
+                mcpInfo.enabled
+                  ? `已监听 ${mcpInfo.endpoint} · 已管理设备 ${store.devices.length} 台`
+                  : '未开启，外部 AI 客户端无法连接 MCP'
+              }}
+            </div>
+          </div>
+          <div class="row-control">
+            <NTag size="small" :type="mcpInfo.enabled ? 'success' : 'default'" :bordered="false">
+              {{ mcpInfo.enabled ? '运行中' : '已关闭' }}
+            </NTag>
+          </div>
+        </div>
+
+        <div v-if="mcpInfo" class="setting-block">
+          <div class="block-head">
+            <div class="row-text">
+              <div class="row-title">交给 AI 配置</div>
+              <div class="row-desc">复制以下指令，发送给可执行命令或编辑文件的 AI 客户端，由其自动写入自身 MCP 配置。</div>
+            </div>
+            <NButton size="small" secondary @click="copyText(aiSetupPrompt, '配置指令')">复制指令</NButton>
+          </div>
+          <div class="code-well mono">{{ aiSetupPrompt }}</div>
+        </div>
+
+        <div v-if="mcpInfo" class="setting-block">
+          <div class="block-head">
+            <div class="row-text">
+              <div class="row-title">客户端配置</div>
+              <div class="row-desc">
+                支持 Streamable HTTP 直连（推荐）或 <code>printer-console-mcp-adapter</code> stdio 命令；AI 读取期间主程序需保持运行。
+              </div>
+            </div>
+            <NSpace align="center" size="small">
+              <NButton size="tiny" quaternary @click="showToken = !showToken">{{ showToken ? '隐藏 Token' : '显示 Token' }}</NButton>
+              <NButton size="tiny" secondary @click="copyText(mcpInfo.token, 'MCP Token')">复制 Token</NButton>
+              <NButton size="tiny" secondary @click="mcpMode = mcpMode === 'http' ? 'stdio' : 'http'">
+                {{ mcpMode === 'http' ? '切换至 Stdio 命令' : '切换至 HTTP JSON' }}
+              </NButton>
+              <NButton
+                size="small"
+                secondary
+                @click="copyText(mcpMode === 'http' ? mcpHttpSnippet : mcpStdioSnippet, '客户端配置')"
+              >
+                复制配置
+              </NButton>
+            </NSpace>
+          </div>
+          <div class="token-line mono">
+            Endpoint: {{ mcpInfo.endpoint }} · Token: {{ maskedToken }}
+          </div>
+          <div class="code-well code-pre">
+            <NCode
+              :code="mcpMode === 'http' ? mcpHttpSnippet : mcpStdioSnippet"
+              :language="mcpMode === 'http' ? 'json' : 'bash'"
+              word-wrap
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Global Default Credentials -->
+    <section v-if="showSection('credentials')" class="setting-section">
+      <div class="section-head">
+        <span class="section-heading">全局默认账户与凭据</span>
+        <span class="section-sub">自动发现导入设备及新增设备的默认 SSH / VNC 参数，密码经系统凭据库加密存储</span>
+      </div>
+
+      <div v-if="credConfig" class="setting-group">
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">SSH 账户与端口</div>
+            <div class="row-desc">新建或通过 mDNS 自动授权导入打印机时默认使用的登录用户名和 SSH 端口</div>
+          </div>
+          <div class="row-control wrap">
+            <div class="field-chip">
+              <span class="field-label">端口</span>
+              <NInputNumber v-model:value="credConfig.ssh_port" size="small" :min="1" :max="65535" style="width: 108px" />
+            </div>
+            <div class="field-chip">
+              <span class="field-label">用户名</span>
+              <NInput v-model:value="credConfig.ssh_user" size="small" placeholder="anisoprint" style="width: 180px" />
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">认证方式与密钥</div>
+            <div class="row-desc">优先使用密码认证或系统默认 SSH 私钥，未填私钥路径时自动探测 id_ed25519 / id_rsa</div>
+          </div>
+          <div class="row-control wrap">
+            <NSelect v-model:value="credConfig.auth_type" size="small" :options="authOptions" style="width: 260px" />
+            <NInput
+              v-if="credConfig.auth_type === 'key'"
+              v-model:value="credConfig.ssh_key_path"
+              size="small"
+              placeholder="私钥路径（可选）"
+              style="width: 220px"
+            />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">{{ credConfig.auth_type === 'password' ? '默认 SSH 密码' : '默认密码 / 私钥口令' }}</div>
+            <div class="row-desc">已加密保存后留空提交将保留原密码；不会在界面或日志中明文回显</div>
+          </div>
+          <div class="row-control wrap">
+            <NInput
+              v-model:value="credPassword"
+              size="small"
+              type="password"
+              show-password-on="click"
+              style="width: 240px"
+              :placeholder="credConfig.has_password ? '已加密保存（留空保持不变）' : '输入统一账户密码'"
+            />
+            <NTag v-if="credConfig.has_password" size="small" type="success" :bordered="false">已保存</NTag>
+            <NButton v-if="credConfig.has_password" size="tiny" quaternary type="error" @click="clearSavedDefaultPassword">
+              清除
+            </NButton>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">默认 VNC 与 X11 环境</div>
+            <div class="row-desc">打印机端 x11vnc 监听端口、DISPLAY 编号与 Xauthority 授权文件路径</div>
+          </div>
+          <div class="row-control wrap">
+            <div class="field-chip">
+              <span class="field-label">VNC</span>
+              <NInputNumber v-model:value="credConfig.vnc_port" size="small" :min="1" :max="65535" style="width: 108px" />
+            </div>
+            <div class="field-chip">
+              <span class="field-label">Display</span>
+              <NInput v-model:value="credConfig.x11_display" size="small" placeholder=":0" style="width: 76px" />
+            </div>
+            <NInput
+              v-model:value="credConfig.xauthority_path"
+              size="small"
+              placeholder="/home/anisoprint/.Xauthority"
+              style="width: 220px"
+            />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-text">
+            <div class="row-title">安装 x11vnc 时自动复用默认密码</div>
+            <div class="row-desc">卡片内授权安装 x11vnc 时留空 sudo 密码即可自动尝试此全局密码</div>
+          </div>
+          <div class="row-control">
+            <div class="switch-wrap">
+              <NSwitch v-model:value="credConfig.use_as_sudo" />
+              <span class="switch-state" :class="{ on: credConfig.use_as_sudo }">
+                {{ credConfig.use_as_sudo ? '已开启' : '已关闭' }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-footer">
+          <NCheckbox v-model:checked="applyCredToExisting">
+            保存时同步更新现有未单独设置凭据的设备，并自动重试认证失败设备
+          </NCheckbox>
+          <NButton size="small" type="primary" :loading="savingCred" @click="saveCredentialsConfig">
+            保存全局默认凭据
+          </NButton>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Moonraker mDNS Discovery -->
+    <section v-if="showSection('discovery')" class="setting-section">
+      <div class="section-head">
+        <span class="section-heading">Moonraker 局域网自动发现</span>
+        <span class="section-sub mono">_moonraker._tcp.local.</span>
+      </div>
+
+      <div class="setting-group">
+        <div v-if="store.discoveryStatus?.warning" class="setting-row warning-row">
+          <div class="row-text">
+            <div class="row-title">发现服务提示</div>
+            <div class="row-desc">{{ store.discoveryStatus.warning }}</div>
+          </div>
+        </div>
+
+        <div v-if="store.discoveryStatus" class="telemetry-strip">
+          <div class="tele-cell">
+            <span class="tele-label">服务状态</span>
+            <NTag size="tiny" :type="store.discoveryStatus.running ? 'success' : 'warning'" :bordered="false">
+              {{ store.discoveryStatus.running ? '运行中' : '未运行' }}
+            </NTag>
+          </div>
+          <div class="tele-cell">
+            <span class="tele-label">活跃网卡</span>
+            <span class="tele-val mono">{{ store.discoveryStatus.active_interfaces?.join(', ') || '自动选择中' }}</span>
+          </div>
+          <div class="tele-cell">
+            <span class="tele-label">局域网发现</span>
+            <span class="tele-val mono">
+              总计 {{ store.discoveryStatus.discovered_total }} · 未授权 {{ store.discoveryStatus.unmanaged_count }} · 冲突 {{ store.discoveryStatus.conflict_count }}
+            </span>
+          </div>
+          <div class="tele-cell">
+            <span class="tele-label">最近刷新</span>
+            <span class="tele-val mono">
+              {{ store.discoveryStatus.last_refresh_at ? new Date(store.discoveryStatus.last_refresh_at).toLocaleTimeString() : '-' }}
+            </span>
+          </div>
+        </div>
+
+        <template v-if="discConfig">
+          <div class="setting-row">
+            <div class="row-text">
+              <div class="row-title">启用自动发现</div>
+              <div class="row-desc">启动后持续监听局域网内打印机的 Moonraker Zeroconf 组播通告与 IP 变更</div>
+            </div>
+            <div class="row-control">
+              <div class="switch-wrap">
+                <NSwitch v-model:value="discConfig.enabled" />
+                <span class="switch-state" :class="{ on: discConfig.enabled }">
+                  {{ discConfig.enabled ? '已开启' : '已关闭' }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="row-text">
+              <div class="row-title">已授权设备自动恢复 VNC</div>
+              <div class="row-desc">打印机上线或更换 DHCP IP 并完成身份校验后自动重建 SSH 与屏幕连接</div>
+            </div>
+            <div class="row-control">
+              <div class="switch-wrap">
+                <NSwitch v-model:value="discConfig.auto_connect_authorized" />
+                <span class="switch-state" :class="{ on: discConfig.auto_connect_authorized }">
+                  {{ discConfig.auto_connect_authorized ? '已开启' : '已关闭' }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="row-text">
+              <div class="row-title">发现网络接口</div>
+              <div class="row-desc">留空将自动优选可用物理局域网网卡，跳过 WSL / Docker / VPN 虚拟接口</div>
+            </div>
+            <div class="row-control" style="min-width: 280px; max-width: 420px; flex: 0 1 360px">
+              <NSelect
+                v-model:value="discConfig.selected_interfaces"
+                size="small"
+                multiple
+                clearable
+                :options="ifaceOptions"
+                placeholder="自动选择物理局域网接口"
+              />
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="row-text">
+              <div class="row-title">查询间隔与并发策略</div>
+              <div class="row-desc">控制 mDNS 主动探测周期、在线健康检查周期与同时自动恢复 VNC 的最大并发数</div>
+            </div>
+            <div class="row-control wrap">
+              <div class="field-chip">
+                <span class="field-label">查询(s)</span>
+                <NInputNumber v-model:value="discConfig.query_interval_sec" size="small" :min="5" :max="600" style="width: 96px" />
+              </div>
+              <div class="field-chip">
+                <span class="field-label">健康(s)</span>
+                <NInputNumber v-model:value="discConfig.health_check_interval_sec" size="small" :min="3" :max="300" style="width: 96px" />
+              </div>
+              <div class="field-chip">
+                <span class="field-label">并发VNC</span>
+                <NInputNumber v-model:value="discConfig.max_concurrent_auto_vnc" size="small" :min="1" :max="32" style="width: 88px" />
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-footer">
+            <span class="muted">修改网卡或间隔配置后点击保存立即生效</span>
+            <NSpace size="small">
+              <NButton size="small" secondary @click="store.triggerMoonrakerRefresh()">立即刷新发现</NButton>
+              <NButton size="small" type="primary" :loading="savingDisc" @click="saveDiscoveryConfig">保存发现配置</NButton>
+            </NSpace>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- Section 4: Trusted SSH Known Hosts -->
+    <section v-if="showSection('known_hosts')" class="setting-section">
+      <div class="section-head">
+        <span class="section-heading">已信任 SSH 主机指纹</span>
+        <span class="section-sub mono">known_hosts · 共 {{ knownHosts.length }} 条</span>
+      </div>
+
+      <div class="setting-group">
+        <div v-if="knownHosts.length === 0" class="setting-row">
+          <div class="row-text">
+            <div class="row-title">暂无已记录的主机指纹</div>
+            <div class="row-desc">首次通过 SSH 连接新打印机并确认指纹后，主机公钥指纹将记录在此处用于防篡改校验。</div>
+          </div>
+        </div>
+
+        <div v-for="kh in knownHosts" :key="kh.host_port" class="setting-row kh-row">
+          <div class="kh-host mono">{{ kh.host_port }}</div>
+          <NTag size="tiny" :bordered="false" class="kh-alg">{{ kh.key_type }}</NTag>
+          <div class="kh-fp mono" :title="kh.fingerprint_sha256">{{ kh.fingerprint_sha256 }}</div>
+          <div class="kh-time mono">{{ new Date(kh.trusted_at).toLocaleString() }}</div>
+          <NButton size="tiny" type="error" quaternary @click="removeKnownHost(kh.host_port)">撤销</NButton>
+        </div>
+      </div>
+    </section>
+
+    <NModal v-model:show="showMcpGuide" preset="card" title="MCP 客户端接入使用说明" style="width: 540px; max-width: 94vw">
+      <div class="guide-list">
+        <div class="guide-item">
+          <div class="guide-title">第 1 步：保持 Printer Console 在本机运行</div>
+          <div class="guide-desc">
+            MCP 服务仅在本机回环地址监听，AI 客户端在查询打印机状态、查看发现列表或截图时需保持本程序处于运行状态。
+          </div>
+        </div>
+        <div class="guide-item">
+          <div class="guide-title">第 2 步：用「交给 AI 配置」一键写入（推荐）</div>
+          <div class="guide-desc">
+            点击设置页的「复制指令」并发送给 Antigravity、Claude Code、Cursor 或 Codex，即可由 AI 自动配置；也可以切换 HTTP JSON / Stdio 命令手动粘贴到客户端 MCP 配置文件中。
+          </div>
+        </div>
+        <div class="guide-item">
+          <div class="guide-title">第 3 步：安全边界与人工接管权限</div>
+          <div class="guide-desc">
+            新设备默认 AI 权限为 <code>READ_ONLY</code>（仅读状态、截图与诊断，禁止操作屏幕）。仅当您需要 AI 协助操作测试机时，才可在设备编辑页将其设为 <code>INTERACTIVE</code>；人工在网页点击「人工接管」可随时抢回控制权。
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton type="primary" size="small" @click="showMcpGuide = false">知道了</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+  </div>
+</template>
+
+<style scoped>
+.settings-view {
+  max-width: 980px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 24px;
+}
+
+.settings-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.seg-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-border);
+  flex-wrap: wrap;
+}
+
+.seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--pc-muted);
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.seg-tab:hover {
+  color: var(--pc-text);
+  background: var(--pc-hover);
+}
+
+.seg-tab.active {
+  background: var(--pc-surface-alt);
+  color: var(--pc-text);
+  box-shadow: inset 0 0 0 1px var(--pc-border-strong);
+}
+
+.seg-count {
+  font-size: 11px;
+  color: var(--pc-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2px;
+  flex-wrap: wrap;
+}
+
+.section-heading {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pc-text);
+}
+
+.section-sub {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+
+.setting-group {
+  border-radius: 12px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+  overflow: hidden;
+}
+
+.setting-row,
+.setting-block {
+  padding: 14px 16px;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.setting-row {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.setting-block {
+  flex-direction: column;
+  gap: 10px;
+}
+
+.setting-group > * + * {
+  border-top: 1px solid var(--pc-border);
+}
+
+.warning-row {
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 220px;
+  flex: 1 1 320px;
+}
+
+.row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pc-text);
+}
+
+.row-desc {
+  font-size: 12px;
+  color: var(--pc-muted);
+  line-height: 1.5;
+}
+
+.row-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.row-control.wrap {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.switch-state {
+  font-size: 12px;
+  color: var(--pc-muted);
+  min-width: 38px;
+}
+
+.switch-state.on {
+  color: var(--pc-green);
+  font-weight: 500;
+}
+
+.field-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field-label {
+  font-size: 12px;
+  color: var(--pc-muted);
+  white-space: nowrap;
+}
+
+.block-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.code-well {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--pc-surface-alt);
+  border: 1px solid var(--pc-border);
+  font-size: 12px;
+  color: var(--pc-muted);
+  line-height: 1.55;
+  user-select: all;
+}
+
+.code-pre {
+  user-select: text;
+}
+
+.token-line {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+
+.telemetry-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--pc-surface-alt);
+}
+
+.tele-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tele-label {
+  font-size: 11px;
+  color: var(--pc-muted);
+}
+
+.tele-val {
+  font-size: 12px;
+  color: var(--pc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setting-footer {
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--pc-surface-alt);
+}
+
+.kh-row {
+  padding: 10px 16px;
+  display: grid;
+  grid-template-columns: 155px auto minmax(160px, 1fr) 155px auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.kh-host {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pc-text);
+}
+
+.kh-fp {
+  font-size: 12px;
+  color: var(--pc-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kh-time {
+  font-size: 12px;
+  color: var(--pc-muted);
+  text-align: right;
+}
+
+.muted {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+
+.guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guide-item {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--pc-surface-alt);
+  border: 1px solid var(--pc-border);
+}
+
+.guide-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.guide-desc {
+  font-size: 12px;
+  color: var(--pc-muted);
+  line-height: 1.55;
+}
+
+@media (max-width: 780px) {
+  .kh-row {
+    grid-template-columns: 1fr auto;
+  }
+  .kh-fp {
+    grid-column: 1 / -1;
+  }
+  .kh-time {
+    text-align: left;
+  }
+}
+</style>

@@ -1,0 +1,256 @@
+import type {
+  AuditRecord,
+  ControlLeaseSummary,
+  DeviceInput,
+  DeviceStatus,
+  DeviceLogFile,
+  DeviceView,
+  DefaultCredentialsConfig,
+  DefaultCredentialsInput,
+  DiscoveredDeviceRecord,
+  DiscoveryConfig,
+  DiscoveryServiceStatus,
+  KnownHostRecord,
+  LocalSubnet,
+  MCPInfo,
+  NetworkInterfaceInfo,
+  ScanTask,
+} from '../types'
+
+export class ApiError extends Error {
+  code: string
+  status: number
+  details?: unknown
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message)
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  })
+
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : {}
+  if (!res.ok) {
+    const errBody = data?.error ?? {}
+    throw new ApiError(
+      res.status,
+      errBody.code || 'http_error',
+      errBody.message || `HTTP ${res.status}`,
+      errBody.details,
+    )
+  }
+  return data as T
+}
+
+export function getTabSessionId(): string {
+  const key = 'printer-console-tab-session'
+  let val = sessionStorage.getItem(key)
+  if (!val) {
+    val = `web-${crypto.randomUUID().slice(0, 12)}`
+    sessionStorage.setItem(key, val)
+  }
+  return val
+}
+
+export function wsBaseUrl(): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}`
+}
+
+export function vncWsUrl(deviceId: string, sessionId: string): string {
+  return `${wsBaseUrl()}/ws/v1/vnc/${encodeURIComponent(deviceId)}?session_id=${encodeURIComponent(sessionId)}`
+}
+
+export function eventsWsUrl(): string {
+  return `${wsBaseUrl()}/ws/v1/events`
+}
+
+export function terminalWsUrl(deviceId: string, sessionId: string): string {
+  return `${wsBaseUrl()}/ws/v1/devices/${encodeURIComponent(deviceId)}/terminal?session_id=${encodeURIComponent(sessionId)}`
+}
+
+export const api = {
+  listDevices: () => request<{ devices: DeviceView[] }>('/api/v1/devices'),
+  createDevice: (input: DeviceInput) =>
+    request<DeviceView>('/api/v1/devices', { method: 'POST', body: JSON.stringify(input) }),
+  updateDevice: (id: string, input: DeviceInput) =>
+    request<DeviceView>(`/api/v1/devices/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }),
+  deleteDevice: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  testDevice: (id: string) =>
+    request<{ status: DeviceStatus; ok: boolean; error?: string }>(`/api/v1/devices/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    }),
+  connectDevice: (id: string) =>
+    request<{ status: DeviceStatus }>(`/api/v1/devices/${encodeURIComponent(id)}/connect`, { method: 'POST' }),
+  disconnectDevice: (id: string, sessionId = '') =>
+    request<{ status: DeviceStatus }>(`/api/v1/devices/${encodeURIComponent(id)}/disconnect`, {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sessionId }),
+    }),
+
+  getVncStatus: (id: string) => request(`/api/v1/devices/${encodeURIComponent(id)}/vnc/status`),
+  installVnc: (id: string, authorized: boolean, sudoPassword: string, asyncInstall = true) =>
+    request<{ status: DeviceStatus; async?: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}/vnc/install`, {
+      method: 'POST',
+      body: JSON.stringify({ authorized, sudo_password: sudoPassword, async: asyncInstall }),
+    }),
+  startVnc: (id: string) =>
+    request<{ status: DeviceStatus }>(`/api/v1/devices/${encodeURIComponent(id)}/vnc/start`, { method: 'POST' }),
+
+  acquireControl: (id: string, sessionId: string, takeover = false) =>
+    request<{ lease: ControlLeaseSummary }>(`/api/v1/devices/${encodeURIComponent(id)}/control/acquire`, {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sessionId, client_id: 'web-console', takeover }),
+    }),
+  releaseControl: (id: string, sessionId: string, leaseId = '') =>
+    request<{ released: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}/control/release`, {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sessionId, lease_id: leaseId }),
+    }),
+  revokeControl: (id: string) =>
+    request<{ revoked: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}/control/revoke`, { method: 'POST' }),
+
+  listKnownHosts: () => request<{ known_hosts: KnownHostRecord[] }>('/api/v1/ssh/known-hosts'),
+  trustHostKey: (rec: Omit<KnownHostRecord, 'trusted_at'>) =>
+    request<{ trusted: boolean }>('/api/v1/ssh/known-hosts/trust', { method: 'POST', body: JSON.stringify(rec) }),
+  deleteKnownHost: (hostPort: string) =>
+    request<{ deleted: boolean }>(`/api/v1/ssh/known-hosts?host_port=${encodeURIComponent(hostPort)}`, {
+      method: 'DELETE',
+    }),
+
+  listSubnets: () => request<{ subnets: LocalSubnet[] }>('/api/v1/discovery/subnets'),
+  startScan: (cidr: string, sshPort: number) =>
+    request<ScanTask>('/api/v1/discovery/scan', { method: 'POST', body: JSON.stringify({ cidr, ssh_port: sshPort }) }),
+  getScan: (taskId: string) => request<ScanTask>(`/api/v1/discovery/${encodeURIComponent(taskId)}`),
+  cancelScan: (taskId: string) =>
+    request<{ cancelled: boolean }>(`/api/v1/discovery/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
+
+  getDiscoveryStatus: () => request<DiscoveryServiceStatus>('/api/v1/discovery/status'),
+  listDiscoveredDevices: () =>
+    request<{ devices: DiscoveredDeviceRecord[]; status: DiscoveryServiceStatus }>('/api/v1/discovery/devices'),
+  listDiscoveryInterfaces: () =>
+    request<{ interfaces: NetworkInterfaceInfo[] }>('/api/v1/discovery/interfaces'),
+  refreshDiscovery: () =>
+    request<{ refreshing: boolean; status: DiscoveryServiceStatus }>('/api/v1/discovery/refresh', { method: 'POST' }),
+  getDiscoveryConfig: () => request<DiscoveryConfig>('/api/v1/discovery/config'),
+  updateDiscoveryConfig: (cfg: DiscoveryConfig) =>
+    request<DiscoveryConfig>('/api/v1/discovery/config', { method: 'PUT', body: JSON.stringify(cfg) }),
+  authorizeDiscoveredDevice: (discoveryId: string, overrides?: Partial<DeviceInput>) =>
+    request<DeviceView>(`/api/v1/discovery/devices/${encodeURIComponent(discoveryId)}/authorize`, {
+      method: 'POST',
+      body: JSON.stringify(overrides ?? {}),
+    }),
+  refreshDeviceAddress: (deviceId: string) =>
+    request<{ device: DeviceView; discovered: DiscoveredDeviceRecord }>(
+      `/api/v1/devices/${encodeURIComponent(deviceId)}/refresh-address`,
+      { method: 'POST' },
+    ),
+
+  listAudit: (deviceId = '', limit = 100) =>
+    request<{ audit_logs: AuditRecord[] }>(`/api/v1/audit?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`),
+  getMcpInfo: () => request<MCPInfo>('/api/v1/settings/mcp'),
+  getDefaultCredentials: () => request<DefaultCredentialsConfig>('/api/v1/settings/credentials'),
+  updateDefaultCredentials: (input: DefaultCredentialsInput) =>
+    request<DefaultCredentialsConfig>('/api/v1/settings/credentials', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+
+  listDeviceLogs: (id: string) =>
+    request<{ files: DeviceLogFile[]; export_scopes: string[] }>(
+      `/api/v1/devices/${encodeURIComponent(id)}/logs`,
+    ),
+  exportDeviceLogsUrl: (id: string, scope: 'full' | 'recent' | 'logs_only' = 'full') =>
+    `/api/v1/devices/${encodeURIComponent(id)}/logs/export?scope=${encodeURIComponent(scope)}`,
+  downloadDeviceLogFileUrl: (id: string, relPath: string) =>
+    `/api/v1/devices/${encodeURIComponent(id)}/logs/file?path=${encodeURIComponent(relPath)}`,
+  updateMcpEnabled: (enabled: boolean) =>
+    request<MCPInfo>('/api/v1/settings/mcp', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
+}
+
+export interface DownloadProgress {
+  loadedBytes: number
+  totalBytes: number
+  percent: number
+}
+
+/**
+ * Downloads a remote file via fetch + ReadableStream + Blob directly inside the active
+ * page so the browser never flashes or hangs an empty _blank tab while archiving logs.
+ */
+export async function downloadFileWithProgress(
+  url: string,
+  fallbackFilename: string,
+  onProgress?: (prog: DownloadProgress) => void,
+): Promise<string> {
+  const res = await fetch(url)
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`
+    try {
+      const data = await res.json()
+      if (data?.error?.message) msg = data.error.message
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new Error(msg)
+  }
+
+  let filename = fallbackFilename
+  const disp = res.headers.get('Content-Disposition') || ''
+  const match = disp.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i)
+  if (match?.[1]) {
+    filename = decodeURIComponent(match[1].replace(/"/g, '').trim())
+  }
+
+  const totalBytes = Number(res.headers.get('Content-Length') || 0)
+  let blob: Blob
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    let loadedBytes = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) {
+        chunks.push(value)
+        loadedBytes += value.byteLength
+        const percent = totalBytes > 0 ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100)) : 50
+        onProgress?.({ loadedBytes, totalBytes, percent })
+      }
+    }
+    onProgress?.({ loadedBytes, totalBytes: totalBytes || loadedBytes, percent: 100 })
+    blob = new Blob(chunks as BlobPart[], { type: res.headers.get('Content-Type') || 'application/octet-stream' })
+  } else {
+    blob = await res.blob()
+    onProgress?.({ loadedBytes: blob.size, totalBytes: blob.size, percent: 100 })
+  }
+
+  const objectUrl = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = objectUrl
+  a.download = filename
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  window.setTimeout(() => {
+    document.body.removeChild(a)
+    URL.revokeObjectURL(objectUrl)
+  }, 1500)
+  return filename
+}

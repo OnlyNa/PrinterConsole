@@ -1,0 +1,591 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { NButton, NInput, NProgress, NSpace, NSpin, NTag, NTooltip } from 'naive-ui'
+import VncScreen from './VncScreen.vue'
+import { useConsoleStore } from '../stores/console'
+import type { DeviceView } from '../types'
+
+const store = useConsoleStore()
+
+const props = defineProps<{
+  view: DeviceView
+  sessionId: string
+  streamActive: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'connect', id: string): void
+  (e: 'disconnect', id: string): void
+  (e: 'open-control', id: string): void
+  (e: 'revoke-control', id: string): void
+  (e: 'confirm-hostkey', view: DeviceView): void
+  (e: 'install-vnc', id: string, sudoPassword: string): void
+  (e: 'open-settings'): void
+}>()
+
+const localState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle')
+const localDetail = ref('')
+const dims = ref<{ w: number; h: number } | null>(null)
+const showInlineInstall = ref(false)
+const inlineSudoPassword = ref('')
+const submittingInstall = ref(false)
+
+watch(
+  () => props.view.status.vnc_state,
+  (state) => {
+    if (state !== 'VNC_NOT_INSTALLED') {
+      showInlineInstall.value = false
+      submittingInstall.value = false
+    }
+  },
+)
+
+const isInstallingVnc = computed(() => props.view.status.vnc_state === 'VNC_INSTALLING')
+const installPlaceholder = computed(() =>
+  store.defaultCredentials?.has_password && store.defaultCredentials?.use_as_sudo
+    ? '已启用全局默认密码，同密码或免密可留空直装'
+    : '远端 sudo 密码（NOPASSWD 可留空）',
+)
+
+function openInlineInstall() {
+  inlineSudoPassword.value = ''
+  showInlineInstall.value = true
+}
+
+function submitInlineInstall() {
+  submittingInstall.value = true
+  const pw = inlineSudoPassword.value
+  inlineSudoPassword.value = ''
+  showInlineInstall.value = false
+  emit('install-vnc', props.view.device.id, pw)
+}
+
+const BLOCKING_STATUSES = new Set([
+  'OFFLINE',
+  'AUTH_FAILED',
+  'HOST_KEY_UNTRUSTED',
+  'HOST_KEY_MISMATCH',
+  'IDENTITY_CONFLICT',
+  'PORT_CONFLICT',
+  'ERROR',
+  'VNC_NOT_INSTALLED',
+])
+
+const isBlocked = computed(
+  () =>
+    localState.value === 'error' ||
+    Boolean(props.view.status.host_key_challenge) ||
+    BLOCKING_STATUSES.has(props.view.status.summary_status),
+)
+
+const isManualDisconnected = computed(() => store.isManualDisconnected(props.view.device.id))
+const autoStreamTarget = computed(() => store.isAutoStreamTarget(props.view))
+
+const isConnectingStage = computed(() => {
+  if (isBlocked.value || isInstallingVnc.value || showInlineInstall.value) return false
+  if (props.streamActive && localState.value !== 'connected') return true
+  if (!props.streamActive && autoStreamTarget.value) return true
+  return false
+})
+
+const statusColor = computed(() => {
+  if (localState.value === 'connected' || props.view.status.stream_state === 'STREAMING') return 'var(--pc-green)'
+  if (isConnectingStage.value) {
+    if (props.view.status.summary_status === 'VNC_READY' || props.view.status.summary_status === 'SSH_CONNECTED') {
+      return '#38bdf8'
+    }
+    return 'var(--pc-amber)'
+  }
+  switch (props.view.status.summary_status) {
+    case 'VNC_READY':
+    case 'SSH_CONNECTED':
+      return '#38bdf8'
+    case 'CONNECTING':
+    case 'VNC_INSTALLING':
+    case 'VNC_STARTING':
+    case 'RECONNECTING':
+    case 'VNC_NOT_INSTALLED':
+    case 'HOST_KEY_UNTRUSTED':
+    case 'PORT_CONFLICT':
+      return 'var(--pc-amber)'
+    case 'OFFLINE':
+    case 'AUTH_FAILED':
+    case 'HOST_KEY_MISMATCH':
+    case 'IDENTITY_CONFLICT':
+    case 'ERROR':
+      return 'var(--pc-red)'
+    default:
+      return 'var(--pc-muted)'
+  }
+})
+
+const statusLabel = computed(() => {
+  if (localState.value === 'connected') return '实时画面'
+  if (localState.value === 'reconnecting') return '画面重连中...'
+  if (props.streamActive && (localState.value === 'connecting' || localState.value === 'idle')) {
+    return '正在加载实时画面...'
+  }
+  if (isConnectingStage.value) {
+    const autoMap: Record<string, string> = {
+      UNKNOWN: '正在自动连接...',
+      ONLINE: '正在准备连接...',
+      CONNECTING: 'SSH 握手中...',
+      SSH_CONNECTED: '正在验证会话...',
+      VNC_STARTING: '正在启动屏幕服务...',
+      VNC_READY: '正在接入屏幕画面...',
+      STREAMING: '正在加载实时画面...',
+      RECONNECTING: '正在自动重连...',
+    }
+    return autoMap[props.view.status.summary_status] || '正在自动连接...'
+  }
+  if (isManualDisconnected.value && !props.streamActive && !isBlocked.value) {
+    return '已手动断开'
+  }
+  const map: Record<string, string> = {
+    UNKNOWN: '未连接',
+    OFFLINE: '设备离线',
+    CONNECTING: 'SSH 连接中',
+    SSH_CONNECTED: 'SSH 已连',
+    VNC_NOT_INSTALLED: '未安装 x11vnc',
+    VNC_INSTALLING: '正在安装 x11vnc',
+    VNC_STARTING: '启动 VNC',
+    VNC_READY: 'VNC 就绪',
+    STREAMING: '实时画面',
+    RECONNECTING: '重连中',
+    AUTH_FAILED: '认证失败',
+    HOST_KEY_UNTRUSTED: '待确认指纹',
+    HOST_KEY_MISMATCH: '指纹变更警告',
+    IDENTITY_CONFLICT: '身份冲突',
+    PORT_CONFLICT: '端口冲突',
+    ONLINE: '在线待连接',
+    ERROR: '连接异常',
+  }
+  return map[props.view.status.summary_status] || props.view.status.summary_status
+})
+
+const connectingHint = computed(() => {
+  if (props.streamActive) return '正在同步首帧画面'
+  return '已开启自动连屏，正在建立远端会话'
+})
+
+function onScreenState(val: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error', detail?: string) {
+  localState.value = val
+  localDetail.value = detail || ''
+}
+
+function onDims(w: number, h: number) {
+  dims.value = { w, h }
+}
+</script>
+
+<template>
+  <article class="printer-card">
+    <header class="card-header">
+      <div class="card-title-row">
+        <span class="status-dot" :style="{ backgroundColor: statusColor }" />
+        <span class="device-name" :title="view.device.name">{{ view.device.name }}</span>
+        <span class="device-host mono">{{ view.device.host }}</span>
+        <span v-if="dims" class="device-dims mono">{{ dims.w }}×{{ dims.h }}</span>
+      </div>
+
+      <div class="card-actions">
+        <NTag v-if="view.status.identity_conflict" size="tiny" type="error" :bordered="false">身份冲突</NTag>
+        <NTag v-if="view.status.control_mode === 'AI_CONTROL'" size="tiny" type="warning" :bordered="false">
+          AI 控制中
+        </NTag>
+        <NTag v-else-if="view.status.control_mode === 'WEB_CONTROL'" size="tiny" type="info" :bordered="false">
+          控制中
+        </NTag>
+
+        <button
+          v-if="view.status.control_mode === 'AI_CONTROL'"
+          type="button"
+          class="hdr-pill danger"
+          @click="emit('revoke-control', view.device.id)"
+        >
+          人工接管
+        </button>
+
+        <NTooltip trigger="hover">
+          <template #trigger>
+            <button type="button" class="hdr-pill" @click="store.logDrawerDeviceId = view.device.id">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="16" y1="13" x2="8" y2="13" />
+                <line x1="16" y1="17" x2="8" y2="17" />
+              </svg>
+              <span>日志</span>
+            </button>
+          </template>
+          打开日志导出中心（页内直接下载，不弹窗）
+        </NTooltip>
+
+        <button
+          v-if="!streamActive && !isConnectingStage && !isInstallingVnc"
+          type="button"
+          class="hdr-pill"
+          @click="emit('connect', view.device.id)"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3" />
+          </svg>
+          <span>连接</span>
+        </button>
+        <button
+          v-else-if="streamActive"
+          type="button"
+          class="hdr-pill muted-pill"
+          @click="emit('disconnect', view.device.id)"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+            <line x1="12" y1="2" x2="12" y2="12" />
+          </svg>
+          <span>断开</span>
+        </button>
+
+        <button type="button" class="hdr-pill accent" @click="emit('open-control', view.device.id)">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <span>控制</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="screen-box" @dblclick="emit('open-control', view.device.id)">
+      <VncScreen
+        v-if="streamActive"
+        :device-id="view.device.id"
+        :session-id="sessionId"
+        :active="streamActive"
+        :view-only="true"
+        :scale-viewport="true"
+        :quality-level="2"
+        :compression-level="6"
+        @state="onScreenState"
+        @dimensions="onDims"
+      />
+
+      <Transition name="overlay-fade">
+        <div v-if="!streamActive || localState !== 'connected'" class="screen-overlay">
+          <template v-if="isInstallingVnc">
+            <div class="overlay-badge">
+              <span class="status-dot" :style="{ backgroundColor: statusColor }" />
+              <span>{{ statusLabel }}</span>
+            </div>
+            <div class="inline-panel" @dblclick.stop>
+              <div class="inline-prog-head">
+                <span>本机后台安装中（不阻塞其他设备）</span>
+                <b class="mono">{{ view.status.install_progress || 10 }}%</b>
+              </div>
+              <NProgress
+                type="line"
+                :percentage="view.status.install_progress || 10"
+                :processing="true"
+                :height="8"
+                status="warning"
+                :show-indicator="false"
+              />
+              <div class="inline-install-msg mono">
+                {{ view.status.install_message || '正在后台执行 apt-get install -y x11vnc...' }}
+              </div>
+            </div>
+          </template>
+
+          <template v-else-if="showInlineInstall">
+            <div class="overlay-badge">
+              <span class="status-dot" :style="{ backgroundColor: statusColor }" />
+              <span>{{ statusLabel }}</span>
+            </div>
+            <div class="inline-panel" @dblclick.stop>
+              <div class="inline-install-hint">
+                授权执行 <code>apt-get install -y x11vnc</code>（不写入 systemd 自启）
+              </div>
+              <NInput
+                v-model:value="inlineSudoPassword"
+                size="small"
+                type="password"
+                show-password-on="click"
+                :placeholder="installPlaceholder"
+                @keyup.enter="submitInlineInstall"
+              />
+              <NSpace justify="end" size="small">
+                <NButton size="tiny" quaternary @click="showInlineInstall = false">取消</NButton>
+                <NButton size="tiny" type="primary" :loading="submittingInstall" @click="submitInlineInstall">
+                  开始安装并连接
+                </NButton>
+              </NSpace>
+            </div>
+          </template>
+
+          <template v-else-if="isConnectingStage">
+            <div class="connecting-stage">
+              <NSpin size="small" />
+              <div class="overlay-badge">
+                <span class="status-dot pulse-dot" :style="{ backgroundColor: statusColor }" />
+                <span>{{ statusLabel }}</span>
+              </div>
+              <p class="connecting-hint">{{ connectingHint }}</p>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="overlay-badge">
+              <span class="status-dot" :style="{ backgroundColor: statusColor }" />
+              <span>{{ statusLabel }}</span>
+            </div>
+
+            <p v-if="localDetail || view.status.conflict_reason || view.status.last_error" class="overlay-err">
+              {{ localDetail || view.status.conflict_reason || view.status.last_error }}
+            </p>
+
+            <div class="overlay-actions">
+              <NButton
+                v-if="view.status.host_key_challenge"
+                size="small"
+                type="primary"
+                @click="emit('confirm-hostkey', view)"
+              >
+                确认 SSH 主机指纹
+              </NButton>
+              <NButton
+                v-else-if="view.status.vnc_state === 'VNC_NOT_INSTALLED'"
+                size="small"
+                type="primary"
+                @click="openInlineInstall"
+              >
+                授权安装并连屏
+              </NButton>
+              <template v-else-if="!streamActive">
+                <NButton size="small" type="primary" @click="emit('connect', view.device.id)">
+                  {{ isBlocked ? '重试连接' : '连接实体屏幕' }}
+                </NButton>
+                <NButton
+                  v-if="view.status.summary_status === 'AUTH_FAILED'"
+                  size="small"
+                  secondary
+                  @click.stop="emit('open-settings')"
+                >
+                  设置默认凭据
+                </NButton>
+              </template>
+            </div>
+          </template>
+        </div>
+      </Transition>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.printer-card {
+  border: 1px solid var(--pc-border);
+  border-radius: 10px;
+  background: var(--pc-surface);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+.printer-card:hover {
+  border-color: var(--pc-border-strong);
+}
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--pc-border);
+  background: var(--pc-sidebar);
+  min-height: 40px;
+}
+.card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.device-name {
+  font-weight: 500;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.device-host {
+  font-size: 12px;
+  color: var(--pc-muted);
+  white-space: nowrap;
+}
+.device-dims {
+  font-size: 11px;
+  color: var(--pc-muted);
+}
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.hdr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+  color: var(--pc-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.hdr-pill:hover {
+  background: var(--pc-hover);
+  border-color: var(--pc-border-strong);
+}
+.hdr-pill.muted-pill {
+  color: var(--pc-muted);
+}
+.hdr-pill.muted-pill:hover {
+  color: var(--pc-red);
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.08);
+}
+.hdr-pill.accent {
+  border-color: rgba(52, 211, 153, 0.28);
+  background: rgba(52, 211, 153, 0.1);
+  color: var(--pc-green);
+}
+.hdr-pill.accent:hover {
+  background: rgba(52, 211, 153, 0.18);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.hdr-pill.danger {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.12);
+  color: var(--pc-red);
+}
+.screen-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9.5;
+  background: #0a0c10;
+  overflow: hidden;
+  user-select: none;
+}
+.screen-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  background: var(--pc-surface-alt);
+  text-align: center;
+}
+.connecting-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.connecting-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+.pulse-dot {
+  animation: pcPulseDot 1.6s ease-in-out infinite;
+}
+@keyframes pcPulseDot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+.overlay-fade-enter-active,
+.overlay-fade-leave-active {
+  transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1), transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.overlay-fade-leave-active {
+  pointer-events: none;
+}
+.overlay-fade-enter-from,
+.overlay-fade-leave-to {
+  opacity: 0;
+  transform: scale(1.015);
+}
+.overlay-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border: 1px solid var(--pc-border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--pc-surface);
+  color: var(--pc-text);
+}
+.overlay-err {
+  margin: 0;
+  max-width: 88%;
+  font-size: 12px;
+  color: var(--pc-muted);
+  word-break: break-word;
+}
+.overlay-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.inline-panel {
+  width: min(340px, 92%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-border-strong);
+  text-align: left;
+}
+.inline-prog-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.inline-install-msg {
+  font-size: 11px;
+  color: var(--pc-muted);
+  word-break: break-word;
+}
+.inline-install-hint {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+</style>

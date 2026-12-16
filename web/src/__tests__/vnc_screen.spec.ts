@@ -1,0 +1,218 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+
+const { instances, MockRFB } = vi.hoisted(() => {
+  class MockRFBClass {
+    target: HTMLElement
+    url: string
+    options?: Record<string, unknown>
+    viewOnly = false
+    scaleViewport = false
+    resizeSession = false
+    clipViewport = false
+    qualityLevel = 2
+    compressionLevel = 6
+    showDotCursor = false
+    focusOnClick = false
+    disconnected = false
+    private listeners = new Map<string, Array<(e: CustomEvent<any>) => void>>()
+
+    constructor(target: HTMLElement, url: string, options?: Record<string, unknown>) {
+      this.target = target
+      this.url = url
+      this.options = options
+      list.push(this)
+    }
+
+    addEventListener(type: string, listener: (e: CustomEvent<any>) => void) {
+      const arr = this.listeners.get(type) ?? []
+      arr.push(listener)
+      this.listeners.set(type, arr)
+    }
+
+    removeEventListener(type: string, listener: (e: CustomEvent<any>) => void) {
+      const arr = this.listeners.get(type)
+      if (!arr) return
+      this.listeners.set(
+        type,
+        arr.filter((fn) => fn !== listener),
+      )
+    }
+
+    emit(type: string, detail: Record<string, unknown> = {}) {
+      const ev = new CustomEvent(type, { detail })
+      for (const fn of this.listeners.get(type) ?? []) {
+        fn(ev)
+      }
+    }
+
+    disconnect() {
+      if (this.disconnected) return
+      this.disconnected = true
+      // Simulate real noVNC async WebSocket close callback firing after disconnect() returns.
+      window.setTimeout(() => {
+        this.emit('disconnect', { clean: true })
+      }, 10)
+    }
+
+    blur() {}
+  }
+
+  const list: MockRFBClass[] = []
+  return { instances: list, MockRFB: MockRFBClass }
+})
+
+vi.mock('@novnc/novnc', () => ({
+  default: MockRFB,
+}))
+
+import VncScreen from '../components/VncScreen.vue'
+
+interface StateLog {
+  state: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+  detail?: string
+}
+
+function mountVncScreen() {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+
+  const vncRef = ref<InstanceType<typeof VncScreen> | null>(null)
+  const states: StateLog[] = []
+
+  const Root = defineComponent({
+    setup() {
+      return () =>
+        h(VncScreen, {
+          ref: vncRef,
+          deviceId: 'dev-1',
+          sessionId: 'tab-1',
+          active: true,
+          autoReconnect: true,
+          onState: (state: StateLog['state'], detail?: string) => {
+            states.push({ state, detail })
+          },
+        })
+    },
+  })
+
+  const app = createApp(Root)
+  app.mount(host)
+
+  return {
+    vncRef,
+    states,
+    unmount: () => {
+      app.unmount()
+      host.remove()
+    },
+  }
+}
+
+describe('VncScreen reconnect lifecycle', () => {
+  beforeEach(() => {
+    instances.length = 0
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    document.body.innerHTML = ''
+  })
+
+  it('does not loop when manual connectNow() replaces an instance whose disconnect event fires asynchronously', async () => {
+    const { vncRef, states, unmount } = mountVncScreen()
+    await nextTick()
+
+    expect(instances).toHaveLength(1)
+    instances[0].emit('connect')
+    expect(states.at(-1)?.state).toBe('connected')
+
+    const statesBeforeReconnect = states.length
+    vncRef.value?.connectNow()
+
+    expect(instances).toHaveLength(2)
+    expect(instances[0].disconnected).toBe(true)
+
+    // Let superseded instance #1 fire its async disconnect event.
+    vi.advanceTimersByTime(10)
+    instances[1].emit('connect')
+    vi.advanceTimersByTime(20_000)
+
+    expect(instances).toHaveLength(2)
+    const afterStates = states.slice(statesBeforeReconnect).map((s) => s.state)
+    expect(afterStates).toEqual(['connecting', 'connected'])
+
+    unmount()
+  })
+
+  it('ignores all superseded async disconnect events across rapid consecutive reconnect clicks', async () => {
+    const { vncRef, states, unmount } = mountVncScreen()
+    await nextTick()
+
+    expect(instances).toHaveLength(1)
+    instances[0].emit('connect')
+
+    const statesBeforeRapid = states.length
+    vncRef.value?.connectNow()
+    vncRef.value?.connectNow()
+    vncRef.value?.connectNow()
+
+    expect(instances).toHaveLength(4)
+    expect(instances[0].disconnected).toBe(true)
+    expect(instances[1].disconnected).toBe(true)
+    expect(instances[2].disconnected).toBe(true)
+    expect(instances[3].disconnected).toBe(false)
+
+    vi.advanceTimersByTime(20)
+    instances[3].emit('connect')
+    vi.advanceTimersByTime(20_000)
+
+    expect(instances).toHaveLength(4)
+    const rapidStates = states.slice(statesBeforeRapid).map((s) => s.state)
+    expect(rapidStates).not.toContain('reconnecting')
+    expect(rapidStates.at(-1)).toBe('connected')
+
+    unmount()
+  })
+
+  it('auto-reconnects with exponential backoff on unexpected disconnect and resets backoff on manual connectNow()', async () => {
+    const { vncRef, states, unmount } = mountVncScreen()
+    await nextTick()
+
+    expect(instances).toHaveLength(1)
+    instances[0].emit('connect')
+
+    // Unexpected disconnect #1 -> reconnectAttempt=1 -> 2000ms..2499ms
+    instances[0].emit('disconnect', { clean: false, reason: '网络波动' })
+    expect(states.at(-1)?.state).toBe('reconnecting')
+
+    vi.advanceTimersByTime(1999)
+    expect(instances).toHaveLength(1)
+
+    vi.advanceTimersByTime(501)
+    expect(instances).toHaveLength(2)
+
+    // Unexpected disconnect #2 before connecting -> reconnectAttempt=2 -> 4000ms..4499ms
+    instances[1].emit('disconnect', { clean: false, reason: '仍未恢复' })
+    expect(states.at(-1)?.state).toBe('reconnecting')
+
+    vi.advanceTimersByTime(2500)
+    expect(instances).toHaveLength(2)
+
+    // Manual reconnect cancels pending 4s timer and resets reconnectAttempt to 0.
+    vncRef.value?.connectNow()
+    expect(instances).toHaveLength(3)
+
+    // Old timer window passes without spawning duplicate connection.
+    vi.advanceTimersByTime(2500)
+    expect(instances).toHaveLength(3)
+
+    // If instance #3 fails before connecting, backoff starts from attempt 1 (~2s) again.
+    instances[2].emit('disconnect', { clean: false, reason: '再次断开' })
+    vi.advanceTimersByTime(2500)
+    expect(instances).toHaveLength(4)
+
+    unmount()
+  })
+})
