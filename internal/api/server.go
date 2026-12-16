@@ -128,6 +128,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/audit", s.handleListAudit)
 	mux.HandleFunc("GET /api/v1/settings/mcp", s.handleMCPInfo)
 	mux.HandleFunc("PUT /api/v1/settings/mcp", s.handleUpdateMCP)
+	mux.HandleFunc("POST /api/v1/settings/mcp/reveal", s.handleRevealMCPToken)
+	mux.HandleFunc("POST /api/v1/settings/mcp/rotate", s.handleRotateMCPToken)
+	mux.HandleFunc("POST /api/v1/settings/mcp/revoke", s.handleRevokeMCPToken)
 	mux.HandleFunc("GET /api/v1/settings/credentials", s.handleGetDefaultCredentials)
 	mux.HandleFunc("GET /api/v1/settings/credentials/impact", s.handleGetDefaultCredentialsImpact)
 	mux.HandleFunc("PUT /api/v1/settings/credentials", s.handleUpdateDefaultCredentials)
@@ -738,7 +741,7 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{"audit_logs": logs})
 }
 
-func (s *Server) handleMCPInfo(w http.ResponseWriter, r *http.Request) {
+func (s *Server) buildMCPInfoPayload(r *http.Request) map[string]any {
 	listenAddr := s.cfg.ListenAddr
 	if r.Host != "" {
 		listenAddr = r.Host
@@ -752,15 +755,47 @@ func (s *Server) handleMCPInfo(w http.ResponseWriter, r *http.Request) {
 	if exe, err := os.Executable(); err == nil {
 		adapterPath = filepath.Join(filepath.Dir(exe), adapterName)
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{
+	masked := s.svc.GetMCPTokenMasked()
+	hasToken := s.svc.GetMCPToken() != ""
+	return map[string]any{
 		"enabled":      s.mcpEnabled.Load(),
 		"endpoint":     endpoint,
 		"server_url":   "http://" + listenAddr,
-		"token":        s.cfg.MCPToken,
+		"token_masked": masked,
+		"has_token":    hasToken,
 		"header_name":  "Authorization",
 		"header_hint":  "Bearer <token>",
 		"adapter_path": adapterPath,
-	})
+	}
+}
+
+func (s *Server) handleMCPInfo(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, http.StatusOK, s.buildMCPInfoPayload(r))
+}
+
+func (s *Server) handleRevealMCPToken(w http.ResponseWriter, r *http.Request) {
+	tok, err := s.svc.RevealMCPToken(r.Context())
+	if err != nil {
+		s.writeError(w, r, http.StatusConflict, "mcp_token_unavailable", err.Error(), nil)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"token": tok})
+}
+
+func (s *Server) handleRotateMCPToken(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.svc.RotateMCPToken(r.Context()); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, s.buildMCPInfoPayload(r))
+}
+
+func (s *Server) handleRevokeMCPToken(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.RevokeMCPToken(r.Context()); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, s.buildMCPInfoPayload(r))
 }
 
 func (s *Server) handleUpdateMCP(w http.ResponseWriter, r *http.Request) {

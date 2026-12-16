@@ -66,23 +66,26 @@ func Start(cfg config.Config, log *slog.Logger) (*Runtime, error) {
 	}
 
 	if cfg.MCPToken == "" {
-		tok, err := secrets.Get("mcp:token")
-		if err != nil {
-			if !errors.Is(err, security.ErrSecretNotFound) {
-				_ = store.Close()
-				return nil, err
-			}
-			tok, err = security.GenerateRandomToken(24)
+		revokedVal, revokedOK, _ := store.GetSetting(context.Background(), "mcp_token_revoked")
+		if !(revokedOK && revokedVal == "true") {
+			tok, err := secrets.Get("mcp:token")
 			if err != nil {
-				_ = store.Close()
-				return nil, err
+				if !errors.Is(err, security.ErrSecretNotFound) {
+					_ = store.Close()
+					return nil, err
+				}
+				tok, err = security.GenerateRandomToken(24)
+				if err != nil {
+					_ = store.Close()
+					return nil, err
+				}
+				if err := secrets.Set("mcp:token", tok); err != nil {
+					_ = store.Close()
+					return nil, err
+				}
 			}
-			if err := secrets.Set("mcp:token", tok); err != nil {
-				_ = store.Close()
-				return nil, err
-			}
+			cfg.MCPToken = tok
 		}
-		cfg.MCPToken = tok
 	}
 
 	svc := application.NewService(cfg, store, secrets, log)

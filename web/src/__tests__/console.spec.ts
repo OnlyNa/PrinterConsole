@@ -315,14 +315,16 @@ describe('console store', () => {
     expect(connectSpy).toHaveBeenCalledWith('dev-1')
   })
 
-  it('defaults default-credentials sync_mode to new_only in SettingsView', async () => {
+  it('defaults default-credentials sync_mode to new_only and masks MCP token in all previews', async () => {
     vi.spyOn(api, 'getMcpInfo').mockResolvedValue({
       enabled: true,
       endpoint: '/mcp',
-      token: 'tok-1234',
+      token_masked: 'sec-12••••••••••••7890',
+      has_token: true,
       header_name: 'Authorization',
       header_hint: 'Bearer <token>',
     })
+    vi.spyOn(api, 'revealMcpToken').mockResolvedValue({ token: 'sec-1234567890-real-7890' })
     vi.spyOn(api, 'listKnownHosts').mockResolvedValue({ known_hosts: [] })
     vi.spyOn(api, 'getDiscoveryConfig').mockResolvedValue({
       enabled: true,
@@ -400,6 +402,8 @@ describe('console store', () => {
 
     expect(host.textContent).toContain('仅用于新增设备')
     expect(host.textContent).toContain('正在传输画面 1 路')
+    expect(host.textContent).toContain('<MCP_TOKEN>')
+    expect(host.textContent).not.toContain('sec-1234567890-real-7890')
 
     const saveBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('保存全局默认凭据'),

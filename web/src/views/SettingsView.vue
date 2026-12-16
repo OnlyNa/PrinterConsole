@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   NAlert,
   NButton,
@@ -46,9 +46,21 @@ const savingCred = ref(false)
 const interfaces = ref<NetworkInterfaceInfo[]>([])
 const savingDisc = ref(false)
 const savingMcp = ref(false)
-const showToken = ref(false)
+const revealedToken = ref<string | null>(null)
+const showToken = computed(() => revealedToken.value !== null)
+let revealHideTimer: number | null = null
 const mcpMode = ref<'http' | 'stdio'>('http')
 const showMcpGuide = ref(false)
+const pendingSensitiveCopyKind = ref<'prompt' | 'config' | 'token' | null>(null)
+const mcpTokenConfirmAction = ref<'rotate' | 'revoke' | null>(null)
+const mutatingToken = ref(false)
+
+onBeforeUnmount(() => {
+  if (revealHideTimer !== null) {
+    clearTimeout(revealHideTimer)
+    revealHideTimer = null
+  }
+})
 
 const tabs: { key: SettingsTab; label: string }[] = [
   { key: 'all', label: '全部设置' },
@@ -195,21 +207,21 @@ async function saveDiscoveryConfig() {
   }
 }
 
+const hasMcpToken = computed(() => mcpInfo.value?.has_token ?? Boolean(mcpInfo.value?.token_masked || mcpInfo.value?.token))
+
 const maskedToken = computed(() => {
-  if (!mcpInfo.value?.token) return ''
-  if (showToken.value) return mcpInfo.value.token
-  return mcpInfo.value.token.slice(0, 6) + '••••••••••••' + mcpInfo.value.token.slice(-4)
+  if (!hasMcpToken.value) return '已撤销（无有效令牌）'
+  if (revealedToken.value) return revealedToken.value
+  return mcpInfo.value?.token_masked || '••••••••••••'
 })
 
-const aiSetupPrompt = computed(() => {
+function buildAiSetupPrompt(tok: string) {
   const ep = mcpInfo.value?.endpoint || 'http://127.0.0.1:8080/mcp'
-  const tok = mcpInfo.value?.token || '<YOUR_MCP_TOKEN>'
   return `请将 Printer Console 添加为本机的 MCP 服务器（名称 \`printer-console\`，传输方式 Streamable HTTP，Endpoint：\`${ep}\`，请求头 \`Authorization: Bearer ${tok}\`），写入当前 AI 客户端的 MCP 配置，并说明如何重载使其生效。`
-})
+}
 
-const mcpHttpSnippet = computed(() => {
+function buildMcpHttpSnippet(tok: string) {
   const ep = mcpInfo.value?.endpoint || 'http://127.0.0.1:8080/mcp'
-  const tok = showToken.value ? mcpInfo.value?.token || '<TOKEN>' : '<YOUR_MCP_TOKEN>'
   return JSON.stringify(
     {
       mcpServers: {
@@ -224,17 +236,104 @@ const mcpHttpSnippet = computed(() => {
     null,
     2,
   )
-})
+}
 
-const mcpStdioSnippet = computed(() => {
+function buildMcpStdioSnippet(tok: string) {
   const bin = mcpInfo.value?.adapter_path || 'printer-console-mcp-adapter-windows-amd64.exe'
   const srv = mcpInfo.value?.server_url || 'http://127.0.0.1:8080'
-  const tok = showToken.value ? mcpInfo.value?.token || '<TOKEN>' : '<YOUR_MCP_TOKEN>'
   return `"${bin}" --server ${srv} --token ${tok}`
-})
+}
 
-function copyText(val: string, label: string) {
-  navigator.clipboard.writeText(val).then(() => message.success(`已复制${label}`))
+const aiSetupPrompt = computed(() => buildAiSetupPrompt(revealedToken.value || '<MCP_TOKEN>'))
+const mcpHttpSnippet = computed(() => buildMcpHttpSnippet(revealedToken.value || '<MCP_TOKEN>'))
+const mcpStdioSnippet = computed(() => buildMcpStdioSnippet(revealedToken.value || '<MCP_TOKEN>'))
+
+function setRevealedToken(tok: string | null) {
+  if (revealHideTimer !== null) {
+    clearTimeout(revealHideTimer)
+    revealHideTimer = null
+  }
+  revealedToken.value = tok
+  if (tok) {
+    revealHideTimer = window.setTimeout(() => {
+      revealedToken.value = null
+      revealHideTimer = null
+    }, 30000)
+  }
+}
+
+async function toggleRevealToken() {
+  if (revealedToken.value) {
+    setRevealedToken(null)
+    return
+  }
+  if (!hasMcpToken.value) {
+    message.warning('当前没有有效令牌，请先轮换生成新令牌')
+    return
+  }
+  try {
+    const res = await api.revealMcpToken()
+    setRevealedToken(res.token)
+  } catch (err: any) {
+    message.error(err?.message || '获取令牌失败')
+  }
+}
+
+async function copyText(val: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(val)
+    message.success(`已复制${label}`)
+  } catch (err: any) {
+    message.error(err?.message || `复制${label}失败，请检查浏览器剪贴板权限`)
+  }
+}
+
+async function executeSensitiveCopy() {
+  const kind = pendingSensitiveCopyKind.value
+  if (!kind) return
+  try {
+    let tok = revealedToken.value
+    if (!tok) {
+      const res = await api.revealMcpToken()
+      tok = res.token
+    }
+    if (!tok) {
+      message.warning('当前没有有效令牌')
+      return
+    }
+    if (kind === 'token') {
+      await copyText(tok, '完整 MCP 令牌')
+    } else if (kind === 'prompt') {
+      await copyText(buildAiSetupPrompt(tok), '完整 AI 配置指令（含敏感令牌）')
+    } else {
+      const content = mcpMode.value === 'http' ? buildMcpHttpSnippet(tok) : buildMcpStdioSnippet(tok)
+      await copyText(content, '完整客户端配置（含敏感令牌）')
+    }
+    pendingSensitiveCopyKind.value = null
+  } catch (err: any) {
+    message.error(err?.message || '读取或复制令牌失败')
+  }
+}
+
+async function executeMcpTokenAction() {
+  const action = mcpTokenConfirmAction.value
+  if (!action) return
+  mutatingToken.value = true
+  try {
+    setRevealedToken(null)
+    if (action === 'rotate') {
+      mcpInfo.value = await api.rotateMcpToken()
+      message.success('MCP 令牌已轮换，旧令牌与旧 AI 控制租约已失效')
+    } else {
+      mcpInfo.value = await api.revokeMcpToken()
+      message.warning('MCP 令牌已撤销，外部 AI 客户端将无法通过 Bearer 认证')
+    }
+    mcpTokenConfirmAction.value = null
+  } catch (err: any) {
+    message.error(err?.message || '操作 MCP 令牌失败')
+  } finally {
+    mutatingToken.value = false
+  }
 }
 
 async function removeKnownHost(hostPort: string) {
@@ -319,9 +418,19 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           <div class="block-head">
             <div class="row-text">
               <div class="row-title">交给 AI 配置</div>
-              <div class="row-desc">复制以下指令，发送给可执行命令或编辑文件的 AI 客户端，由其自动写入自身 MCP 配置。</div>
+              <div class="row-desc">预览默认脱敏（使用 &lt;MCP_TOKEN&gt; 占位符），屏幕共享时不会泄露真实令牌。</div>
             </div>
-            <NButton size="small" secondary @click="copyText(aiSetupPrompt, '配置指令')">复制指令</NButton>
+            <NSpace size="small">
+              <NButton size="small" secondary @click="copyText(aiSetupPrompt, '脱敏指令预览')">复制脱敏预览</NButton>
+              <NButton
+                size="small"
+                type="primary"
+                :disabled="!hasMcpToken"
+                @click="pendingSensitiveCopyKind = 'prompt'"
+              >
+                复制完整配置（含令牌）
+              </NButton>
+            </NSpace>
           </div>
           <div class="code-well mono">{{ aiSetupPrompt }}</div>
         </div>
@@ -335,22 +444,40 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
               </div>
             </div>
             <NSpace align="center" size="small">
-              <NButton size="tiny" quaternary @click="showToken = !showToken">{{ showToken ? '隐藏 Token' : '显示 Token' }}</NButton>
-              <NButton size="tiny" secondary @click="copyText(mcpInfo.token, 'MCP Token')">复制 Token</NButton>
+              <NButton size="tiny" quaternary :disabled="!hasMcpToken" @click="toggleRevealToken">
+                {{ showToken ? '隐藏令牌' : '显示令牌' }}
+              </NButton>
+              <NButton size="tiny" secondary :disabled="!hasMcpToken" @click="pendingSensitiveCopyKind = 'token'">
+                复制令牌
+              </NButton>
               <NButton size="tiny" secondary @click="mcpMode = mcpMode === 'http' ? 'stdio' : 'http'">
                 {{ mcpMode === 'http' ? '切换至 Stdio 命令' : '切换至 HTTP JSON' }}
               </NButton>
               <NButton
                 size="small"
                 secondary
-                @click="copyText(mcpMode === 'http' ? mcpHttpSnippet : mcpStdioSnippet, '客户端配置')"
+                :disabled="!hasMcpToken"
+                @click="pendingSensitiveCopyKind = 'config'"
               >
-                复制配置
+                复制完整配置
+              </NButton>
+              <NButton size="tiny" type="warning" secondary @click="mcpTokenConfirmAction = 'rotate'">
+                轮换令牌
+              </NButton>
+              <NButton
+                size="tiny"
+                type="error"
+                secondary
+                :disabled="!hasMcpToken"
+                @click="mcpTokenConfirmAction = 'revoke'"
+              >
+                撤销令牌
               </NButton>
             </NSpace>
           </div>
           <div class="token-line mono">
             Endpoint: {{ mcpInfo.endpoint }} · Token: {{ maskedToken }}
+            <span v-if="showToken" style="margin-left: 8px; color: var(--pc-amber)">（明文展示中，30 秒后自动隐藏）</span>
           </div>
           <div class="code-well code-pre">
             <NCode
@@ -686,6 +813,52 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
       <template #footer>
         <NSpace justify="end">
           <NButton type="primary" size="small" @click="showMcpGuide = false">知道了</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <NModal
+      :show="pendingSensitiveCopyKind !== null"
+      preset="card"
+      title="复制含敏感令牌的配置"
+      style="width: 440px; max-width: 94vw"
+      @update:show="(v: boolean) => { if (!v) pendingSensitiveCopyKind = null }"
+    >
+      <NAlert type="warning" :bordered="false">
+        即将复制到剪贴板的内容包含真实 MCP Bearer 令牌，请勿在屏幕共享或公共聊天窗口粘贴泄露。
+      </NAlert>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="pendingSensitiveCopyKind = null">取消</NButton>
+          <NButton type="primary" @click="executeSensitiveCopy">确认复制完整内容</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <NModal
+      :show="mcpTokenConfirmAction !== null"
+      preset="card"
+      :title="mcpTokenConfirmAction === 'rotate' ? '确认轮换 MCP 令牌' : '确认撤销 MCP 令牌'"
+      style="width: 460px; max-width: 94vw"
+      @update:show="(v: boolean) => { if (!v) mcpTokenConfirmAction = null }"
+    >
+      <NAlert :type="mcpTokenConfirmAction === 'rotate' ? 'warning' : 'error'" :bordered="false">
+        {{
+          mcpTokenConfirmAction === 'rotate'
+            ? '轮换后会生成全新随机令牌，原有 AI 客户端配置与所有活跃 MCP 控制租约将立即失效。'
+            : '撤销后会清除当前令牌并断开所有活跃 MCP 控制租约，直到重新轮换生成新令牌前，所有 MCP 客户端均无法访问。'
+        }}
+      </NAlert>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="mcpTokenConfirmAction = null">取消</NButton>
+          <NButton
+            :type="mcpTokenConfirmAction === 'rotate' ? 'warning' : 'error'"
+            :loading="mutatingToken"
+            @click="executeMcpTokenAction"
+          >
+            {{ mcpTokenConfirmAction === 'rotate' ? '确认轮换' : '确认撤销' }}
+          </NButton>
         </NSpace>
       </template>
     </NModal>

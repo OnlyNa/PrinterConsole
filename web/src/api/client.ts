@@ -168,6 +168,9 @@ export const api = {
   listAudit: (deviceId = '', limit = 100) =>
     request<{ audit_logs: AuditRecord[] }>(`/api/v1/audit?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`),
   getMcpInfo: () => request<MCPInfo>('/api/v1/settings/mcp'),
+  revealMcpToken: () => request<{ token: string }>('/api/v1/settings/mcp/reveal', { method: 'POST' }),
+  rotateMcpToken: () => request<MCPInfo>('/api/v1/settings/mcp/rotate', { method: 'POST' }),
+  revokeMcpToken: () => request<MCPInfo>('/api/v1/settings/mcp/revoke', { method: 'POST' }),
   getDefaultCredentials: () => request<DefaultCredentialsConfig>('/api/v1/settings/credentials'),
   getDefaultCredentialsImpact: () => request<DefaultCredentialsImpact>('/api/v1/settings/credentials/impact'),
   updateDefaultCredentials: (input: DefaultCredentialsInput) =>

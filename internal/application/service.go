@@ -92,6 +92,10 @@ type Service struct {
 	autoConnectMu  sync.Mutex
 	autoConnecting map[string]bool
 	autoConnectSem chan struct{}
+
+	mcpMu      sync.RWMutex
+	mcpToken   string
+	mcpRevoked bool
 }
 
 func NewService(
@@ -109,6 +113,13 @@ func NewService(
 	vncMgr := vncpkg.NewLifecycleManager(sshMgr)
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
+	mcpRevoked := false
+	mcpToken := cfg.MCPToken
+	if store != nil {
+		if v, ok, _ := store.GetSetting(context.Background(), "mcp_token_revoked"); ok && v == "true" && mcpToken == "" {
+			mcpRevoked = true
+		}
+	}
 	s := &Service{
 		cfg:            cfg,
 		store:          store,
@@ -118,6 +129,8 @@ func NewService(
 		monitor:        hub,
 		audit:          auditLogger,
 		log:            log,
+		mcpToken:       mcpToken,
+		mcpRevoked:     mcpRevoked,
 		rootCtx:        rootCtx,
 		rootCancel:     rootCancel,
 		wsSessions:     make(map[*proxy.ActiveSession]context.CancelFunc),
@@ -1041,6 +1054,115 @@ func (s *Service) SetMCPEnabled(ctx context.Context, enabled bool) error {
 		Action:        "settings.mcp.toggle",
 		ParamsSummary: "enabled=" + val,
 		Result:        "ok",
+	})
+	return nil
+}
+
+func (s *Service) GetMCPToken() string {
+	s.mcpMu.RLock()
+	defer s.mcpMu.RUnlock()
+	if s.mcpRevoked {
+		return ""
+	}
+	return s.mcpToken
+}
+
+func (s *Service) GetMCPTokenMasked() string {
+	tok := s.GetMCPToken()
+	if tok == "" {
+		return ""
+	}
+	if len(tok) <= 10 {
+		return "••••••••"
+	}
+	return tok[:6] + "••••••••••••" + tok[len(tok)-4:]
+}
+
+func (s *Service) RevealMCPToken(ctx context.Context) (string, error) {
+	tok := s.GetMCPToken()
+	if tok == "" {
+		return "", fmt.Errorf("MCP token has been revoked or is not configured")
+	}
+	s.audit.Record(ctx, storage.AuditRecord{
+		ActorType: "web",
+		ClientID:  "web-operator",
+		Action:    "settings.mcp.token_reveal",
+		Result:    "ok",
+	})
+	return tok, nil
+}
+
+func (s *Service) revokeAllMCPLeases(reason string) {
+	if s.store == nil {
+		return
+	}
+	devs, err := s.store.ListDevices(context.Background())
+	if err != nil {
+		return
+	}
+	for _, d := range devs {
+		if lease := s.control.GetLease(d.ID); lease != nil && lease.OwnerType == control.OwnerMCP {
+			s.control.Revoke(d.ID, "web-operator", reason)
+		}
+		if s.rfb != nil {
+			s.rfb.Disconnect(d.ID)
+		}
+		s.monitor.UpdateStatus(d.ID, func(st *device.DeviceStatus) {
+			st.HasAISession = false
+		})
+	}
+}
+
+func (s *Service) RotateMCPToken(ctx context.Context) (string, error) {
+	tok, err := security.GenerateRandomToken(24)
+	if err != nil {
+		return "", fmt.Errorf("generate MCP token: %w", err)
+	}
+	if s.secrets != nil {
+		if err := s.secrets.Set("mcp:token", tok); err != nil {
+			return "", fmt.Errorf("persist rotated MCP token: %w", err)
+		}
+	}
+	if s.store != nil {
+		if err := s.store.SetSetting(ctx, "mcp_token_revoked", "false"); err != nil {
+			return "", err
+		}
+	}
+	s.mcpMu.Lock()
+	s.mcpToken = tok
+	s.mcpRevoked = false
+	s.mcpMu.Unlock()
+
+	s.revokeAllMCPLeases("mcp token rotated")
+	s.audit.Record(ctx, storage.AuditRecord{
+		ActorType: "web",
+		ClientID:  "web-operator",
+		Action:    "settings.mcp.token_rotate",
+		Result:    "ok",
+	})
+	return tok, nil
+}
+
+func (s *Service) RevokeMCPToken(ctx context.Context) error {
+	if s.secrets != nil {
+		_ = s.secrets.Delete("mcp:token")
+	}
+	if s.store != nil {
+		if err := s.store.SetSetting(ctx, "mcp_token_revoked", "true"); err != nil {
+			return err
+		}
+	}
+	s.mcpMu.Lock()
+	s.mcpToken = ""
+	s.mcpRevoked = true
+	s.mcpMu.Unlock()
+
+	s.revokeAllMCPLeases("mcp token revoked")
+	s.audit.Record(ctx, storage.AuditRecord{
+		ActorType: "web",
+		ClientID:  "web-operator",
+		Action:    "settings.mcp.token_revoke",
+		Result:    "ok",
 	})
 	return nil
 }

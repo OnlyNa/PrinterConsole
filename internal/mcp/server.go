@@ -78,7 +78,11 @@ func NewHTTPHandler(svc *application.Service, mcpToken string, allowLAN bool, lo
 			return
 		}
 		tok := security.ExtractBearerToken(r)
-		if !security.BearerTokenMatches(tok, mcpToken) {
+		expectedTok := mcpToken
+		if svc != nil {
+			expectedTok = svc.GetMCPToken()
+		}
+		if expectedTok == "" || !security.BearerTokenMatches(tok, expectedTok) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="printer-console-mcp"`)
 			http.Error(w, "unauthorized MCP client: valid Bearer token required", http.StatusUnauthorized)
 			return

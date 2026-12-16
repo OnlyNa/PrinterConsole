@@ -257,7 +257,9 @@ export interface MCPInfo {
   enabled: boolean
   endpoint: string
   server_url?: string
-  token: string
+  token?: string
+  token_masked?: string
+  has_token?: boolean
   header_name: string
   header_hint: string
   adapter_path?: string
