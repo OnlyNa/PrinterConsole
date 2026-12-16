@@ -226,6 +226,65 @@ function toggleFullscreen() {
       {{ store.discoveryStatus.warning }}
     </NAlert>
 
+    <div v-if="store.attentionCount > 0 || store.attentionBreakdown.installing > 0" class="attention-strip">
+      <button
+        type="button"
+        class="att-chip"
+        :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'all' }"
+        @click="store.statusFilter = 'attention'; store.attentionCategory = 'all'"
+      >
+        全部待处理 ({{ store.attentionCount }})
+      </button>
+      <button
+        v-if="store.attentionBreakdown.security > 0"
+        type="button"
+        class="att-chip danger"
+        :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'security' }"
+        @click="store.statusFilter = 'attention'; store.attentionCategory = 'security'"
+      >
+        指纹/身份异常 ({{ store.attentionBreakdown.security }})
+      </button>
+      <button
+        v-if="store.attentionBreakdown.untrusted > 0"
+        type="button"
+        class="att-chip warn"
+        :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'untrusted' }"
+        @click="store.statusFilter = 'attention'; store.attentionCategory = 'untrusted'"
+      >
+        待首次信任 ({{ store.attentionBreakdown.untrusted }})
+      </button>
+      <button
+        v-if="store.attentionBreakdown.vnc_missing > 0"
+        type="button"
+        class="att-chip warn"
+        :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'vnc_missing' }"
+        @click="store.statusFilter = 'attention'; store.attentionCategory = 'vnc_missing'"
+      >
+        缺少画面服务 ({{ store.attentionBreakdown.vnc_missing }})
+      </button>
+      <button
+        v-if="store.attentionBreakdown.auth_failed > 0"
+        type="button"
+        class="att-chip danger"
+        :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'auth_failed' }"
+        @click="store.statusFilter = 'attention'; store.attentionCategory = 'auth_failed'"
+      >
+        SSH 认证失败 ({{ store.attentionBreakdown.auth_failed }})
+      </button>
+      <button
+        v-if="store.attentionBreakdown.other > 0"
+        type="button"
+        class="att-chip danger"
+        :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'other' }"
+        @click="store.statusFilter = 'attention'; store.attentionCategory = 'other'"
+      >
+        其他故障 ({{ store.attentionBreakdown.other }})
+      </button>
+      <span v-if="store.attentionBreakdown.installing > 0" class="att-installing">
+        后台安装服务中 {{ store.attentionBreakdown.installing }} 台
+      </span>
+    </div>
+
     <div v-if="store.filteredDevices.length === 0" class="empty-wrap">
       <NEmpty description="当前筛选下暂无已管理设备，可点击右上角「局域网发现」导入或手动添加">
         <template #extra>
@@ -443,5 +502,39 @@ function toggleFullscreen() {
   font-size: 12px;
   color: var(--pc-text-secondary);
   line-height: 1.5;
+}
+.attention-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.att-chip {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+  color: var(--pc-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.att-chip.danger {
+  border-color: rgba(248, 113, 113, 0.35);
+  color: var(--pc-red);
+}
+.att-chip.warn {
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--pc-amber);
+}
+.att-chip.active {
+  background: var(--pc-surface-alt);
+  border-color: var(--pc-blue);
+  font-weight: 600;
+}
+.att-installing {
+  font-size: 12px;
+  color: var(--pc-muted);
+  margin-left: auto;
 }
 </style>

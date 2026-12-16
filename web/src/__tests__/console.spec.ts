@@ -618,4 +618,38 @@ describe('console store', () => {
     store.setLocalStreamState('dev-1', 'disconnected')
     expect(store.liveFrameCount).toBe(0)
   })
+
+  it('categorizes and prioritizes attention exceptions with security first and excludes installing', () => {
+    const store = useConsoleStore()
+    const vAuth = makeView('d-auth', 'AuthFail')
+    vAuth.status.summary_status = 'AUTH_FAILED'
+    const vUntrusted = makeView('d-untrusted', 'Untrusted')
+    vUntrusted.status.summary_status = 'HOST_KEY_UNTRUSTED'
+    const vSec = makeView('d-sec', 'Mismatch')
+    vSec.status.summary_status = 'HOST_KEY_MISMATCH'
+    const vInstalling = makeView('d-inst', 'Installing')
+    vInstalling.status.summary_status = 'VNC_INSTALLING'
+    const vOffline = makeView('d-off', 'Offline')
+    vOffline.status.reachability = 'ONLINE'
+    vOffline.status.summary_status = 'OFFLINE'
+
+    store.devices = [vAuth, vUntrusted, vSec, vInstalling, vOffline]
+    expect(store.attentionCount).toBe(3)
+    expect(store.attentionBreakdown).toEqual({
+      total: 3,
+      security: 1,
+      untrusted: 1,
+      vnc_missing: 0,
+      auth_failed: 1,
+      other: 0,
+      installing: 1,
+    })
+    expect(store.offlineCount).toBe(1)
+
+    store.statusFilter = 'attention'
+    expect(store.filteredDevices.map((v) => v.device.id)).toEqual(['d-sec', 'd-untrusted', 'd-auth'])
+
+    store.attentionCategory = 'security'
+    expect(store.filteredDevices.map((v) => v.device.id)).toEqual(['d-sec'])
+  })
 })

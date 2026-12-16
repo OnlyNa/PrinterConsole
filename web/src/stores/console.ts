@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, eventsWsUrl, getTabSessionId } from '../api/client'
 import type {
+  AttentionCategory,
   DefaultCredentialsConfig,
   DefaultCredentialsInput,
   DeviceInput,
@@ -43,6 +44,7 @@ export const useConsoleStore = defineStore('console', () => {
   const searchQuery = ref('')
   const selectedGroup = ref('ALL')
   const statusFilter = ref<StatusFilter>('all')
+  const attentionCategory = ref<AttentionCategory>('all')
   const activeControlDeviceId = ref<string | null>(null)
   const discoveryDrawerOpen = ref(false)
   const logDrawerDeviceId = ref<string | null>(null)
@@ -78,29 +80,37 @@ export const useConsoleStore = defineStore('console', () => {
     return Array.from(counts.entries()).map(([name, count]) => ({ name, count }))
   })
 
+  function classifyAttention(v: DeviceView): { category: Exclude<AttentionCategory, 'all'>; priority: number } | null {
+    switch (v.status.summary_status) {
+      case 'HOST_KEY_MISMATCH':
+      case 'IDENTITY_CONFLICT':
+        return { category: 'security', priority: 1 }
+      case 'HOST_KEY_UNTRUSTED':
+        return { category: 'untrusted', priority: 2 }
+      case 'VNC_NOT_INSTALLED':
+        return { category: 'vnc_missing', priority: 3 }
+      case 'AUTH_FAILED':
+        return { category: 'auth_failed', priority: 4 }
+      case 'PORT_CONFLICT':
+      case 'ERROR':
+        return { category: 'other', priority: 5 }
+      default:
+        return null
+    }
+  }
+
   const filteredDevices = computed(() => {
     const q = searchQuery.value.trim().toLowerCase()
-    return devices.value.filter((v) => {
+    const list = devices.value.filter((v) => {
       if (selectedGroup.value !== 'ALL' && v.device.group_name !== selectedGroup.value) {
         return false
       }
       if (statusFilter.value === 'streaming') {
         if (localStreamStates.value[v.device.id] !== 'live_frame') return false
       } else if (statusFilter.value === 'attention') {
-        if (
-          ![
-            'VNC_NOT_INSTALLED',
-            'VNC_INSTALLING',
-            'AUTH_FAILED',
-            'HOST_KEY_UNTRUSTED',
-            'HOST_KEY_MISMATCH',
-            'IDENTITY_CONFLICT',
-            'PORT_CONFLICT',
-            'ERROR',
-          ].includes(v.status.summary_status)
-        ) {
-          return false
-        }
+        const cls = classifyAttention(v)
+        if (!cls) return false
+        if (attentionCategory.value !== 'all' && cls.category !== attentionCategory.value) return false
       } else if (statusFilter.value === 'offline') {
         if (v.status.reachability !== 'OFFLINE' && v.status.summary_status !== 'OFFLINE') return false
       }
@@ -112,6 +122,10 @@ export const useConsoleStore = defineStore('console', () => {
         v.device.notes.toLowerCase().includes(q)
       )
     })
+    if (statusFilter.value === 'attention') {
+      return [...list].sort((a, b) => (classifyAttention(a)?.priority ?? 99) - (classifyAttention(b)?.priority ?? 99))
+    }
+    return list
   })
 
   const liveFrameCount = computed(() =>
@@ -129,27 +143,38 @@ export const useConsoleStore = defineStore('console', () => {
     ).length,
   )
 
-  const attentionCount = computed(() =>
-    devices.value.filter((v) =>
-      [
-        'VNC_NOT_INSTALLED',
-        'VNC_INSTALLING',
-        'AUTH_FAILED',
-        'HOST_KEY_UNTRUSTED',
-        'HOST_KEY_MISMATCH',
-        'IDENTITY_CONFLICT',
-        'PORT_CONFLICT',
-        'ERROR',
-      ].includes(v.status.summary_status),
-    ).length,
-  )
+  const attentionBreakdown = computed(() => {
+    const counts = {
+      total: 0,
+      security: 0,
+      untrusted: 0,
+      vnc_missing: 0,
+      auth_failed: 0,
+      other: 0,
+      installing: 0,
+    }
+    for (const v of devices.value) {
+      if (v.status.summary_status === 'VNC_INSTALLING') {
+        counts.installing++
+        continue
+      }
+      const cls = classifyAttention(v)
+      if (cls) {
+        counts.total++
+        counts[cls.category]++
+      }
+    }
+    return counts
+  })
+
+  const attentionCount = computed(() => attentionBreakdown.value.total)
 
   const onlineCount = computed(() =>
     devices.value.filter((v) => v.status.reachability === 'ONLINE').length,
   )
 
   const offlineCount = computed(() =>
-    devices.value.filter((v) => v.status.reachability === 'OFFLINE').length,
+    devices.value.filter((v) => v.status.reachability === 'OFFLINE' || v.status.summary_status === 'OFFLINE').length,
   )
 
   const duplicateNameSet = computed(() => {
@@ -740,6 +765,7 @@ export const useConsoleStore = defineStore('console', () => {
     searchQuery,
     selectedGroup,
     statusFilter,
+    attentionCategory,
     activeControlDeviceId,
     activeControlDevice,
     discoveryDrawerOpen,
@@ -760,6 +786,7 @@ export const useConsoleStore = defineStore('console', () => {
     liveFrameCount,
     vncReadyCount,
     attentionCount,
+    attentionBreakdown,
     onlineCount,
     offlineCount,
     duplicateNameSet,

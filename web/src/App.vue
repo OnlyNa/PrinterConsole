@@ -139,6 +139,9 @@ function selectGroupFromSidebar(groupName: string) {
 
 function selectStatusFilter(f: StatusFilter) {
   store.statusFilter = f
+  if (f !== 'attention') {
+    store.attentionCategory = 'all'
+  }
   if (store.activeControlDeviceId || store.nav !== 'overview') {
     store.closeDeviceControl()
     store.nav = 'overview'
@@ -206,7 +209,10 @@ function selectGridCols(cols: 2 | 3 | 4) {
                 :class="{ active: store.statusFilter === 'attention' }"
                 @click="selectStatusFilter('attention')"
               >
-                <span class="dot dot-amber" />
+                <span
+                  class="dot"
+                  :class="store.attentionBreakdown.security > 0 || store.attentionBreakdown.auth_failed > 0 ? 'dot-red' : 'dot-amber'"
+                />
                 <span>待处理</span>
                 <span class="mono seg-cnt">{{ store.attentionCount }}</span>
               </button>
