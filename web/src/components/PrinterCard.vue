@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NInput, NProgress, NSpace, NSpin, NTag, NTooltip } from 'naive-ui'
+import { NButton, NCheckbox, NInput, NProgress, NSpace, NSpin, NTag, NTooltip } from 'naive-ui'
 import VncScreen from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
 import type { DeviceView } from '../types'
@@ -11,6 +11,8 @@ const props = defineProps<{
   view: DeviceView
   sessionId: string
   streamActive: boolean
+  selectable?: boolean
+  selected?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -21,6 +23,7 @@ const emit = defineEmits<{
   (e: 'confirm-hostkey', view: DeviceView): void
   (e: 'install-vnc', id: string, sudoPassword: string): void
   (e: 'open-settings'): void
+  (e: 'update:selected', checked: boolean): void
 }>()
 
 const localState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle')
@@ -182,6 +185,9 @@ function onDims(w: number, h: number) {
   <article class="printer-card">
     <header class="card-header">
       <div class="card-title-row">
+        <span v-if="selectable" class="card-select-wrap" @click.stop>
+          <NCheckbox :checked="!!selected" @update:checked="(v: boolean) => emit('update:selected', v)" />
+        </span>
         <span class="status-dot" :style="{ backgroundColor: statusColor }" />
         <span class="device-name" :title="view.device.name">{{ view.device.name }}</span>
         <span class="device-host mono">{{ view.device.host }}</span>

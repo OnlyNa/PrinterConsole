@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NEmpty, NInput, NPagination, NSelect, NSpace, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, useMessage } from 'naive-ui'
 import PrinterCard from '../components/PrinterCard.vue'
 import { useConsoleStore } from '../stores/console'
 import type { DeviceView } from '../types'
@@ -13,6 +13,73 @@ const overviewRef = ref<HTMLElement | null>(null)
 const page = ref(1)
 const pageSize = 12
 const isFullscreen = ref(false)
+
+type BatchScope = 'page' | 'filtered' | 'selected'
+const batchModalMode = ref<'disconnect' | 'reconnect' | null>(null)
+const batchScope = ref<BatchScope>('page')
+const persistManualDisconnect = ref(false)
+const batchRunning = ref(false)
+
+const pageAllSelected = computed(
+  () =>
+    pagedDevices.value.length > 0 &&
+    pagedDevices.value.every((v) => store.selectedDeviceIds.includes(v.device.id)),
+)
+
+function toggleSelectPage() {
+  const pageIds = pagedDevices.value.map((v) => v.device.id)
+  if (pageAllSelected.value) {
+    store.selectDeviceIds(store.selectedDeviceIds.filter((id) => !pageIds.includes(id)))
+  } else {
+    store.selectDeviceIds(pageIds, true)
+  }
+}
+
+const batchScopeIds = computed(() => {
+  if (batchScope.value === 'selected') return [...store.selectedDeviceIds]
+  if (batchScope.value === 'filtered') return store.filteredDevices.map((v) => v.device.id)
+  return pagedDevices.value.map((v) => v.device.id)
+})
+
+const reconnectPreview = computed(() => store.getReconnectPlan(batchScopeIds.value))
+
+function openBatchModal(mode: 'disconnect' | 'reconnect') {
+  batchScope.value = store.selectedDeviceIds.length > 0 ? 'selected' : 'page'
+  persistManualDisconnect.value = false
+  batchModalMode.value = mode
+}
+
+async function confirmBatchAction() {
+  const ids = batchScopeIds.value
+  if (ids.length === 0) return
+  batchRunning.value = true
+  try {
+    if (batchModalMode.value === 'disconnect') {
+      const res = await store.disconnectDevices(ids, {
+        persistManualDisconnect: persistManualDisconnect.value,
+      })
+      message.info(
+        persistManualDisconnect.value
+          ? `已断开 ${res.disconnected} 台设备并记住手动断开状态`
+          : `已临时断开 ${res.disconnected} 台设备（未影响其他页面与自动连接配置）`,
+      )
+    } else if (batchModalMode.value === 'reconnect') {
+      const res = await store.reconnectDevices(ids)
+      if (res.failed.length > 0) {
+        message.warning(
+          `重连完成：成功 ${res.succeeded} 台，失败 ${res.failed.length} 台（跳过正常画面 ${res.skippedStreaming} 台、离线 ${res.skippedOffline} 台）`,
+        )
+      } else {
+        message.success(
+          `重连完成：已发起 ${res.succeeded} 台（跳过正常画面 ${res.skippedStreaming} 台、离线 ${res.skippedOffline} 台）`,
+        )
+      }
+    }
+    batchModalMode.value = null
+  } finally {
+    batchRunning.value = false
+  }
+}
 
 function syncFullscreen() {
   isFullscreen.value = document.fullscreenElement === overviewRef.value
@@ -103,10 +170,17 @@ function toggleFullscreen() {
           style="width: 170px"
         />
         <span class="count-hint">共 {{ store.filteredDevices.length }} 台</span>
+        <NButton v-if="pagedDevices.length > 0" size="tiny" quaternary @click="toggleSelectPage">
+          {{ pageAllSelected ? '取消本页全选' : '全选本页' }}
+        </NButton>
+        <template v-if="store.selectedDeviceIds.length > 0">
+          <span class="count-hint">已选 {{ store.selectedDeviceIds.length }} 台</span>
+          <NButton size="tiny" quaternary @click="store.clearSelectedDevices()">清空</NButton>
+        </template>
       </div>
 
       <div class="subbar-dock">
-        <button class="dock-btn" type="button" @click="store.connectAllFiltered()">
+        <button class="dock-btn" type="button" @click="openBatchModal('reconnect')">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
             <path d="M21 3v5h-5" />
@@ -114,12 +188,12 @@ function toggleFullscreen() {
           <span>重连在线</span>
         </button>
         <span class="dock-sep" />
-        <button class="dock-btn danger" type="button" @click="store.disconnectAllFiltered()">
+        <button class="dock-btn danger" type="button" @click="openBatchModal('disconnect')">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
             <line x1="12" y1="2" x2="12" y2="12" />
           </svg>
-          <span>全部断开</span>
+          <span>批量断开</span>
         </button>
         <span class="dock-sep" />
         <button class="dock-btn" :class="{ active: isFullscreen }" type="button" @click="toggleFullscreen">
@@ -162,6 +236,9 @@ function toggleFullscreen() {
         :view="view"
         :session-id="`${store.tabSessionId}:preview-${view.device.id}`"
         :stream-active="!!store.desiredStreams[view.device.id]"
+        :selectable="true"
+        :selected="store.selectedDeviceIds.includes(view.device.id)"
+        @update:selected="(checked) => store.toggleSelectDevice(view.device.id, checked)"
         @connect="handleConnect"
         @disconnect="handleDisconnect"
         @open-control="(id) => store.openDeviceControl(id)"
@@ -175,6 +252,72 @@ function toggleFullscreen() {
     <div v-if="store.filteredDevices.length > pageSize" class="pager-row">
       <NPagination v-model:page="page" :page-size="pageSize" :item-count="store.filteredDevices.length" size="small" />
     </div>
+
+    <NModal
+      :show="batchModalMode !== null"
+      preset="card"
+      :title="batchModalMode === 'disconnect' ? '确认批量断开画面连接' : '重连在线设备'"
+      style="width: 480px; max-width: 94vw"
+      @update:show="(v: boolean) => { if (!v) batchModalMode = null }"
+    >
+      <div class="batch-modal-body">
+        <div class="batch-field-label">选择作用范围：</div>
+        <NRadioGroup v-model:value="batchScope">
+          <NSpace vertical size="small">
+            <NRadio value="page">
+              仅本页设备（当前第 {{ page }} 页，共 {{ pagedDevices.length }} 台）
+            </NRadio>
+            <NRadio value="filtered">
+              全部筛选结果（共 {{ store.filteredDevices.length }} 台，含其他分页）
+            </NRadio>
+            <NRadio value="selected" :disabled="store.selectedDeviceIds.length === 0">
+              已选设备（{{ store.selectedDeviceIds.length }} 台）
+            </NRadio>
+          </NSpace>
+        </NRadioGroup>
+
+        <template v-if="batchModalMode === 'disconnect'">
+          <NCheckbox v-model:checked="persistManualDisconnect" style="margin-top: 8px">
+            记住手动断开状态（刷新页面后不再自动连屏，直到手动重新连接）
+          </NCheckbox>
+          <div class="batch-hint">
+            未勾选时仅在当前窗口临时断开选定范围的画面，不影响刷新或自动重连设置。
+          </div>
+        </template>
+
+        <template v-else-if="batchModalMode === 'reconnect'">
+          <NAlert type="info" :bordered="false" size="small">
+            将尝试重连 <strong>{{ reconnectPreview.targets.length }}</strong> 台在线且未正常出画设备
+            （自动跳过 <strong>{{ reconnectPreview.skippedStreaming }}</strong> 台已正常画面、
+            <strong>{{ reconnectPreview.skippedOffline }}</strong> 台离线设备）。
+          </NAlert>
+          <div v-if="reconnectPreview.targets.length > 0" class="batch-target-list">
+            目标设备：{{ reconnectPreview.targets.slice(0, 8).map((v) => v.device.name).join('、') }}
+            <template v-if="reconnectPreview.targets.length > 8">
+              等 {{ reconnectPreview.targets.length }} 台
+            </template>
+          </div>
+        </template>
+      </div>
+
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="batchModalMode = null">取消</NButton>
+          <NButton
+            :type="batchModalMode === 'disconnect' ? 'error' : 'primary'"
+            :loading="batchRunning"
+            :disabled="batchModalMode === 'disconnect' ? batchScopeIds.length === 0 : reconnectPreview.targets.length === 0"
+            @click="confirmBatchAction"
+          >
+            {{
+              batchModalMode === 'disconnect'
+                ? `确认断开 (${batchScopeIds.length} 台)`
+                : `开始重连 (${reconnectPreview.targets.length} 台)`
+            }}
+          </NButton>
+        </NSpace>
+      </template>
+    </NModal>
   </div>
 </template>
 
@@ -267,5 +410,23 @@ function toggleFullscreen() {
   display: flex;
   justify-content: flex-end;
   padding: 4px 0;
+}
+.batch-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.batch-field-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.batch-hint {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+.batch-target-list {
+  font-size: 12px;
+  color: var(--pc-text-secondary);
+  line-height: 1.5;
 }
 </style>

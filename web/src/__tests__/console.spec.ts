@@ -276,4 +276,41 @@ describe('console store', () => {
     host.remove()
     vi.unstubAllGlobals()
   })
+
+  it('scopes batch disconnect without poisoning manualDisconnected unless requested, and skips offline/streaming on reconnect', async () => {
+    const store = useConsoleStore()
+    const d1 = makeView('dev-1', 'SK3-01')
+    d1.status.reachability = 'ONLINE'
+    d1.status.stream_state = 'IDLE'
+    const d2 = makeView('dev-2', 'SK3-02')
+    d2.status.reachability = 'ONLINE'
+    d2.status.stream_state = 'STREAMING'
+    const d3 = makeView('dev-3', 'SK3-03')
+    d3.status.reachability = 'OFFLINE'
+    d3.status.stream_state = 'IDLE'
+    store.devices = [d1, d2, d3]
+    store.desiredStreams = { 'dev-1': true, 'dev-2': true, 'dev-3': true }
+
+    const disconnectSpy = vi.spyOn(api, 'disconnectDevice').mockResolvedValue({ status: d1.status })
+    const connectSpy = vi.spyOn(api, 'connectDevice').mockResolvedValue({ status: { ...d1.status, stream_state: 'CONNECTING' } })
+
+    // Page-only temporary disconnect: only disconnects dev-1, keeps dev-2 active and does not write pc-manual-disconnected
+    await store.disconnectDevices(['dev-1'], { persistManualDisconnect: false })
+    expect(disconnectSpy).toHaveBeenCalledWith('dev-1', expect.any(String))
+    expect(store.desiredStreams['dev-1']).toBe(false)
+    expect(store.desiredStreams['dev-2']).toBe(true)
+    expect(store.isManualDisconnected('dev-1')).toBe(false)
+
+    // Persistent manual disconnect writes manualDisconnected
+    await store.disconnectDevices(['dev-1'], { persistManualDisconnect: true })
+    expect(store.isManualDisconnected('dev-1')).toBe(true)
+
+    // Reconnect plan skips dev-2 (already STREAMING) and dev-3 (OFFLINE), only connects dev-1
+    const res = await store.reconnectDevices(['dev-1', 'dev-2', 'dev-3'])
+    expect(res.attempted).toBe(1)
+    expect(res.skippedStreaming).toBe(1)
+    expect(res.skippedOffline).toBe(1)
+    expect(connectSpy).toHaveBeenCalledTimes(1)
+    expect(connectSpy).toHaveBeenCalledWith('dev-1')
+  })
 })

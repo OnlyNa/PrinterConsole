@@ -51,6 +51,7 @@ export const useConsoleStore = defineStore('console', () => {
   const desiredStreams = ref<Record<string, boolean>>({})
   const rememberedStreams = ref<Record<string, boolean>>(loadBoolMap(REMEMBERED_STREAMS_KEY))
   const manualDisconnected = ref<Record<string, boolean>>(loadBoolMap(MANUAL_DISCONNECT_KEY))
+  const selectedDeviceIds = ref<string[]>([])
   // Track active web control leases held by this browser tab.
   const heldLeases = ref<Record<string, string>>({})
   const tabSessionId = getTabSessionId()
@@ -406,6 +407,7 @@ export const useConsoleStore = defineStore('console', () => {
     delete heldLeases.value[id]
     await api.deleteDevice(id)
     devices.value = devices.value.filter((v) => v.device.id !== id)
+    selectedDeviceIds.value = selectedDeviceIds.value.filter((x) => x !== id)
     if (activeControlDeviceId.value === id) {
       activeControlDeviceId.value = null
     }
@@ -462,17 +464,110 @@ export const useConsoleStore = defineStore('console', () => {
     await api.disconnectDevice(id, `${tabSessionId}:preview-${id}`).catch(() => {})
   }
 
-  async function connectAllFiltered() {
-    for (const v of filteredDevices.value) {
-      connectStream(v.device.id).catch(() => {})
+  function toggleSelectDevice(id: string, checked?: boolean) {
+    const exists = selectedDeviceIds.value.includes(id)
+    const next = checked ?? !exists
+    if (next && !exists) {
+      selectedDeviceIds.value.push(id)
+    } else if (!next && exists) {
+      selectedDeviceIds.value = selectedDeviceIds.value.filter((x) => x !== id)
     }
   }
 
-  async function disconnectAllFiltered() {
-    for (const v of filteredDevices.value) {
-      markManualDisconnect(v.device.id)
-      await releaseControl(v.device.id).catch(() => {})
+  function selectDeviceIds(ids: string[], append = false) {
+    if (append) {
+      const merged = new Set([...selectedDeviceIds.value, ...ids])
+      selectedDeviceIds.value = Array.from(merged)
+    } else {
+      selectedDeviceIds.value = Array.from(new Set(ids))
     }
+  }
+
+  function clearSelectedDevices() {
+    selectedDeviceIds.value = []
+  }
+
+  function getReconnectPlan(ids: string[]) {
+    const idSet = new Set(ids)
+    const candidates = devices.value.filter((v) => idSet.has(v.device.id))
+    const targets: DeviceView[] = []
+    let skippedStreaming = 0
+    let skippedOffline = 0
+    for (const v of candidates) {
+      if (v.status.reachability === 'OFFLINE') {
+        skippedOffline++
+        continue
+      }
+      if (desiredStreams.value[v.device.id] && v.status.stream_state === 'STREAMING') {
+        skippedStreaming++
+        continue
+      }
+      targets.push(v)
+    }
+    return { targets, skippedStreaming, skippedOffline }
+  }
+
+  async function runWithConcurrency<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
+    let idx = 0
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (idx < items.length) {
+        const cur = items[idx++]
+        await fn(cur)
+      }
+    })
+    await Promise.all(workers)
+  }
+
+  async function reconnectDevices(ids: string[]) {
+    const plan = getReconnectPlan(ids)
+    let succeeded = 0
+    const failed: Array<{ id: string; name: string; error: string }> = []
+    await runWithConcurrency(plan.targets, 4, async (v) => {
+      try {
+        await connectStream(v.device.id)
+        succeeded++
+      } catch (err: any) {
+        failed.push({
+          id: v.device.id,
+          name: v.device.name,
+          error: err?.message || '连接失败',
+        })
+      }
+    })
+    return {
+      attempted: plan.targets.length,
+      succeeded,
+      failed,
+      skippedStreaming: plan.skippedStreaming,
+      skippedOffline: plan.skippedOffline,
+    }
+  }
+
+  async function disconnectDevices(ids: string[], opts: { persistManualDisconnect: boolean }) {
+    const uniqueIds = Array.from(new Set(ids))
+    await runWithConcurrency(uniqueIds, 6, async (id) => {
+      if (opts.persistManualDisconnect) {
+        markManualDisconnect(id)
+      } else {
+        desiredStreams.value[id] = false
+      }
+      if (heldLeases.value[id]) {
+        await releaseControl(id).catch(() => {})
+      }
+      await api.disconnectDevice(id, `${tabSessionId}:preview-${id}`).catch(() => {})
+    })
+    return { disconnected: uniqueIds.length }
+  }
+
+  async function connectAllFiltered() {
+    return reconnectDevices(filteredDevices.value.map((v) => v.device.id))
+  }
+
+  async function disconnectAllFiltered() {
+    return disconnectDevices(
+      filteredDevices.value.map((v) => v.device.id),
+      { persistManualDisconnect: false },
+    )
   }
 
   async function acquireControl(id: string, takeover = false) {
@@ -546,6 +641,7 @@ export const useConsoleStore = defineStore('console', () => {
     logDrawerDeviceId,
     logDrawerDevice,
     desiredStreams,
+    selectedDeviceIds,
     heldLeases,
     tabSessionId,
     hostKeyPrompt,
@@ -579,6 +675,12 @@ export const useConsoleStore = defineStore('console', () => {
     testDevice,
     connectStream,
     disconnectStream,
+    toggleSelectDevice,
+    selectDeviceIds,
+    clearSelectedDevices,
+    getReconnectPlan,
+    reconnectDevices,
+    disconnectDevices,
     isManualDisconnected,
     isAutoStreamTarget,
     connectAllFiltered,
