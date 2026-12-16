@@ -155,7 +155,9 @@ async function addBatch() {
 
         <div class="batch-row">
           <span class="muted">
-            待导入 {{ visibleItems.length }} 台
+            待添加 {{ store.unmanagedDiscovered.length }} 条
+            <template v-if="filterQuery.trim()">· 筛选后 {{ visibleItems.length }} 条</template>
+            <template v-if="store.unmanagedConflictCount > 0">· 冲突 {{ store.unmanagedConflictCount }} 条</template>
             <template v-if="store.discoveryStatus?.active_interfaces?.length">
               · 网卡 {{ store.discoveryStatus.active_interfaces.join(', ') }}
             </template>

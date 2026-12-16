@@ -187,10 +187,10 @@ function selectGridCols(cols: 2 | 3 | 4) {
               <button
                 class="seg-btn"
                 :class="{ active: store.statusFilter === 'all' }"
-                :title="`全部 ${store.devices.length} · 在线 ${store.onlineCount} · 服务就绪 ${store.vncReadyCount}`"
+                :title="`已管理设备 ${store.devices.length} 台 · 在线 ${store.onlineCount} 台 · 服务就绪 ${store.vncReadyCount} 台`"
                 @click="selectStatusFilter('all')"
               >
-                <span>全部</span>
+                <span>已管理</span>
                 <span class="mono seg-cnt">{{ store.devices.length }}</span>
               </button>
               <button
@@ -232,7 +232,11 @@ function selectGridCols(cols: 2 | 3 | 4) {
 
           <div class="topbar-right">
             <!-- Single discovery entry point in entire UI -->
-            <button class="disc-pill-btn" @click="store.discoveryDrawerOpen = true">
+            <button
+              class="disc-pill-btn"
+              :title="`待添加发现记录 ${store.unmanagedDiscovered.length} 条${store.unmanagedConflictCount > 0 ? `（含冲突 ${store.unmanagedConflictCount} 条）` : ''}`"
+              @click="store.discoveryDrawerOpen = true"
+            >
               <span class="dot" :class="store.unmanagedDiscovered.length > 0 ? 'dot-green' : 'dot-muted'" />
               <span>局域网发现</span>
               <span class="mono disc-count">{{ store.unmanagedDiscovered.length }}</span>
@@ -402,8 +406,14 @@ function selectGridCols(cols: 2 | 3 | 4) {
               </button>
             </div>
 
-            <!-- Read-only ZeroConf status box (no duplicate action buttons) -->
-            <div v-if="!store.sidebarCollapsed && store.discoveryStatus" class="telemetry-box">
+            <!-- Clickable ZeroConf summary telemetry opening the Discovery drawer -->
+            <button
+              v-if="!store.sidebarCollapsed && store.discoveryStatus"
+              type="button"
+              class="telemetry-box telemetry-btn"
+              title="点击查看局域网发现服务记录"
+              @click="store.discoveryDrawerOpen = true"
+            >
               <div class="telemetry-row">
                 <span>ZeroConf</span>
                 <span class="mono" :style="{ color: store.discoveryStatus.running ? 'var(--pc-green)' : 'var(--pc-muted)' }">
@@ -414,9 +424,12 @@ function selectGridCols(cols: 2 | 3 | 4) {
                 {{ store.discoveryStatus.active_interfaces?.join(', ') || '自动选择网卡' }}
               </div>
               <div class="telemetry-sub mono">
-                局域网在网 {{ store.discoveryStatus.discovered_total }} 台
+                发现服务记录 {{ store.discoveryStatus.discovered_total }} 条
               </div>
-            </div>
+              <div class="telemetry-sub mono">
+                待添加 {{ store.unmanagedDiscovered.length }} 条<span v-if="store.unmanagedConflictCount > 0"> · 冲突 {{ store.unmanagedConflictCount }}</span>
+              </div>
+            </button>
           </aside>
 
           <main class="main-pane" :class="{ 'fixed-mode': !!store.activeControlDeviceId }">
@@ -754,6 +767,18 @@ function selectGridCols(cols: 2 | 3 | 4) {
   flex-direction: column;
   gap: 3px;
   font-size: 11px;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
+}
+.telemetry-btn {
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s;
+}
+.telemetry-btn:hover {
+  border-color: var(--pc-border-strong);
+  background: var(--pc-hover);
 }
 .telemetry-row {
   display: flex;

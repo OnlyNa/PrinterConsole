@@ -896,4 +896,49 @@ describe('console store', () => {
     app.unmount()
     host.remove()
   })
+
+  it('keeps discovery counts decoupled from searchQuery and clarifies record units', () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.discoveredDevices = [
+      {
+        discovery_id: 'd1',
+        service_name: 'sk3-alpha',
+        hostname: 'alpha.local',
+        primary_ip: '192.168.1.10',
+        all_ips: ['192.168.1.10'],
+        moonraker_port: 7125,
+        moonraker_url: 'http://192.168.1.10:7125',
+        mac_address: 'aa:bb:cc:dd:ee:01',
+        network_state: 'ONLINE',
+      },
+      {
+        discovery_id: 'd2',
+        service_name: 'sk3-beta',
+        hostname: 'beta.local',
+        primary_ip: '192.168.1.11',
+        all_ips: ['192.168.1.11'],
+        moonraker_port: 7125,
+        moonraker_url: 'http://192.168.1.11:7125',
+        mac_address: 'aa:bb:cc:dd:ee:02',
+        network_state: 'ONLINE',
+        identity_conflict: 'conflict',
+      },
+      {
+        discovery_id: 'd3',
+        service_name: 'sk3-managed',
+        hostname: 'gamma.local',
+        primary_ip: '192.168.1.12',
+        all_ips: ['192.168.1.12'],
+        moonraker_port: 7125,
+        moonraker_url: 'http://192.168.1.12:7125',
+        managed_device_id: 'dev-1',
+        network_state: 'ONLINE',
+      },
+    ]
+
+    store.searchQuery = 'alpha'
+    expect(store.unmanagedDiscovered).toHaveLength(2)
+    expect(store.unmanagedConflictCount).toBe(1)
+  })
 })

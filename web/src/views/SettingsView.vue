@@ -673,7 +673,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           <div class="tele-cell">
             <span class="tele-label">局域网发现</span>
             <span class="tele-val mono">
-              总计 {{ store.discoveryStatus.discovered_total }} · 未授权 {{ store.discoveryStatus.unmanaged_count }} · 冲突 {{ store.discoveryStatus.conflict_count }}
+              发现记录 {{ store.discoveryStatus.discovered_total }} 条 · 待添加 {{ store.discoveryStatus.unmanaged_count }} 条 · 冲突 {{ store.discoveryStatus.conflict_count }} 条
             </span>
           </div>
           <div class="tele-cell">

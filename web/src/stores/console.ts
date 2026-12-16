@@ -250,18 +250,13 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
-  const unmanagedDiscovered = computed(() => {
-    const q = searchQuery.value.trim().toLowerCase()
-    return discoveredDevices.value.filter((d) => {
-      if (d.managed_device_id) return false
-      if (!q) return true
-      return (
-        d.hostname.toLowerCase().includes(q) ||
-        d.primary_ip.toLowerCase().includes(q) ||
-        d.service_name.toLowerCase().includes(q)
-      )
-    })
-  })
+  const unmanagedDiscovered = computed(() =>
+    discoveredDevices.value.filter((d) => !d.managed_device_id),
+  )
+
+  const unmanagedConflictCount = computed(() =>
+    unmanagedDiscovered.value.filter((d) => Boolean(d.identity_conflict)).length,
+  )
 
   const activeControlDevice = computed(() =>
     devices.value.find((v) => v.device.id === activeControlDeviceId.value) ?? null,
@@ -893,6 +888,7 @@ export const useConsoleStore = defineStore('console', () => {
     offlineCount,
     duplicateNameSet,
     unmanagedDiscovered,
+    unmanagedConflictCount,
     setTheme,
     setGridCols,
     refreshDevices,
