@@ -13,6 +13,7 @@ const filterQuery = ref('')
 const selectedIds = ref<string[]>([])
 const importingBatch = ref(false)
 const updatingAddressId = ref<string | null>(null)
+const drawerWidth = computed(() => Math.min(580, Math.max(320, Math.floor(store.viewportWidth * 0.94))))
 const batchProgress = ref({ done: 0, total: 0, succeeded: 0 })
 const batchFailedItems = ref<{ id: string; label: string; reason: string }[]>([])
 const batchSummary = ref<{ type: 'success' | 'warning'; text: string } | null>(null)
@@ -167,7 +168,7 @@ async function retryFailedBatch() {
 </script>
 
 <template>
-  <NDrawer v-model:show="store.discoveryDrawerOpen" :width="580" placement="right">
+  <NDrawer v-model:show="store.discoveryDrawerOpen" :width="drawerWidth" placement="right">
     <NDrawerContent closable>
       <template #header>
         <div class="drawer-head-wrap">

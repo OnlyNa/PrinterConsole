@@ -29,6 +29,7 @@ let listRequestSeq = 0
 let previewRequestSeq = 0
 
 const devView = computed(() => store.logDrawerDevice)
+const drawerWidth = computed(() => Math.min(560, Math.max(320, Math.floor(store.viewportWidth * 0.94))))
 
 const remoteDataPath = computed(() => {
   const user = devView.value?.device.ssh_user?.trim()
@@ -197,7 +198,7 @@ async function handlePreviewOne(relPath: string) {
 </script>
 
 <template>
-  <NDrawer v-model:show="drawerVisible" :width="560" placement="right">
+  <NDrawer v-model:show="drawerVisible" :width="drawerWidth" placement="right">
     <NDrawerContent closable>
       <template #header>
         <div v-if="devView" class="head-wrap">

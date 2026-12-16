@@ -44,6 +44,7 @@ export const useConsoleStore = defineStore('console', () => {
   const sidebarCollapsed = ref(false)
   const theme = ref<'dark' | 'light'>((localStorage.getItem('pc-theme') as 'dark' | 'light') || 'dark')
   const gridCols = ref<1 | 2 | 3 | 4>((Number(localStorage.getItem('pc-grid-cols')) as 1 | 2 | 3 | 4) || 2)
+  const viewportWidth = ref<number>(typeof window !== 'undefined' ? window.innerWidth : 1440)
   const searchQuery = ref('')
   const selectedGroup = ref('ALL')
   const statusFilter = ref<StatusFilter>('all')
@@ -279,7 +280,22 @@ export const useConsoleStore = defineStore('console', () => {
     localStorage.setItem('pc-grid-cols', String(cols))
   }
 
-  const effectiveGridCols = computed(() => gridCols.value)
+  function setViewportWidth(width: number) {
+    if (!Number.isFinite(width) || width <= 0) return
+    viewportWidth.value = Math.round(width)
+  }
+
+  const maxSupportedCols = computed<1 | 2 | 3 | 4>(() => {
+    const w = viewportWidth.value
+    if (w < 640) return 1
+    if (w < 980) return 2
+    if (w < 1360) return 3
+    return 4
+  })
+
+  const effectiveGridCols = computed<1 | 2 | 3 | 4>(() =>
+    Math.min(gridCols.value, maxSupportedCols.value) as 1 | 2 | 3 | 4,
+  )
 
   async function refreshDevices() {
     loading.value = true
@@ -963,7 +979,10 @@ export const useConsoleStore = defineStore('console', () => {
     duplicateNameSet,
     unmanagedDiscovered,
     unmanagedConflictCount,
+    viewportWidth,
+    maxSupportedCols,
     effectiveGridCols,
+    setViewportWidth,
     setTheme,
     setGridCols,
     refreshDevices,

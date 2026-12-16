@@ -104,15 +104,30 @@ watch(
   { immediate: true },
 )
 
+let mainPaneObserver: ResizeObserver | null = null
+
 function syncResponsiveSidebar() {
   if (window.innerWidth <= 768) {
     store.sidebarCollapsed = true
   }
+  const mainPane = document.querySelector('.main-pane') as HTMLElement | null
+  const measured = mainPane && mainPane.clientWidth > 0 ? mainPane.clientWidth : window.innerWidth
+  store.setViewportWidth(measured)
 }
 
 onMounted(async () => {
   syncResponsiveSidebar()
   window.addEventListener('resize', syncResponsiveSidebar)
+  if (typeof ResizeObserver !== 'undefined') {
+    const mainPane = document.querySelector('.main-pane') as HTMLElement | null
+    if (mainPane) {
+      mainPaneObserver = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect.width
+        if (w && w > 0) store.setViewportWidth(w)
+      })
+      mainPaneObserver.observe(mainPane)
+    }
+  }
   await store.refreshDevices().catch(() => {})
   if (store.defaultCredentials?.needs_setup && !store.devices.length && !localStorage.getItem('pc-credential-setup-skipped')) {
     setupDefaults.value = store.defaultCredentials
@@ -122,6 +137,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', syncResponsiveSidebar)
+  mainPaneObserver?.disconnect()
+  mainPaneObserver = null
   store.stopEvents()
 })
 
@@ -267,8 +284,9 @@ function selectGridCols(cols: 2 | 3 | 4) {
             <div class="seg-strip grid-switcher" role="group" aria-label="每行列数">
               <button
                 class="grid-icon-btn"
-                :class="{ active: store.gridCols === 2 || store.gridCols === 1 }"
-                title="2列视图"
+                :class="{ active: store.effectiveGridCols <= 2 }"
+                :disabled="2 > store.maxSupportedCols"
+                :title="2 > store.maxSupportedCols ? `当前视口宽度仅支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '2列视图'"
                 @click="selectGridCols(2)"
               >
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
@@ -280,8 +298,9 @@ function selectGridCols(cols: 2 | 3 | 4) {
               </button>
               <button
                 class="grid-icon-btn"
-                :class="{ active: store.gridCols === 3 }"
-                title="3列视图"
+                :class="{ active: store.effectiveGridCols === 3 }"
+                :disabled="3 > store.maxSupportedCols"
+                :title="3 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '3列视图'"
                 @click="selectGridCols(3)"
               >
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
@@ -298,8 +317,9 @@ function selectGridCols(cols: 2 | 3 | 4) {
               </button>
               <button
                 class="grid-icon-btn"
-                :class="{ active: store.gridCols === 4 }"
-                title="4列视图"
+                :class="{ active: store.effectiveGridCols === 4 }"
+                :disabled="4 > store.maxSupportedCols"
+                :title="4 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '4列视图'"
                 @click="selectGridCols(4)"
               >
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
@@ -671,8 +691,12 @@ function selectGridCols(cols: 2 | 3 | 4) {
   cursor: pointer;
   transition: all 0.15s;
 }
-.grid-icon-btn:hover {
+.grid-icon-btn:hover:not(:disabled) {
   color: var(--pc-text);
+}
+.grid-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 .grid-icon-btn.active {
   background: rgba(52, 211, 153, 0.14);

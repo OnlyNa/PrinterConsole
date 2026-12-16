@@ -583,11 +583,6 @@ function toggleFullscreen() {
   gap: 14px;
   align-content: start;
 }
-@media (max-width: 1080px) {
-  .device-grid {
-    grid-template-columns: 1fr !important;
-  }
-}
 .pager-row {
   display: flex;
   justify-content: flex-end;

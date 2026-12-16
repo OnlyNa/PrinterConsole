@@ -1682,4 +1682,25 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     expect(getDeviceStatusMeta('OFFLINE')).toMatchObject({ label: '设备离线', tone: 'gray', tagType: 'default' })
     expect(getAiModeMeta('INTERACTIVE')).toMatchObject({ label: '可交互', tone: 'amber', tagType: 'warning' })
   })
+
+  it('clamps effectiveGridCols to viewport width and restores user preference when widened', () => {
+    const store = useConsoleStore()
+    store.setGridCols(4)
+    store.setViewportWidth(1440)
+    expect(store.maxSupportedCols).toBe(4)
+    expect(store.effectiveGridCols).toBe(4)
+
+    store.setViewportWidth(900)
+    expect(store.maxSupportedCols).toBe(2)
+    expect(store.effectiveGridCols).toBe(2)
+    expect(store.gridCols).toBe(4)
+
+    store.setViewportWidth(500)
+    expect(store.maxSupportedCols).toBe(1)
+    expect(store.effectiveGridCols).toBe(1)
+
+    // Restores saved 4-col preference automatically when window widens again
+    store.setViewportWidth(1440)
+    expect(store.effectiveGridCols).toBe(4)
+  })
 })
