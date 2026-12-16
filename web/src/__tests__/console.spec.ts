@@ -1703,4 +1703,43 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     store.setViewportWidth(1440)
     expect(store.effectiveGridCols).toBe(4)
   })
+
+  it('retains existing devices on refresh failure, surfaces backendReachable=false, and recovers cleanly', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.devices = [makeView('dev-ret-1', 'SK3-Retained')]
+
+    const listSpy = vi
+      .spyOn(api, 'listDevices')
+      .mockRejectedValueOnce(new Error('HTTP 503 服务暂不可用'))
+      .mockResolvedValueOnce({ devices: [makeView('dev-ret-1', 'SK3-Retained')] })
+    const discSpy = vi.spyOn(api, 'listDiscoveredDevices').mockResolvedValue({ devices: [], status: dummyDiscoveryStatus })
+    const credSpy = vi.spyOn(api, 'getDefaultCredentials').mockResolvedValue({
+      ssh_port: 22,
+      ssh_user: 'anisoprint',
+      auth_type: 'key',
+      ssh_key_path: '',
+      has_password: false,
+      vnc_port: 5900,
+      x11_display: ':0',
+      xauthority_path: '/home/anisoprint/.Xauthority',
+      use_as_sudo: true,
+    })
+
+    await expect(store.refreshDevices()).rejects.toThrow('HTTP 503')
+    expect(store.backendReachable).toBe(false)
+    expect(store.lastError).toContain('503')
+    // Retained devices must NOT be wiped on transient backend failure
+    expect(store.devices).toHaveLength(1)
+
+    await store.refreshDevices()
+    expect(store.backendReachable).toBe(true)
+    expect(store.lastError).toBe('')
+    expect(store.initialLoaded).toBe(true)
+    expect(store.lastSyncedAt).toBeTruthy()
+
+    listSpy.mockRestore()
+    discSpy.mockRestore()
+    credSpy.mockRestore()
+  })
 })

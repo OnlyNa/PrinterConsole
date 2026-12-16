@@ -462,6 +462,23 @@ function selectGridCols(cols: 2 | 3 | 4) {
           </aside>
 
           <main class="main-pane" :class="{ 'fixed-mode': !!store.activeControlDeviceId }">
+            <div v-if="!store.backendReachable" class="global-conn-banner" role="alert">
+              <div class="conn-banner-text">
+                <strong>与本地控制台服务连接异常：</strong>
+                <span>{{ store.lastError || '后端服务暂不可达，已保留最近同步数据' }}</span>
+                <span v-if="store.lastSyncedAt" class="conn-sync-time mono">
+                  上次同步 {{ new Date(store.lastSyncedAt).toLocaleTimeString() }}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="conn-retry-btn"
+                :disabled="store.loading"
+                @click="store.refreshDevices().catch(() => {})"
+              >
+                {{ store.loading ? '重试中...' : '立即重试' }}
+              </button>
+            </div>
             <!-- Keep the cards' read-only VNC sessions alive when navigating away. -->
             <OverviewView v-show="!store.activeControlDeviceId && store.nav === 'overview'" @add-device="openAddDevice" />
             <ControlView v-if="store.activeControlDeviceId" />
@@ -833,5 +850,41 @@ function selectGridCols(cols: 2 | 3 | 4) {
   padding: 12px 16px;
   display: flex;
   flex-direction: column;
+}
+.global-conn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.12);
+  color: var(--pc-text);
+  font-size: var(--pc-fs-meta);
+}
+.conn-banner-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.conn-sync-time {
+  color: var(--pc-muted);
+}
+.conn-retry-btn {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--pc-border-strong);
+  background: var(--pc-surface);
+  color: var(--pc-text);
+  font-size: var(--pc-fs-meta);
+  cursor: pointer;
+}
+.conn-retry-btn:hover:not(:disabled) {
+  background: var(--pc-hover);
 }
 </style>

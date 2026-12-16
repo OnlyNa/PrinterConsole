@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref } from 'vue'
-import { NAlert, NButton, NDataTable, NInput, NPagination, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NDataTable, NEmpty, NInput, NPagination, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
 import { useConsoleStore } from '../stores/console'
@@ -14,6 +14,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 25
 const loading = ref(false)
+const initialLoaded = ref(false)
 const loadError = ref('')
 
 const filterDeviceId = ref<string | null>(null)
@@ -97,6 +98,7 @@ async function load(resetPage = false) {
     })
     logs.value = res.audit_logs ?? []
     total.value = typeof res.total === 'number' ? res.total : logs.value.length
+    initialLoaded.value = true
   } catch (err: any) {
     loadError.value = err?.message || '读取审计日志失败'
   } finally {
@@ -239,14 +241,25 @@ const columns: DataTableColumns<AuditRecord> = [
       </NButton>
     </div>
 
-    <NAlert v-if="loadError" type="error" size="small" :bordered="false">
+    <NAlert v-if="loadError && logs.length > 0" type="error" size="small" :bordered="false">
       <NSpace align="center" justify="space-between">
-        <span>{{ loadError }}</span>
+        <span>刷新失败（已保留上次数据）：{{ loadError }}</span>
         <NButton size="tiny" secondary @click="load(false)">重试</NButton>
       </NSpace>
     </NAlert>
 
-    <NDataTable :columns="columns" :data="logs" :loading="loading" size="small" :pagination="false" />
+    <div v-if="!initialLoaded && loading && logs.length === 0" style="padding: 32px 0; text-align: center">
+      <NSpin size="small" />
+      <div style="margin-top: 8px; color: var(--pc-muted)">正在加载审计日志...</div>
+    </div>
+    <div v-else-if="loadError && logs.length === 0" style="padding: 28px 0">
+      <NEmpty :description="`读取审计日志失败：${loadError}`">
+        <template #extra>
+          <NButton size="small" type="primary" :loading="loading" @click="load(false)">重试</NButton>
+        </template>
+      </NEmpty>
+    </div>
+    <NDataTable v-else :columns="columns" :data="logs" :loading="loading" size="small" :pagination="false" />
 
     <div v-if="total > pageSize" class="pager-row">
       <NPagination

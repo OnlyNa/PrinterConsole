@@ -38,6 +38,10 @@ export const useConsoleStore = defineStore('console', () => {
   const discoveryStatus = ref<DiscoveryServiceStatus | null>(null)
   const discoveryRefreshing = ref(false)
   const loading = ref(false)
+  const initialLoaded = ref(false)
+  const lastSyncedAt = ref<string | null>(null)
+  const lastError = ref('')
+  const backendReachable = ref(true)
   const nav = ref<NavSection>('overview')
   const settingsTab = ref<SettingsTab>('all')
   const settingsReturnNav = ref<NavSection | null>(null)
@@ -327,6 +331,14 @@ export const useConsoleStore = defineStore('console', () => {
       if (credRes) {
         defaultCredentials.value = credRes
       }
+      initialLoaded.value = true
+      backendReachable.value = true
+      lastError.value = ''
+      lastSyncedAt.value = new Date().toISOString()
+    } catch (err: any) {
+      backendReachable.value = false
+      lastError.value = err?.message || '无法连接本地控制台服务'
+      throw err
     } finally {
       loading.value = false
     }
@@ -437,6 +449,10 @@ export const useConsoleStore = defineStore('console', () => {
     }
     const ws = new WebSocket(eventsWsUrl())
     eventsWs = ws
+    ws.onopen = () => {
+      backendReachable.value = true
+      lastError.value = ''
+    }
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data)
@@ -929,6 +945,10 @@ export const useConsoleStore = defineStore('console', () => {
     discoveryStatus,
     discoveryRefreshing,
     loading,
+    initialLoaded,
+    lastSyncedAt,
+    lastError,
+    backendReachable,
     nav,
     settingsTab,
     settingsReturnNav,

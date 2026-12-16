@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, NSpin, useMessage } from 'naive-ui'
 import PrinterCard from '../components/PrinterCard.vue'
 import { useConsoleStore } from '../stores/console'
 import type { DeviceView } from '../types'
@@ -418,10 +418,36 @@ function toggleFullscreen() {
       />
     </div>
 
-    <div v-if="store.filteredDevices.length === 0" class="empty-wrap">
-      <NEmpty description="当前筛选下暂无已管理设备，可点击右上角「局域网发现」导入或手动添加">
+    <div v-if="store.loading && !store.initialLoaded && store.devices.length === 0" class="empty-wrap">
+      <NSpace vertical align="center" size="small">
+        <NSpin size="medium" />
+        <span style="color: var(--pc-muted)">正在同步设备列表...</span>
+      </NSpace>
+    </div>
+
+    <div v-else-if="!store.initialLoaded && store.lastError && store.devices.length === 0" class="empty-wrap">
+      <NEmpty :description="`读取设备列表失败：${store.lastError}`">
+        <template #extra>
+          <NButton type="primary" size="small" :loading="store.loading" @click="store.refreshDevices().catch(() => {})">
+            重新加载
+          </NButton>
+        </template>
+      </NEmpty>
+    </div>
+
+    <div v-else-if="store.filteredDevices.length === 0" class="empty-wrap">
+      <NEmpty
+        :description="
+          store.devices.length === 0
+            ? '尚未管理任何打印机，可点击右上角「局域网发现」导入或手动添加'
+            : '当前筛选条件下无匹配设备'
+        "
+      >
         <template #extra>
           <NSpace>
+            <NButton v-if="store.devices.length > 0" size="small" secondary @click="store.clearFilters()">
+              清空筛选
+            </NButton>
             <NButton size="small" secondary @click="store.discoveryDrawerOpen = true">
               查看局域网发现 ({{ store.unmanagedDiscovered.length }})
             </NButton>

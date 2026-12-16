@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, ref, watch } from 'vue'
-import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
+import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
 import { useConsoleStore } from '../stores/console'
 import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
@@ -335,7 +335,20 @@ const columns: DataTableColumns<DeviceView> = [
       </div>
     </div>
 
-    <div v-if="store.devices.length === 0" class="filter-empty-box">
+    <div v-if="store.loading && !store.initialLoaded && store.devices.length === 0" class="filter-empty-box" style="text-align: center">
+      <NSpin size="small" />
+      <div style="margin-top: 8px; color: var(--pc-muted)">正在同步设备列表...</div>
+    </div>
+    <div v-else-if="!store.initialLoaded && store.lastError && store.devices.length === 0" class="filter-empty-box">
+      <NEmpty :description="`读取设备列表失败：${store.lastError}`">
+        <template #extra>
+          <NButton size="small" type="primary" :loading="store.loading" @click="store.refreshDevices().catch(() => {})">
+            重新加载
+          </NButton>
+        </template>
+      </NEmpty>
+    </div>
+    <div v-else-if="store.devices.length === 0" class="filter-empty-box">
       <NEmpty description="尚未添加任何设备，点击下方或右上角「添加设备」开始管理">
         <template #extra>
           <NButton type="primary" size="small" @click="emit('add')">+ 添加第一台设备</NButton>
