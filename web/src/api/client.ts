@@ -13,6 +13,7 @@ import type {
   DiscoveryServiceStatus,
   KnownHostRecord,
   LocalSubnet,
+  LogPreviewResult,
   MCPInfo,
   NetworkInterfaceInfo,
   ScanTask,
@@ -181,14 +182,28 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  listDeviceLogs: (id: string) =>
+  listDeviceLogs: (id: string, opts?: { signal?: AbortSignal }) =>
     request<{ files: DeviceLogFile[]; export_scopes: string[] }>(
       `/api/v1/devices/${encodeURIComponent(id)}/logs`,
+      { signal: opts?.signal },
     ),
   exportDeviceLogsUrl: (id: string, scope: 'full' | 'recent' | 'logs_only' = 'full') =>
     `/api/v1/devices/${encodeURIComponent(id)}/logs/export?scope=${encodeURIComponent(scope)}`,
   downloadDeviceLogFileUrl: (id: string, relPath: string) =>
     `/api/v1/devices/${encodeURIComponent(id)}/logs/file?path=${encodeURIComponent(relPath)}`,
+  previewDeviceLogFile: (
+    id: string,
+    relPath: string,
+    opts?: { tailLines?: number; maxBytes?: number; signal?: AbortSignal },
+  ) => {
+    const params = new URLSearchParams({ path: relPath })
+    if (opts?.tailLines) params.set('tail', String(opts.tailLines))
+    if (opts?.maxBytes) params.set('max_bytes', String(opts.maxBytes))
+    return request<LogPreviewResult>(
+      `/api/v1/devices/${encodeURIComponent(id)}/logs/preview?${params.toString()}`,
+      { signal: opts?.signal },
+    )
+  },
   updateMcpEnabled: (enabled: boolean) =>
     request<MCPInfo>('/api/v1/settings/mcp', {
       method: 'PUT',

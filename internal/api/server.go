@@ -101,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/devices/{id}/screen/screenshot", s.handleScreenshot)
 	mux.HandleFunc("GET /api/v1/devices/{id}/logs", s.handleListDeviceLogs)
 	mux.HandleFunc("GET /api/v1/devices/{id}/logs/export", s.handleExportDeviceLogs)
+	mux.HandleFunc("GET /api/v1/devices/{id}/logs/preview", s.handlePreviewDeviceLogFile)
 	mux.HandleFunc("GET /api/v1/devices/{id}/logs/file", s.handleDownloadDeviceLogFile)
 
 	mux.HandleFunc("POST /api/v1/devices/{id}/control/acquire", s.handleControlAcquire)
@@ -465,6 +466,26 @@ func (s *Server) handleExportDeviceLogs(w http.ResponseWriter, r *http.Request) 
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, tmp)
+}
+
+func (s *Server) handlePreviewDeviceLogFile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	relPath := r.URL.Query().Get("path")
+	if strings.TrimSpace(relPath) == "" {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", "query parameter path is required", nil)
+		return
+	}
+	tailLines, _ := strconv.Atoi(r.URL.Query().Get("tail_lines"))
+	maxBytes, _ := strconv.ParseInt(r.URL.Query().Get("max_bytes"), 10, 64)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	res, err := s.svc.PreviewDeviceLogFile(ctx, id, relPath, tailLines, maxBytes)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleDownloadDeviceLogFile(w http.ResponseWriter, r *http.Request) {

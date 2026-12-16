@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NProgress, NSpace, NSpin, useMessage } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
 import { useConsoleStore } from '../stores/console'
@@ -19,9 +19,24 @@ const exportBytesText = ref('')
 const downloadingPath = ref<string | null>(null)
 const previewPath = ref('')
 const previewText = ref('')
+const previewTruncated = ref(false)
+const previewLinesReturned = ref(0)
 const loadingPreview = ref(false)
 
+let listAbortController: AbortController | null = null
+let previewAbortController: AbortController | null = null
+let listRequestSeq = 0
+let previewRequestSeq = 0
+
 const devView = computed(() => store.logDrawerDevice)
+
+const remoteDataPath = computed(() => {
+  const user = devView.value?.device.ssh_user?.trim()
+  if (!user || user === 'root') {
+    return user === 'root' ? '/root/printer_data' : '~/printer_data'
+  }
+  return `/home/${user}/printer_data`
+})
 
 const drawerVisible = computed({
   get: () => !!store.logDrawerDeviceId,
@@ -36,26 +51,53 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
+function resetPreviewState() {
+  previewAbortController?.abort()
+  previewAbortController = null
+  previewRequestSeq++
+  previewPath.value = ''
+  previewText.value = ''
+  previewTruncated.value = false
+  previewLinesReturned.value = 0
+  loadingPreview.value = false
+}
+
 async function fetchLogList() {
-  if (!devView.value) return
+  const targetDeviceId = devView.value?.device.id
+  if (!targetDeviceId) return
+  listAbortController?.abort()
+  const controller = new AbortController()
+  listAbortController = controller
+  const seq = ++listRequestSeq
+
   loadingList.value = true
   listError.value = ''
   try {
-    const res = await api.listDeviceLogs(devView.value.device.id)
+    const res = await api.listDeviceLogs(targetDeviceId, { signal: controller.signal })
+    if (controller.signal.aborted || seq !== listRequestSeq || store.logDrawerDeviceId !== targetDeviceId) {
+      return
+    }
     logFiles.value = res.files ?? []
   } catch (err: any) {
+    if (controller.signal.aborted || seq !== listRequestSeq) return
     listError.value = err?.message || '读取远端日志目录失败'
     logFiles.value = []
   } finally {
-    loadingList.value = false
+    if (seq === listRequestSeq) {
+      loadingList.value = false
+    }
   }
 }
 
 watch(
   () => store.logDrawerDeviceId,
   (id) => {
-    previewPath.value = ''
-    previewText.value = ''
+    listAbortController?.abort()
+    listAbortController = null
+    listRequestSeq++
+    logFiles.value = []
+    listError.value = ''
+    resetPreviewState()
     exportingZip.value = false
     exportPct.value = 0
     exportBytesText.value = ''
@@ -64,6 +106,11 @@ watch(
     }
   },
 )
+
+onBeforeUnmount(() => {
+  listAbortController?.abort()
+  previewAbortController?.abort()
+})
 
 async function handleExportZip() {
   if (!devView.value || exportingZip.value) return
@@ -104,22 +151,47 @@ async function handleDownloadOne(relPath: string) {
 }
 
 async function handlePreviewOne(relPath: string) {
-  if (!devView.value) return
+  const targetDeviceId = devView.value?.device.id
+  if (!targetDeviceId) return
+
+  previewAbortController?.abort()
+  const controller = new AbortController()
+  previewAbortController = controller
+  const seq = ++previewRequestSeq
+
   previewPath.value = relPath
   loadingPreview.value = true
   previewText.value = ''
+  previewTruncated.value = false
+  previewLinesReturned.value = 0
+
   try {
-    const res = await fetch(api.downloadDeviceLogFileUrl(devView.value.device.id, relPath))
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`)
+    const res = await api.previewDeviceLogFile(targetDeviceId, relPath, {
+      tailLines: 180,
+      maxBytes: 131072,
+      signal: controller.signal,
+    })
+    if (
+      controller.signal.aborted ||
+      seq !== previewRequestSeq ||
+      store.logDrawerDeviceId !== targetDeviceId ||
+      res.device_id !== targetDeviceId ||
+      res.path !== relPath
+    ) {
+      return
     }
-    const full = await res.text()
-    const lines = full.split(/\r?\n/)
-    previewText.value = lines.slice(-180).join('\n')
+    previewText.value = res.content || '(日志为空)'
+    previewTruncated.value = Boolean(res.truncated)
+    previewLinesReturned.value = res.lines_returned || 0
   } catch (err: any) {
+    if (controller.signal.aborted || err?.name === 'AbortError' || seq !== previewRequestSeq) {
+      return
+    }
     previewText.value = `读取失败: ${err?.message || err}`
   } finally {
-    loadingPreview.value = false
+    if (seq === previewRequestSeq) {
+      loadingPreview.value = false
+    }
   }
 }
 </script>
@@ -130,7 +202,7 @@ async function handlePreviewOne(relPath: string) {
       <template #header>
         <div v-if="devView" class="head-wrap">
           <div class="head-title">上位机日志导出 — {{ devView.device.name }}</div>
-          <div class="head-sub mono">{{ devView.device.host }} · /home/anisoprint/printer_data</div>
+          <div class="head-sub mono">{{ devView.device.host }} · {{ remoteDataPath }}</div>
         </div>
       </template>
 
@@ -203,7 +275,9 @@ async function handlePreviewOne(relPath: string) {
         </div>
 
         <div v-if="previewPath" class="preview-wrap">
-          <div class="section-label mono">尾部预览 (最后 180 行): {{ previewPath }}</div>
+          <div class="section-label mono">
+            来源：{{ devView.device.name }} / {{ previewPath }}（仅预览末尾 {{ previewLinesReturned || 180 }} 行<span v-if="previewTruncated"> · 已截断</span>）
+          </div>
           <div v-if="loadingPreview" class="center-spin"><NSpin size="small" /></div>
           <pre v-else class="preview-code mono">{{ previewText }}</pre>
         </div>

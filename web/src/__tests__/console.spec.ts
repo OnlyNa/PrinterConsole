@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import { api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import LogExportDrawer from '../components/LogExportDrawer.vue'
 import SettingsView from '../views/SettingsView.vue'
 import DevicesView from '../views/DevicesView.vue'
 import { useConsoleStore } from '../stores/console'
@@ -802,6 +803,96 @@ describe('console store', () => {
     expect(store.searchQuery).toBe('')
     expect(host.textContent).toContain('显示 2 台，共 2 台')
 
+    app.unmount()
+    host.remove()
+  })
+
+  it('aborts stale log preview responses and shows source context on LogExportDrawer', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    const dev = makeView('dev-log-1', 'SK3-Log', 'SK3')
+    dev.device.ssh_user = 'pi'
+    store.devices = [dev]
+
+    let resolveFirst!: (val: any) => void
+    let firstSignal: AbortSignal | undefined
+    const listSpy = vi.spyOn(api, 'listDeviceLogs').mockResolvedValue({
+      files: [
+        { path: 'klippy.log', size: 102400 },
+        { path: 'moonraker.log', size: 2048 },
+      ],
+      export_scopes: ['full', 'recent'],
+    })
+    const previewSpy = vi.spyOn(api, 'previewDeviceLogFile').mockImplementation((_id, relPath, opts) => {
+      if (relPath === 'klippy.log') {
+        firstSignal = opts?.signal
+        return new Promise((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve({
+        device_id: 'dev-log-1',
+        path: 'moonraker.log',
+        content: 'moonraker-tail-line',
+        total_bytes: 2048,
+        truncated: true,
+        lines_returned: 1,
+      })
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, LogExportDrawer },
+      template: '<NMessageProvider><LogExportDrawer /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+
+    store.logDrawerDeviceId = 'dev-log-1'
+    await nextTick()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    await nextTick()
+
+    expect(document.body.textContent).toContain('/home/pi/printer_data')
+
+    const previewBtns = Array.from(document.body.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === '预览',
+    ) as HTMLButtonElement[]
+    expect(previewBtns).toHaveLength(2)
+
+    // Trigger klippy.log preview first, then immediately switch to moonraker.log
+    previewBtns[0].click()
+    await nextTick()
+    previewBtns[1].click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    await nextTick()
+
+    expect(firstSignal?.aborted).toBe(true)
+
+    // Even if the stale first response resolves later, moonraker.log remains shown
+    resolveFirst({
+      device_id: 'dev-log-1',
+      path: 'klippy.log',
+      content: 'stale-klippy-line',
+      total_bytes: 102400,
+      truncated: false,
+      lines_returned: 1,
+    })
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    await nextTick()
+
+    expect(document.body.textContent).toContain('来源：SK3-Log / moonraker.log')
+    expect(document.body.textContent).toContain('moonraker-tail-line')
+    expect(document.body.textContent).not.toContain('stale-klippy-line')
+
+    listSpy.mockRestore()
+    previewSpy.mockRestore()
+    store.logDrawerDeviceId = null
     app.unmount()
     host.remove()
   })

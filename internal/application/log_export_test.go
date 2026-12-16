@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"printer-console/internal/device"
 )
 
 func TestTarGzipToZipAndRecentFilter(t *testing.T) {
@@ -119,4 +123,81 @@ func TestExportLogsViaMoonrakerHTTPFallback(t *testing.T) {
 	if len(zr.File) != 3 {
 		t.Fatalf("expected 3 files in zip, got %d", len(zr.File))
 	}
+}
+
+func TestMoonrakerBaseURLRoutePrefix(t *testing.T) {
+	dev := &device.Device{
+		Host:          "192.168.1.50",
+		MoonrakerPort:        7125,
+		MoonrakerRoutePrefix: "printer2",
+	}
+	got := moonrakerBaseURL(dev)
+	if got != "http://192.168.1.50:7125/printer2" {
+		t.Fatalf("expected http://192.168.1.50:7125/printer2, got %q", got)
+	}
+}
+
+func TestFetchMoonrakerLogTailRangeAndBoundedStream(t *testing.T) {
+	// 1. Server supporting Range requests (206 Partial Content)
+	rangeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Range"); got != "bytes=-4096" {
+			t.Fatalf("expected Range header bytes=-4096, got %q", got)
+		}
+		var sb strings.Builder
+		for i := 1; i <= 250; i++ {
+			fmt.Fprintf(&sb, "line-%03d\n", i)
+		}
+		body := sb.String()
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 100-%d/%d", 100+len(body)-1, 100+len(body)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer rangeSrv.Close()
+
+	res, err := fetchMoonrakerLogTail(context.Background(), rangeSrv.URL, "klippy.log", 180, 4096)
+	if err != nil {
+		t.Fatalf("fetchMoonrakerLogTail 206 failed: %v", err)
+	}
+	if !res.Truncated {
+		t.Fatalf("expected Truncated=true for partial range response")
+	}
+	if res.LinesReturned != 180 {
+		t.Fatalf("expected 180 lines returned, got %d", res.LinesReturned)
+	}
+	if !strings.HasPrefix(res.Content, "line-071\n") || !strings.HasSuffix(res.Content, "line-250") {
+		t.Fatalf("unexpected tail content slice: %q", res.Content[:minInt(32, len(res.Content))])
+	}
+
+	// 2. Server ignoring Range (returns 200 OK with large stream > maxBytes)
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		payload := strings.Repeat("A123456789\n", 1200) // ~13.2 KB > 4096 bytes
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer bigSrv.Close()
+
+	res2, err := fetchMoonrakerLogTail(context.Background(), bigSrv.URL, "moonraker.log", 100, 4096)
+	if err != nil {
+		t.Fatalf("fetchMoonrakerLogTail 200 bounded failed: %v", err)
+	}
+	if !res2.Truncated {
+		t.Fatalf("expected Truncated=true when 200 OK stream exceeds maxBytes")
+	}
+	if res2.LinesReturned > 100 || res2.LinesReturned == 0 {
+		t.Fatalf("expected 1..100 lines, got %d", res2.LinesReturned)
+	}
+}
+
+func TestPreviewDeviceLogFileRejectsPathTraversal(t *testing.T) {
+	svc := &Service{}
+	if _, err := svc.PreviewDeviceLogFile(context.Background(), "dev-1", "../etc/passwd", 100, 4096); err == nil {
+		t.Fatal("expected error for path traversal in PreviewDeviceLogFile")
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }

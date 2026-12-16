@@ -30,6 +30,16 @@ type DeviceLogFile struct {
 	Modified float64 `json:"modified,omitempty"`
 }
 
+// LogPreviewResult represents a bounded tail preview of a remote log file.
+type LogPreviewResult struct {
+	DeviceID      string `json:"device_id"`
+	Path          string `json:"path"`
+	Content       string `json:"content"`
+	TotalBytes    int64  `json:"total_bytes"`
+	Truncated     bool   `json:"truncated"`
+	LinesReturned int    `json:"lines_returned"`
+}
+
 var rotatedLogPattern = regexp.MustCompile(`(?i)(\.(log)\.\d+|\.\d{4}-\d{2}-\d{2}(_\d{2}-\d{2}-\d{2})?(\.log)?)$`)
 
 func moonrakerBaseURL(dev *device.Device) string {
@@ -42,7 +52,22 @@ func moonrakerBaseURL(dev *device.Device) string {
 		host = "[" + host + "]"
 	}
 	prefix := discovery.SanitizeRoutePrefix(dev.MoonrakerRoutePrefix)
-	return fmt.Sprintf("http://%s:%d%s", host, port, prefix)
+	basePath := ""
+	if prefix != "" {
+		basePath = "/" + prefix
+	}
+	return fmt.Sprintf("http://%s:%d%s", host, port, basePath)
+}
+
+func remoteUserHome(dev *device.Device) string {
+	user := strings.TrimSpace(dev.SSHUser)
+	if user == "" {
+		user = "anisoprint"
+	}
+	if user == "root" {
+		return "/root"
+	}
+	return "/home/" + user
 }
 
 func sanitizeLogRelPath(rel string) (string, error) {
@@ -111,7 +136,8 @@ func (s *Service) ListDeviceLogs(ctx context.Context, deviceID string) ([]Device
 	}
 
 	// Fallback to SSH listing when Moonraker HTTP is unreachable or auth-gated.
-	cmd := `find /home/anisoprint/printer_data/logs -maxdepth 3 -type f -printf '%P\t%s\t%T@\n' 2>/dev/null | sort`
+	logsDir := remoteUserHome(dev) + "/printer_data/logs"
+	cmd := fmt.Sprintf(`find %s -maxdepth 3 -type f -printf '%%P\t%%s\t%%T@\n' 2>/dev/null | sort`, security.ShellQuote(logsDir))
 	res, err := s.ssh.RunCommand(ctx, dev, cmd, "")
 	if err != nil {
 		return nil, fmt.Errorf("list device logs via HTTP and SSH failed: %w", err)
@@ -186,7 +212,7 @@ func (s *Service) ExportDeviceLogsZip(ctx context.Context, deviceID, scope strin
 }
 
 func (s *Service) exportLogsViaSSH(ctx context.Context, dev *device.Device, scope string, w io.Writer) (int, error) {
-	tarCmd := buildRemoteTarExportCommand(scope)
+	tarCmd := buildRemoteTarExportCommand(remoteUserHome(dev), scope)
 
 	pr, pw := io.Pipe()
 	var sshErr error
@@ -217,23 +243,25 @@ func (s *Service) exportLogsViaSSH(ctx context.Context, dev *device.Device, scop
 	return count, nil
 }
 
-func buildRemoteTarExportCommand(scope string) string {
+func buildRemoteTarExportCommand(homeDir, scope string) string {
+	dataDir := security.ShellQuote(homeDir + "/printer_data")
+	homeQuoted := security.ShellQuote(homeDir)
 	// Stream gzipped tar without writing temporary files on printer eMMC.
 	switch scope {
 	case "logs_only":
-		return "tar --ignore-failed-read -h -czf - -C /home/anisoprint/printer_data logs"
+		return fmt.Sprintf("tar --ignore-failed-read -h -czf - -C %s logs", dataDir)
 	case "recent":
-		return "tar --ignore-failed-read -h -czf - " +
-			"--exclude='logs/*.log.[0-9]*' " +
-			"--exclude='logs/harbormaster.log.20*' " +
-			"--exclude='logs/moonraker.log.20*' " +
-			"--exclude='logs/crowsnest.log.20*' " +
-			"--exclude='logs/fibretouch-ai.20*' " +
-			"--exclude='logs/ai_errors/*' " +
-			"-C /home/anisoprint/printer_data config logs " +
-			"-C /home/anisoprint sk3-ota/release_info.json release_info_cn.json release_info_en.json"
+		return fmt.Sprintf("tar --ignore-failed-read -h -czf - "+
+			"--exclude='logs/*.log.[0-9]*' "+
+			"--exclude='logs/harbormaster.log.20*' "+
+			"--exclude='logs/moonraker.log.20*' "+
+			"--exclude='logs/crowsnest.log.20*' "+
+			"--exclude='logs/fibretouch-ai.20*' "+
+			"--exclude='logs/ai_errors/*' "+
+			"-C %s config logs "+
+			"-C %s sk3-ota/release_info.json release_info_cn.json release_info_en.json", dataDir, homeQuoted)
 	default:
-		return "tar --ignore-failed-read -h -czf - -C /home/anisoprint/printer_data config logs -C /home/anisoprint sk3-ota/release_info.json release_info_cn.json release_info_en.json"
+		return fmt.Sprintf("tar --ignore-failed-read -h -czf - -C %s config logs -C %s sk3-ota/release_info.json release_info_cn.json release_info_en.json", dataDir, homeQuoted)
 	}
 }
 
@@ -381,11 +409,159 @@ func (s *Service) StreamDeviceLogFile(ctx context.Context, deviceID, relPath str
 	}
 
 	// Fallback to SSH cat with strictly quoted remote path.
-	remotePath := "/home/anisoprint/printer_data/logs/" + cleaned
+	remotePath := remoteUserHome(dev) + "/printer_data/logs/" + cleaned
 	if err := s.ssh.RunCommandStreamStdout(ctx, dev, "cat "+security.ShellQuote(remotePath), w); err != nil {
 		return "", err
 	}
 	return path.Base(cleaned), nil
+}
+
+// PreviewDeviceLogFile fetches only the tail of a log file (bounded by maxBytes and tailLines)
+// so large log files never need a full download just for quick inspection.
+func (s *Service) PreviewDeviceLogFile(ctx context.Context, deviceID, relPath string, tailLines int, maxBytes int64) (*LogPreviewResult, error) {
+	cleaned, err := sanitizeLogRelPath(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if tailLines <= 0 {
+		tailLines = 200
+	}
+	if tailLines > 1000 {
+		tailLines = 1000
+	}
+	if maxBytes <= 0 {
+		maxBytes = 128 * 1024
+	}
+	if maxBytes < 4096 {
+		maxBytes = 4096
+	}
+	if maxBytes > 512*1024 {
+		maxBytes = 512 * 1024
+	}
+
+	dev, err := s.store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+
+	if res, httpErr := fetchMoonrakerLogTail(ctx, moonrakerBaseURL(dev), cleaned, tailLines, maxBytes); httpErr == nil {
+		res.DeviceID = dev.ID
+		res.Path = cleaned
+		return res, nil
+	}
+
+	// Fallback to SSH tail so only tail bytes cross the network.
+	remotePath := remoteUserHome(dev) + "/printer_data/logs/" + cleaned
+	cmd := fmt.Sprintf("tail -c %d %s | tail -n %d", maxBytes, security.ShellQuote(remotePath), tailLines)
+	sshRes, sshErr := s.ssh.RunCommand(ctx, dev, cmd, "")
+	if sshErr != nil {
+		return nil, sshErr
+	}
+	content, linesReturned, lineTrunc := sliceTailLines(sshRes.Stdout, tailLines)
+	return &LogPreviewResult{
+		DeviceID:      dev.ID,
+		Path:          cleaned,
+		Content:       content,
+		TotalBytes:    int64(len(sshRes.Stdout)),
+		Truncated:     lineTrunc || int64(len(sshRes.Stdout)) >= maxBytes,
+		LinesReturned: linesReturned,
+	}, nil
+}
+
+func fetchMoonrakerLogTail(ctx context.Context, baseURL, cleanedRelPath string, tailLines int, maxBytes int64) (*LogPreviewResult, error) {
+	u := buildMoonrakerFileURL(baseURL, "logs", cleanedRelPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=-%d", maxBytes))
+
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("moonraker preview HTTP %d", resp.StatusCode)
+	}
+
+	raw, totalBytes, byteTruncated, err := readBoundedTail(resp.Body, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusPartialContent {
+		if cr := resp.Header.Get("Content-Range"); cr != "" {
+			if slash := strings.LastIndex(cr, "/"); slash >= 0 {
+				var total int64
+				if _, scanErr := fmt.Sscan(cr[slash+1:], &total); scanErr == nil && total > 0 {
+					totalBytes = total
+					if total > int64(len(raw)) {
+						byteTruncated = true
+					}
+				}
+			}
+		}
+		if strings.Contains(resp.Header.Get("Content-Range"), "bytes 0-") {
+			// Started at byte 0 -> not byte-truncated unless readBoundedTail overflowed.
+		} else {
+			byteTruncated = true
+		}
+	}
+
+	content, linesReturned, lineTrunc := sliceTailLines(string(raw), tailLines)
+	return &LogPreviewResult{
+		Path:          cleanedRelPath,
+		Content:       content,
+		TotalBytes:    totalBytes,
+		Truncated:     byteTruncated || lineTrunc,
+		LinesReturned: linesReturned,
+	}, nil
+}
+
+func readBoundedTail(r io.Reader, maxBytes int64) (tail []byte, totalRead int64, truncated bool, err error) {
+	// Keep at most the last maxBytes in memory even if upstream ignores Range and streams 50MB.
+	buf := make([]byte, 0, maxBytes)
+	chunk := make([]byte, 32*1024)
+	for {
+		n, readErr := r.Read(chunk)
+		if n > 0 {
+			totalRead += int64(n)
+			data := chunk[:n]
+			if int64(len(data)) >= maxBytes {
+				buf = append(buf[:0], data[len(data)-int(maxBytes):]...)
+				truncated = true
+			} else if int64(len(buf)+len(data)) > maxBytes {
+				drop := len(buf) + len(data) - int(maxBytes)
+				copy(buf, buf[drop:])
+				buf = append(buf[:len(buf)-drop], data...)
+				truncated = true
+			} else {
+				buf = append(buf, data...)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, totalRead, truncated, readErr
+		}
+	}
+	return buf, totalRead, truncated, nil
+}
+
+func sliceTailLines(raw string, tailLines int) (content string, linesReturned int, truncated bool) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > tailLines {
+		lines = lines[len(lines)-tailLines:]
+		truncated = true
+	}
+	return strings.Join(lines, "\n"), len(lines), truncated
 }
 
 func listMoonrakerRootFiles(ctx context.Context, baseURL, root string) ([]DeviceLogFile, error) {

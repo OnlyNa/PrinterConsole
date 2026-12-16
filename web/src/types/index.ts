@@ -272,6 +272,15 @@ export interface DeviceLogFile {
   modified?: number
 }
 
+export interface LogPreviewResult {
+  device_id: string
+  path: string
+  content: string
+  total_bytes: number
+  truncated: boolean
+  lines_returned: number
+}
+
 export type StatusFilter = 'all' | 'streaming' | 'attention' | 'offline'
 export type AttentionCategory = 'all' | 'security' | 'untrusted' | 'vnc_missing' | 'auth_failed' | 'other'
 
