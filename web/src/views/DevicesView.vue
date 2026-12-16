@@ -242,7 +242,6 @@ const columns: DataTableColumns<DeviceView> = [
         <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchRename">
           批量重命名 ({{ checkedRowKeys.length }})
         </NButton>
-        <NButton type="primary" size="small" @click="emit('add')">+ 添加设备</NButton>
       </NSpace>
     </div>
 
@@ -286,7 +285,14 @@ const columns: DataTableColumns<DeviceView> = [
       </div>
     </div>
 
-    <div v-if="store.devices.length > 0 && store.filteredDevices.length === 0" class="filter-empty-box">
+    <div v-if="store.devices.length === 0" class="filter-empty-box">
+      <NEmpty description="尚未添加任何设备，点击下方或右上角「添加设备」开始管理">
+        <template #extra>
+          <NButton type="primary" size="small" @click="emit('add')">+ 添加第一台设备</NButton>
+        </template>
+      </NEmpty>
+    </div>
+    <div v-else-if="store.filteredDevices.length === 0" class="filter-empty-box">
       <NEmpty description="当前筛选条件下无匹配设备">
         <template #extra>
           <NButton size="small" type="primary" @click="store.clearFilters()">清空筛选</NButton>

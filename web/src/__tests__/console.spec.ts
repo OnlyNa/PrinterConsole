@@ -1341,4 +1341,31 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     host.remove()
     mainPane.remove()
   })
+
+  it('removes duplicate add-device CTA from DevicesView header while retaining empty-state onboarding CTA', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.devices = [makeView('dev-18-1', 'SK3-18')]
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, DevicesView },
+      template: '<NMessageProvider><DevicesView /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    const headText = host.querySelector('.view-head')?.textContent || ''
+    expect(headText).not.toContain('添加设备')
+
+    store.devices = []
+    await nextTick()
+    expect(host.textContent).toContain('+ 添加第一台设备')
+
+    app.unmount()
+    host.remove()
+  })
 })
