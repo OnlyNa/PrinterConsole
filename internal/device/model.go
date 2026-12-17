@@ -109,11 +109,11 @@ func (in *DeviceInput) NormalizeAndValidate() error {
 	in.GroupName = strings.TrimSpace(in.GroupName)
 	in.Notes = strings.TrimSpace(in.Notes)
 
-	if in.Name == "" {
-		return fmt.Errorf("device name is required")
-	}
 	if err := security.ValidateHost(in.Host); err != nil {
 		return err
+	}
+	if in.Name == "" {
+		in.Name = in.Host
 	}
 	if in.SSHPort == 0 {
 		in.SSHPort = 22

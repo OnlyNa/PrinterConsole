@@ -9,6 +9,7 @@ import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import ControlView from '../views/ControlView.vue'
 import DiscoveryDrawer from '../components/DiscoveryDrawer.vue'
 import DiscoveryModal from '../components/DiscoveryModal.vue'
+import DeviceFormModal from '../components/DeviceFormModal.vue'
 import LogExportDrawer from '../components/LogExportDrawer.vue'
 import PrinterCard from '../components/PrinterCard.vue'
 import SettingsView from '../views/SettingsView.vue'
@@ -1042,6 +1043,7 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
 
     expect(createSpy).toHaveBeenCalledTimes(1)
     expect(createSpy.mock.calls[0][0]).toMatchObject({
+      name: '192.168.1.88',
       host: '192.168.1.88',
       ssh_user: 'klipper',
       auth_type: 'password',
@@ -1928,6 +1930,95 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     expect(deleteApiSpy).toHaveBeenCalledWith('dev-ov-1')
     expect(store.devices.map((v) => v.device.id)).toEqual(['dev-ov-2'])
 
+    app.unmount()
+    host.remove()
+  })
+
+  it('hides duplicate device-host on PrinterCard when device name equals host', async () => {
+    const pinia = createPinia()
+    const devSame = makeView('dev-ip-1', '192.168.110.10')
+    devSame.device.host = '192.168.110.10'
+    devSame.device.auto_connect = false
+
+    const devCustom = makeView('dev-ip-2', '东区-02号机')
+    devCustom.device.host = '192.168.110.20'
+    devCustom.device.auto_connect = false
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, PrinterCard },
+      setup() {
+        return { devSame, devCustom }
+      },
+      template:
+        '<NMessageProvider><PrinterCard :view="devSame" session-id="tab-1" :stream-active="false" :cols="2" /><PrinterCard :view="devCustom" session-id="tab-1" :stream-active="false" :cols="2" /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    const cards = Array.from(host.querySelectorAll('.printer-card'))
+    expect(cards).toHaveLength(2)
+    expect(cards[0].querySelector('.device-name')?.textContent).toBe('192.168.110.10')
+    expect(cards[0].querySelector('.device-host')).toBeNull()
+    expect(cards[1].querySelector('.device-name')?.textContent).toBe('东区-02号机')
+    expect(cards[1].querySelector('.device-host')?.textContent).toBe('192.168.110.20')
+
+    app.unmount()
+    host.remove()
+  })
+
+  it('submits DeviceFormModal with blank name defaulting to host IP', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    const createSpy = vi.spyOn(api, 'createDevice').mockResolvedValue(makeView('dev-blank', '192.168.110.99'))
+    const discSpy = vi.spyOn(api, 'listDiscoveredDevices').mockResolvedValue({
+      devices: [],
+      status: {
+        running: true,
+        enabled: true,
+        auto_connect_authorized: true,
+        active_interfaces: [],
+        discovered_total: 0,
+        unmanaged_count: 0,
+        conflict_count: 0,
+      },
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, DeviceFormModal },
+      template: '<NMessageProvider><DeviceFormModal :show="true" :editing="null" /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    const hostInput = document.body.querySelector('input[placeholder*="192.168.1.100 或 printer.local"]') as HTMLInputElement
+    expect(hostInput).toBeTruthy()
+    hostInput.value = '192.168.110.99'
+    hostInput.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    const form = document.body.querySelector('.device-dialog form') as HTMLFormElement
+    expect(form.checkValidity()).toBe(true)
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(createSpy.mock.calls[0][0]).toMatchObject({
+      name: '192.168.110.99',
+      host: '192.168.110.99',
+    })
+    expect(store.devices.some((d) => d.device.id === 'dev-blank')).toBe(true)
+
+    createSpy.mockRestore()
+    discSpy.mockRestore()
     app.unmount()
     host.remove()
   })

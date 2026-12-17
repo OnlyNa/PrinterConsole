@@ -50,6 +50,10 @@ const renameOpen = ref(false)
 const renameDraft = ref('')
 const renaming = ref(false)
 
+const isSameAsHost = computed(
+  () => props.view.device.name.trim() === props.view.device.host.trim(),
+)
+
 const isDuplicateName = computed(() =>
   store.duplicateNameSet.has(props.view.device.name.trim().toLowerCase()),
 )
@@ -323,7 +327,7 @@ function handleMoreAction(key: string) {
           <template #trigger>
             <span
               class="device-name-wrap"
-              :title="`${view.device.name} (${view.device.host}${dims ? ` · ${dims.w}×${dims.h}` : ''}) — 点击重命名`"
+              :title="`${view.device.name}${!isSameAsHost || dims ? ` (${[isSameAsHost ? '' : view.device.host, dims ? `${dims.w}×${dims.h}` : ''].filter(Boolean).join(' · ')})` : ''} — 点击重命名`"
               @click.stop="openInlineRename"
             >
               <span class="device-name">{{ view.device.name }}</span>
@@ -341,7 +345,7 @@ function handleMoreAction(key: string) {
             <NButton size="tiny" quaternary @click="renameOpen = false">取消</NButton>
           </div>
         </NPopover>
-        <span v-if="cardCols <= 3" class="device-host mono">{{ view.device.host }}</span>
+        <span v-if="cardCols <= 3 && !isSameAsHost" class="device-host mono">{{ view.device.host }}</span>
         <span v-if="dims && cardCols <= 2" class="device-dims mono">{{ dims.w }}×{{ dims.h }}</span>
       </div>
 

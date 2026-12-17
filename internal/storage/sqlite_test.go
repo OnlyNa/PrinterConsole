@@ -128,3 +128,63 @@ func TestSQLiteAdditiveMigrationFromV1Schema(t *testing.T) {
 		t.Fatalf("legacy device migration failed: got=%+v err=%v", got, err)
 	}
 }
+
+func TestMigrateDefaultAnisoprintNamesRunsOnce(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "migrate-names.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	seed := []*device.Device{
+		{ID: "d-1", Name: "anisoprint", Host: "192.168.10.11", SSHPort: 22, SSHUser: "anisoprint", AuthType: device.AuthKey, VNCPort: 5900, X11Display: ":0", XauthorityPath: "/home/anisoprint/.Xauthority", GroupName: "自动发现", AIMode: device.AIReadOnly},
+		{ID: "d-2", Name: "Anisoprint.local", Host: "192.168.10.12", SSHPort: 22, SSHUser: "anisoprint", AuthType: device.AuthKey, VNCPort: 5900, X11Display: ":0", XauthorityPath: "/home/anisoprint/.Xauthority", GroupName: "自动发现", AIMode: device.AIReadOnly},
+		{ID: "d-3", Name: "东区-01", Host: "192.168.10.13", SSHPort: 22, SSHUser: "anisoprint", AuthType: device.AuthKey, VNCPort: 5900, X11Display: ":0", XauthorityPath: "/home/anisoprint/.Xauthority", GroupName: "自动发现", AIMode: device.AIReadOnly},
+	}
+	for _, d := range seed {
+		if err := st.CreateDevice(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate upgrading an existing database created before migration_default_name_ip_v1 existed.
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM settings WHERE key = 'migration_default_name_ip_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	st2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen for migration failed: %v", err)
+	}
+
+	g1, err := st2.GetDevice(ctx, "d-1")
+	if err != nil || g1.Name != "192.168.10.11" {
+		t.Fatalf("expected d-1 name=192.168.10.11, got %+v err=%v", g1, err)
+	}
+	g2, err := st2.GetDevice(ctx, "d-2")
+	if err != nil || g2.Name != "192.168.10.12" {
+		t.Fatalf("expected d-2 name=192.168.10.12, got %+v err=%v", g2, err)
+	}
+	g3, err := st2.GetDevice(ctx, "d-3")
+	if err != nil || g3.Name != "东区-01" {
+		t.Fatalf("expected custom name 东区-01 preserved, got %+v err=%v", g3, err)
+	}
+
+	// Manually renaming back to anisoprint later must NOT be overwritten on subsequent opens.
+	g1.Name = "anisoprint"
+	if err := st2.UpdateDevice(ctx, g1); err != nil {
+		t.Fatal(err)
+	}
+	_ = st2.Close()
+
+	st3, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st3.Close()
+	g1Again, err := st3.GetDevice(ctx, "d-1")
+	if err != nil || g1Again.Name != "anisoprint" {
+		t.Fatalf("expected one-time migration not to re-run, got %+v err=%v", g1Again, err)
+	}
+}

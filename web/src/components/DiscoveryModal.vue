@@ -164,7 +164,7 @@ async function runBatchHosts(targetHosts: string[]) {
       try {
         await store.createDevice(
           {
-            name: cand.hostname || `Printer-${cand.host.split('.').pop()}`,
+            name: cand.host,
             host: cand.host,
             ssh_port: cand.ssh_port || def?.ssh_port || 0,
             ssh_user: effectiveUser,

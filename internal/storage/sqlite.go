@@ -164,7 +164,32 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migrate sqlite: %w", err)
 		}
 	}
-	return s.ensureDeviceColumns(ctx)
+	if err := s.ensureDeviceColumns(ctx); err != nil {
+		return err
+	}
+	return s.migrateDefaultAnisoprintNames(ctx)
+}
+
+func (s *Store) migrateDefaultAnisoprintNames(ctx context.Context) error {
+	const migrationKey = "migration_default_name_ip_v1"
+	if _, ok, err := s.GetSetting(ctx, migrationKey); err != nil {
+		return fmt.Errorf("check %s: %w", migrationKey, err)
+	} else if ok {
+		return nil
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE devices
+		SET name = TRIM(host), updated_at = ?
+		WHERE LOWER(TRIM(name)) IN ('anisoprint', 'anisoprint.local')
+		  AND TRIM(host) != ''`, now); err != nil {
+		return fmt.Errorf("migrate default anisoprint names: %w", err)
+	}
+	if err := s.SetSetting(ctx, migrationKey, "1"); err != nil {
+		return fmt.Errorf("record %s: %w", migrationKey, err)
+	}
+	return nil
 }
 
 func (s *Store) ensureDeviceColumns(ctx context.Context) error {

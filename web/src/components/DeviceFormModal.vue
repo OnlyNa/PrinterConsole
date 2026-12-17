@@ -105,7 +105,7 @@ const duplicateNameMatches = computed(() => {
 })
 
 const suggestedUniqueName = computed(() => {
-  const base = form.name.trim() || 'Printer'
+  const base = form.name.trim() || form.host.trim() || 'Printer'
   const used = new Set(store.devices.map((v) => v.device.name.trim().toLowerCase()))
   for (let i = 2; i <= 99; i++) {
     const candidate = `${base}-${String(i).padStart(2, '0')}`
@@ -133,7 +133,11 @@ async function handleSubmit(event: SubmitEvent) {
   saving.value = true
   conflictError.value = null
   try {
-    const input = { ...form, ssh_key_path: form.auth_type === 'key' ? form.ssh_key_path : '' }
+    const input = {
+      ...form,
+      name: form.name.trim() || form.host.trim(),
+      ssh_key_path: form.auth_type === 'key' ? form.ssh_key_path : '',
+    }
     if (props.editing) {
       await store.updateDevice(props.editing.id, input)
     } else {
@@ -179,7 +183,7 @@ async function handleSubmit(event: SubmitEvent) {
          </g>
          <g opacity=".6" stroke-width="1"><path d="M13 55v115m-4-115h9M9 170h9M196 44l-86-33m-2 4 4-8m82 41 4-8M26 182l85 36m-87-32 4-8m81 42 4-6"/></g>
         </svg>
-        <h3 :title="form.name">{{ form.name.trim() || '新打印机' }}</h3>
+        <h3 :title="form.name.trim() || form.host.trim()">{{ form.name.trim() || form.host.trim() || '新打印机' }}</h3>
         <div class="mono" :title="form.host">{{ form.host.trim() || '等待输入地址' }}</div>
         <dl>
           <div><dt>分组</dt><dd :title="form.group_name">{{ form.group_name.trim() || '默认分组' }}</dd></div>
@@ -203,8 +207,8 @@ async function handleSubmit(event: SubmitEvent) {
         </div>
 
         <section v-show="tab === 0" data-tab="0" aria-label="设备信息">
-          <label>设备名称（建议包含工位/机型/编号） <span class="required">*</span>
-            <input v-model="form.name" required pattern=".*\S.*" placeholder="如：东区 03 号机 / Anisoprint-A4-03" />
+          <label>设备名称（留空默认使用 IP 地址）
+            <input v-model="form.name" placeholder="留空默认使用 IP，如：192.168.1.100" />
           </label>
           <div v-if="duplicateNameMatches.length" class="dup-alert" role="status">
             <div>已有 {{ duplicateNameMatches.length }} 台设备使用同名“{{ form.name.trim() }}”，建议补充工位或编号以便巡检区分。</div>

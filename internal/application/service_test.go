@@ -90,6 +90,12 @@ func TestCreateDevicePreventsDuplicatesAndAuthorizeBindsSynchronously(t *testing
 	if err != nil {
 		t.Fatalf("first authorize failed: %v", err)
 	}
+	if v1.Device.Name != "192.168.1.205" {
+		t.Fatalf("expected default authorized name to be PrimaryIP 192.168.1.205, got %q", v1.Device.Name)
+	}
+	if v1.Device.MDNSHostname != "sk3-new" {
+		t.Fatalf("expected MDNSHostname preserved as sk3-new, got %q", v1.Device.MDNSHostname)
+	}
 	v2, err := svc.AuthorizeDiscoveredDevice(ctx, "mdns:192.168.1.205:7125", nil)
 	if err != nil {
 		t.Fatalf("second authorize failed: %v", err)
@@ -260,5 +266,83 @@ func TestCreateDeviceInheritsGlobalDefaultCredentials(t *testing.T) {
 	}
 	if v2.Device.SSHUser != "pi" || v2.Device.XauthorityPath != "/home/pi/.Xauthority" || v2.Device.VNCPort != 5902 {
 		t.Fatalf("expected custom user xauthority + inherited VNC port, got %+v", v2.Device)
+	}
+}
+
+func TestDefaultDeviceNameIsIPAndSyncsOnDHCP(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+
+	// 1. Manual CreateDevice with empty Name defaults to Host.
+	manual, err := svc.CreateDevice(ctx, device.DeviceInput{
+		Name: "",
+		Host: "192.168.110.42",
+	})
+	if err != nil {
+		t.Fatalf("create device with empty name failed: %v", err)
+	}
+	if manual.Device.Name != "192.168.110.42" {
+		t.Fatalf("expected empty Name to default to Host 192.168.110.42, got %q", manual.Device.Name)
+	}
+
+	// 2. AuthorizeDiscoveredDevice with Hostname="anisoprint" defaults to PrimaryIP.
+	svc.moonraker.HandleMDNSEvent(ctx, discovery.MDNSEvent{
+		Kind:        discovery.MDNSEventUpsert,
+		ServiceName: "anisoprint",
+		Hostname:    "anisoprint",
+		Port:        7125,
+		IPv4s:       []string{"192.168.110.66"},
+		TXT:         map[string]string{"uuid": "uuid-66"},
+		TTL:         120,
+	})
+	imported, err := svc.AuthorizeDiscoveredDevice(ctx, "mdns:192.168.110.66:7125", nil)
+	if err != nil {
+		t.Fatalf("authorize failed: %v", err)
+	}
+	if imported.Device.Name != "192.168.110.66" {
+		t.Fatalf("expected mDNS import name=192.168.110.66, got %q", imported.Device.Name)
+	}
+
+	// Explicit override name still wins.
+	svc.moonraker.HandleMDNSEvent(ctx, discovery.MDNSEvent{
+		Kind:        discovery.MDNSEventUpsert,
+		ServiceName: "anisoprint",
+		Hostname:    "anisoprint",
+		Port:        7125,
+		IPv4s:       []string{"192.168.110.67"},
+		TXT:         map[string]string{"uuid": "uuid-67"},
+		TTL:         120,
+	})
+	custom, err := svc.AuthorizeDiscoveredDevice(ctx, "mdns:192.168.110.67:7125", &device.DeviceInput{
+		Name: "东区-07号机",
+	})
+	if err != nil {
+		t.Fatalf("authorize with override name failed: %v", err)
+	}
+	if custom.Device.Name != "东区-07号机" {
+		t.Fatalf("expected override name 东区-07号机, got %q", custom.Device.Name)
+	}
+
+	// 3. DHCP address change updates Name when Name == oldHost, preserves custom Name otherwise.
+	if err := svc.handleDiscoveredAddressChange(ctx, imported.Device.ID, "192.168.110.66", "192.168.110.166", storage.DiscoveredDeviceRecord{
+		UUID: "uuid-66",
+		Port: 7125,
+	}); err != nil {
+		t.Fatalf("address change for default-named device failed: %v", err)
+	}
+	gotImported, _ := svc.GetDevice(ctx, imported.Device.ID)
+	if gotImported.Device.Host != "192.168.110.166" || gotImported.Device.Name != "192.168.110.166" {
+		t.Fatalf("expected DHCP change to update default IP name to 192.168.110.166, got host=%q name=%q", gotImported.Device.Host, gotImported.Device.Name)
+	}
+
+	if err := svc.handleDiscoveredAddressChange(ctx, custom.Device.ID, "192.168.110.67", "192.168.110.167", storage.DiscoveredDeviceRecord{
+		UUID: "uuid-67",
+		Port: 7125,
+	}); err != nil {
+		t.Fatalf("address change for custom-named device failed: %v", err)
+	}
+	gotCustom, _ := svc.GetDevice(ctx, custom.Device.ID)
+	if gotCustom.Device.Host != "192.168.110.167" || gotCustom.Device.Name != "东区-07号机" {
+		t.Fatalf("expected custom name preserved after DHCP change, got host=%q name=%q", gotCustom.Device.Host, gotCustom.Device.Name)
 	}
 }

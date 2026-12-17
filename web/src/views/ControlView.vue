@@ -36,7 +36,7 @@ const printJobMeta = computed(() => formatPrintJobSummary(devView.value?.status.
 
 const deviceSwitchOptions = computed(() =>
   store.devices.map((v) => ({
-    label: `${v.device.name} (${v.device.host})`,
+    label: v.device.name.trim() === v.device.host.trim() ? v.device.name : `${v.device.name} (${v.device.host})`,
     value: v.device.id,
   })),
 )
@@ -401,7 +401,7 @@ onBeforeUnmount(() => {
             class="ctrl-device-select"
             @update:value="(v: string) => handleSwitchDevice(v)"
           />
-          <span class="ctrl-meta mono">{{ devView.device.host }}</span>
+          <span v-if="devView.device.name.trim() !== devView.device.host.trim()" class="ctrl-meta mono">{{ devView.device.host }}</span>
           <span v-if="dims" class="ctrl-dims mono">
             {{ dims.w }}×{{ dims.h }} · {{ scaleViewport ? `${zoomPercent}% 适应` : '100% 原尺寸' }}
           </span>

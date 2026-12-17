@@ -73,7 +73,11 @@ async function addOne(rec: DiscoveredDeviceRecord, connectAfter: boolean) {
   try {
     const view = await store.authorizeDiscovered(rec.discovery_id)
     selectedIds.value = selectedIds.value.filter((id) => id !== rec.discovery_id)
-    message.success(`已添加 ${view.device.name} (${view.device.host})`)
+    message.success(
+      view.device.name === view.device.host
+        ? `已添加 ${view.device.name}`
+        : `已添加 ${view.device.name} (${view.device.host})`,
+    )
     if (connectAfter) {
       await store.connectStream(view.device.id).catch(() => {})
     }

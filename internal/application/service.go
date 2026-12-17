@@ -1761,10 +1761,7 @@ func (s *Service) AuthorizeDiscoveredDevice(ctx context.Context, discoveryID str
 	}
 
 	defaults := s.GetDefaultCredentials(ctx)
-	name := rec.Hostname
-	if name == "" {
-		name = rec.ServiceName
-	}
+	name := rec.PrimaryIP
 	in := device.DeviceInput{
 		Name:                 name,
 		Host:                 rec.PrimaryIP,
@@ -1788,8 +1785,8 @@ func (s *Service) AuthorizeDiscoveredDevice(ctx context.Context, discoveryID str
 		DiscoverySource:      "moonraker_mdns",
 	}
 	if overrides != nil {
-		if overrides.Name != "" {
-			in.Name = overrides.Name
+		if n := strings.TrimSpace(overrides.Name); n != "" {
+			in.Name = n
 		}
 		if overrides.SSHPort > 0 {
 			in.SSHPort = overrides.SSHPort
@@ -1917,6 +1914,9 @@ func (s *Service) handleDiscoveredAddressChange(ctx context.Context, devID, oldH
 	dev.KnownIPs, _ = appendUniqueString(dev.KnownIPs, oldHost)
 	dev.KnownIPs, _ = appendUniqueString(dev.KnownIPs, newHost)
 	dev.Host = newHost
+	if strings.TrimSpace(dev.Name) == oldHost {
+		dev.Name = newHost
+	}
 	if rec.UUID != "" {
 		dev.MoonrakerUUID = rec.UUID
 	}
