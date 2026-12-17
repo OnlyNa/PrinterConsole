@@ -1481,6 +1481,10 @@ func (s *Service) ReleaseControl(deviceID, leaseID string, ownerType control.Own
 	return s.control.Release(deviceID, leaseID, ownerType, sessionID)
 }
 
+func (s *Service) RenewControl(deviceID, leaseID string, ownerType control.OwnerType, sessionID string) (*control.Lease, error) {
+	return s.control.Renew(deviceID, leaseID, ownerType, sessionID)
+}
+
 func (s *Service) RevokeControl(deviceID, actorClientID, reason string) bool {
 	existing := s.control.GetLease(deviceID)
 	revoked := s.control.Revoke(deviceID, actorClientID, reason)

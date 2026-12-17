@@ -108,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/v1/devices/{id}/control/acquire", s.handleControlAcquire)
 	mux.HandleFunc("POST /api/v1/devices/{id}/control/release", s.handleControlRelease)
+	mux.HandleFunc("POST /api/v1/devices/{id}/control/renew", s.handleControlRenew)
 	mux.HandleFunc("POST /api/v1/devices/{id}/control/revoke", s.handleControlRevoke)
 
 	mux.HandleFunc("GET /api/v1/ssh/known-hosts", s.handleListKnownHosts)
@@ -568,6 +569,28 @@ func (s *Server) handleControlRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"released": true})
+}
+
+func (s *Server) handleControlRenew(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		SessionID string `json:"session_id"`
+		LeaseID   string `json:"lease_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if req.SessionID == "" {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", "session_id is required", nil)
+		return
+	}
+	lease, err := s.svc.RenewControl(id, req.LeaseID, control.OwnerWeb, req.SessionID)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"lease": lease})
 }
 
 func (s *Server) handleControlRevoke(w http.ResponseWriter, r *http.Request) {

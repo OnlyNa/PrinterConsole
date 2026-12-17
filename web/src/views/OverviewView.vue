@@ -3,9 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, NSpin, useMessage } from 'naive-ui'
 import PrinterCard from '../components/PrinterCard.vue'
 import { useConsoleStore } from '../stores/console'
-import type { DeviceView } from '../types'
+import type { Device, DeviceView } from '../types'
 
-const emit = defineEmits<{ (e: 'add-device'): void }>()
+const emit = defineEmits<{
+  (e: 'add-device'): void
+  (e: 'edit-device', dev: Device): void
+}>()
 
 const store = useConsoleStore()
 const message = useMessage()
@@ -99,6 +102,23 @@ const batchModalMode = ref<'disconnect' | 'reconnect' | null>(null)
 const batchScope = ref<BatchScope>('page')
 const persistManualDisconnect = ref(false)
 const batchRunning = ref(false)
+const deleteConfirmTarget = ref<DeviceView | null>(null)
+const deletingDevice = ref(false)
+
+async function confirmDeleteDevice() {
+  const target = deleteConfirmTarget.value
+  if (!target || deletingDevice.value) return
+  deletingDevice.value = true
+  try {
+    await store.deleteDevice(target.device.id)
+    message.success(`已删除 ${target.device.name}`)
+    deleteConfirmTarget.value = null
+  } catch (err: any) {
+    message.error(err?.message || '删除设备失败')
+  } finally {
+    deletingDevice.value = false
+  }
+}
 
 const pageAllSelected = computed(
   () =>
@@ -415,6 +435,8 @@ function toggleFullscreen() {
         @confirm-hostkey="handleConfirmHostKey"
         @install-vnc="handleInstallVnc"
         @open-settings="store.openSettings('credentials')"
+        @edit="(dev) => emit('edit-device', dev)"
+        @delete="(v) => (deleteConfirmTarget = v)"
       />
     </div>
 
@@ -523,6 +545,24 @@ function toggleFullscreen() {
                 : `开始重连 (${reconnectPreview.targets.length} 台)`
             }}
           </NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <NModal
+      :show="deleteConfirmTarget !== null"
+      preset="card"
+      title="确认删除设备"
+      style="width: 440px; max-width: 94vw"
+      @update:show="(v: boolean) => { if (!v) deleteConfirmTarget = null }"
+    >
+      <div v-if="deleteConfirmTarget">
+        确定删除设备 <strong>{{ deleteConfirmTarget.device.name }}</strong>（<span class="mono">{{ deleteConfirmTarget.device.host }}</span>）吗？会立即断开相关控制与画面连接，历史审计记录仍将保留。
+      </div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="deleteConfirmTarget = null">取消</NButton>
+          <NButton type="error" :loading="deletingDevice" @click="confirmDeleteDevice">确认删除</NButton>
         </NSpace>
       </template>
     </NModal>

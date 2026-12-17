@@ -5,7 +5,7 @@ import type { DropdownOption } from 'naive-ui'
 import VncScreen, { RECONNECT_TIER_BRIEF_SEC, RECONNECT_TIER_LONG_SEC, RECONNECT_TIER_MEDIUM_SEC } from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
 import { formatPrintJobSummary, getDeviceStatusMeta } from '../utils/statusMeta'
-import type { DeviceView, ReconnectMeta } from '../types'
+import type { Device, DeviceView, ReconnectMeta } from '../types'
 
 const store = useConsoleStore()
 const message = useMessage()
@@ -30,6 +30,8 @@ const emit = defineEmits<{
   (e: 'confirm-hostkey', view: DeviceView): void
   (e: 'install-vnc', id: string, sudoPassword: string): void
   (e: 'open-settings'): void
+  (e: 'edit', dev: Device): void
+  (e: 'delete', view: DeviceView): void
   (e: 'update:selected', checked: boolean): void
 }>()
 
@@ -273,6 +275,9 @@ const moreMenuOptions = computed<DropdownOption[]>(() => {
     opts.push({ label: '连接实体屏幕', key: 'connect' })
   }
   opts.push({ label: '快速重命名', key: 'rename' })
+  opts.push({ label: '编辑设备', key: 'edit' })
+  opts.push({ type: 'divider', key: 'div-danger' })
+  opts.push({ label: '删除设备', key: 'delete', props: { style: 'color: var(--pc-red)' } })
   return opts
 })
 
@@ -295,6 +300,12 @@ function handleMoreAction(key: string) {
       break
     case 'rename':
       openInlineRename()
+      break
+    case 'edit':
+      emit('edit', props.view.device)
+      break
+    case 'delete':
+      emit('delete', props.view)
       break
   }
 }

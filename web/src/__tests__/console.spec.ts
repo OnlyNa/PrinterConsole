@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, nextTick, reactive, ref } from 'vue'
-import { api, terminalWsUrl } from '../api/client'
+import { ApiError, api, terminalWsUrl } from '../api/client'
 import App from '../App.vue'
 import AuthMethodSelector from '../components/AuthMethodSelector.vue'
 import AuditView from '../views/AuditView.vue'
@@ -13,6 +13,7 @@ import LogExportDrawer from '../components/LogExportDrawer.vue'
 import PrinterCard from '../components/PrinterCard.vue'
 import SettingsView from '../views/SettingsView.vue'
 import DevicesView from '../views/DevicesView.vue'
+import OverviewView from '../views/OverviewView.vue'
 import { useConsoleStore } from '../stores/console'
 import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
 import type { DeviceView, DiscoveredDeviceRecord, DiscoveryServiceStatus } from '../types'
@@ -1758,6 +1759,174 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     await nextTick()
     expect(host.textContent).toContain('任务状态未知')
     expect(host.textContent).toContain('画面服务就绪')
+
+    app.unmount()
+    host.remove()
+  })
+
+  it('keeps ControlView lease alive via heartbeat and visibilitychange, and clears state on lease_invalid', async () => {
+    vi.useFakeTimers()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    let app: ReturnType<typeof createApp> | null = null
+    try {
+      const pinia = createPinia()
+      const store = useConsoleStore(pinia)
+      const dev = makeView('dev-hb-1', 'SK3-Heartbeat')
+      store.devices = [dev]
+
+      vi.spyOn(api, 'acquireControl').mockImplementation(async () => ({
+        lease: {
+          lease_id: 'lease-hb-1',
+          owner_type: 'web',
+          owner_session_id: store.tabSessionId,
+          client_id: 'web-console',
+          acquired_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 120_000).toISOString(),
+        },
+      }))
+      const renewSpy = vi.spyOn(api, 'renewControl').mockImplementation(async () => ({
+        lease: {
+          lease_id: 'lease-hb-1',
+          owner_type: 'web',
+          owner_session_id: store.tabSessionId,
+          client_id: 'web-console',
+          acquired_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 120_000).toISOString(),
+        },
+      }))
+      const releaseSpy = vi.spyOn(api, 'releaseControl').mockResolvedValue({ released: true })
+
+      store.openDeviceControl('dev-hb-1', { requestControl: true })
+      const { NMessageProvider } = await import('naive-ui')
+      app = createApp({
+        components: { NMessageProvider, ControlView },
+        template: '<NMessageProvider><ControlView /></NMessageProvider>',
+      })
+      app.use(pinia)
+      app.mount(host)
+      await nextTick()
+      await Promise.resolve()
+      await nextTick()
+
+      expect(store.isMyControl(store.devices[0].status)).toBe(true)
+
+      // 1. After 45s, heartbeat triggers api.renewControl with exact session & lease IDs
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(renewSpy).toHaveBeenCalledTimes(1)
+      expect(renewSpy).toHaveBeenCalledWith('dev-hb-1', store.tabSessionId, 'lease-hb-1')
+
+      // 2. Returning to foreground triggers immediate renewal
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+      expect(renewSpy).toHaveBeenCalledTimes(2)
+
+      // 3. Releasing control stops further heartbeats
+      const releaseBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('切回只读'),
+      ) as HTMLButtonElement
+      releaseBtn.click()
+      await Promise.resolve()
+      await nextTick()
+      expect(releaseSpy).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(renewSpy).toHaveBeenCalledTimes(2)
+
+      // 4. Re-acquire, then simulate 403 lease_invalid on next heartbeat -> clears local lease
+      const reqBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('申请控制'),
+      ) as HTMLButtonElement
+      reqBtn.click()
+      await Promise.resolve()
+      await nextTick()
+      expect(store.isMyControl(store.devices[0].status)).toBe(true)
+
+      renewSpy.mockRejectedValueOnce(new ApiError(403, 'lease_invalid', 'control lease is missing, expired, or does not match session'))
+      await vi.advanceTimersByTimeAsync(45_000)
+      await Promise.resolve()
+      await nextTick()
+
+      expect(store.heldLeases['dev-hb-1']).toBeUndefined()
+      expect(store.devices[0].status.control_mode).toBe('READ_ONLY')
+      expect(store.isMyControl(store.devices[0].status)).toBe(false)
+    } finally {
+      app?.unmount()
+      host.remove()
+      vi.useRealTimers()
+    }
+  })
+
+  it('supports editing and deleting a machine from OverviewView PrinterCard more menu', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    const d1 = makeView('dev-ov-1', 'SK3-Overview-1')
+    d1.device.auto_connect = false
+    const d2 = makeView('dev-ov-2', 'SK3-Overview-2')
+    d2.device.auto_connect = false
+    store.devices = [d1, d2]
+
+    const deleteApiSpy = vi.spyOn(api, 'deleteDevice').mockResolvedValue({ deleted: true })
+    const editedDevices: string[] = []
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, OverviewView },
+      setup() {
+        return {
+          onEdit: (dev: { id: string }) => editedDevices.push(dev.id),
+        }
+      },
+      template: '<NMessageProvider><OverviewView @edit-device="onEdit" /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    // Open "更多 ▾" menu on the first PrinterCard
+    const moreBtns = Array.from(host.querySelectorAll('.more-pill')) as HTMLButtonElement[]
+    expect(moreBtns).toHaveLength(2)
+    moreBtns[0].click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const editMenuItem = Array.from(document.body.querySelectorAll('.n-dropdown-option-body')).find((el) =>
+      el.textContent?.includes('编辑设备'),
+    ) as HTMLElement | undefined
+    expect(editMenuItem).toBeTruthy()
+    editMenuItem!.click()
+    await nextTick()
+    expect(editedDevices).toEqual(['dev-ov-1'])
+
+    // Re-open "更多 ▾" menu and select "删除设备"
+    moreBtns[0].click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const deleteMenuItem = Array.from(document.body.querySelectorAll('.n-dropdown-option-body')).find((el) =>
+      el.textContent?.includes('删除设备'),
+    ) as HTMLElement | undefined
+    expect(deleteMenuItem).toBeTruthy()
+    deleteMenuItem!.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 30))
+
+    expect(document.body.textContent).toContain('确认删除设备')
+    expect(document.body.textContent).toContain('SK3-Overview-1')
+
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('确认删除'),
+    ) as HTMLButtonElement | undefined
+    expect(confirmBtn).toBeTruthy()
+    confirmBtn!.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 30))
+
+    expect(deleteApiSpy).toHaveBeenCalledWith('dev-ov-1')
+    expect(store.devices.map((v) => v.device.id)).toEqual(['dev-ov-2'])
 
     app.unmount()
     host.remove()

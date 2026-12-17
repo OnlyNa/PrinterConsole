@@ -122,6 +122,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ session_id: sessionId, lease_id: leaseId }),
     }),
+  renewControl: (id: string, sessionId: string, leaseId = '') =>
+    request<{ lease: ControlLeaseSummary }>(`/api/v1/devices/${encodeURIComponent(id)}/control/renew`, {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sessionId, lease_id: leaseId }),
+    }),
   revokeControl: (id: string) =>
     request<{ revoked: boolean; status?: DeviceStatus }>(`/api/v1/devices/${encodeURIComponent(id)}/control/revoke`, {
       method: 'POST',

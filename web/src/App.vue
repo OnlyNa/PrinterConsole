@@ -480,7 +480,11 @@ function selectGridCols(cols: 2 | 3 | 4) {
               </button>
             </div>
             <!-- Keep the cards' read-only VNC sessions alive when navigating away. -->
-            <OverviewView v-show="!store.activeControlDeviceId && store.nav === 'overview'" @add-device="openAddDevice" />
+            <OverviewView
+              v-show="!store.activeControlDeviceId && store.nav === 'overview'"
+              @add-device="openAddDevice"
+              @edit-device="openEditDevice"
+            />
             <ControlView v-if="store.activeControlDeviceId" />
             <DevicesView v-else-if="store.nav === 'devices'" @add="openAddDevice" @edit="openEditDevice" />
             <AuditView v-else-if="store.nav === 'audit'" />

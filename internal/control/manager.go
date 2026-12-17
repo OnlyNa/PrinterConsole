@@ -374,8 +374,50 @@ func (m *Manager) AuthorizeSession(dev *device.Device, leaseID string, ownerType
 	return &cp, nil
 }
 
+// Renew extends an active lease held by the exact ownerType, sessionID, and leaseID.
+// Unlike Acquire, Renew never creates or preempts a lease; expired, revoked, or stolen
+// leases return ErrLeaseInvalid so a stale client heartbeat can never reclaim control.
+func (m *Manager) Renew(deviceID, leaseID string, ownerType OwnerType, sessionID string) (*Lease, error) {
+	if sessionID == "" {
+		return nil, ErrLeaseInvalid
+	}
+
+	now := time.Now().UTC()
+	m.mu.Lock()
+	existing := m.leases[deviceID]
+	if existing == nil {
+		m.mu.Unlock()
+		return nil, ErrLeaseInvalid
+	}
+	if now.After(existing.ExpiresAt) {
+		expired := *existing
+		delete(m.leases, deviceID)
+		hooks := m.copyHooksLocked()
+		m.mu.Unlock()
+		m.recordAudit(string(expired.OwnerType), expired.ClientID, deviceID, expired.LeaseID, "control.expire", "", "ok", "")
+		for _, h := range hooks {
+			h(expired, "lease expired")
+		}
+		m.notifyChange(deviceID)
+		return nil, ErrLeaseInvalid
+	}
+	if existing.OwnerType != ownerType || existing.OwnerSessionID != sessionID {
+		m.mu.Unlock()
+		return nil, ErrLeaseInvalid
+	}
+	if leaseID != "" && existing.LeaseID != leaseID {
+		m.mu.Unlock()
+		return nil, ErrLeaseInvalid
+	}
+	existing.ExpiresAt = now.Add(m.ttl)
+	cp := *existing
+	m.mu.Unlock()
+	return &cp, nil
+}
+
 // HasSessionWriteLease checks quickly whether a WebSocket session currently holds
 // the active write lease for a device. Used on every RFB input message in the gateway.
+// Periodically slides expiration forward for active web inputs.
 func (m *Manager) HasSessionWriteLease(deviceID, sessionID string) bool {
 	if sessionID == "" {
 		return false
@@ -384,7 +426,24 @@ func (m *Manager) HasSessionWriteLease(deviceID, sessionID string) bool {
 	m.mu.RLock()
 	existing := m.leases[deviceID]
 	ok := existing != nil && !now.After(existing.ExpiresAt) && existing.OwnerType == OwnerWeb && existing.OwnerSessionID == sessionID
+	var shouldSlide bool
+	if ok {
+		slideThreshold := m.ttl / 4
+		if slideThreshold > 10*time.Second {
+			slideThreshold = 10 * time.Second
+		}
+		shouldSlide = existing.ExpiresAt.Sub(now) < m.ttl-slideThreshold
+	}
 	m.mu.RUnlock()
+
+	if ok && shouldSlide {
+		m.mu.Lock()
+		cur := m.leases[deviceID]
+		if cur != nil && !now.After(cur.ExpiresAt) && cur.OwnerType == OwnerWeb && cur.OwnerSessionID == sessionID {
+			cur.ExpiresAt = now.Add(m.ttl)
+		}
+		m.mu.Unlock()
+	}
 	return ok
 }
 

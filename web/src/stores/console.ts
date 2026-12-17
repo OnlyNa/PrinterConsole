@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, nextTick, ref } from 'vue'
-import { api, eventsWsUrl, getTabSessionId } from '../api/client'
+import { ApiError, api, eventsWsUrl, getTabSessionId } from '../api/client'
 import type {
   AttentionCategory,
   DefaultCredentialsConfig,
@@ -858,6 +858,43 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
+  async function renewControl(id: string) {
+    const leaseId = heldLeases.value[id] || ''
+    try {
+      const res = await api.renewControl(id, tabSessionId, leaseId)
+      heldLeases.value[id] = res.lease.lease_id
+      const idx = devices.value.findIndex((v) => v.device.id === id)
+      if (idx >= 0) {
+        devices.value[idx] = {
+          ...devices.value[idx],
+          status: {
+            ...devices.value[idx].status,
+            control_mode: 'WEB_CONTROL',
+            control_lease: res.lease,
+            has_ai_session: false,
+          },
+        }
+      }
+      return res.lease
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 403 || err.code === 'lease_invalid')) {
+        delete heldLeases.value[id]
+        const idx = devices.value.findIndex((v) => v.device.id === id)
+        if (idx >= 0 && devices.value[idx].status.control_lease?.owner_session_id === tabSessionId) {
+          devices.value[idx] = {
+            ...devices.value[idx],
+            status: {
+              ...devices.value[idx].status,
+              control_mode: 'READ_ONLY',
+              control_lease: undefined,
+            },
+          }
+        }
+      }
+      throw err
+    }
+  }
+
   async function revokeControl(id: string) {
     delete heldLeases.value[id]
     const res = await api.revokeControl(id)
@@ -906,13 +943,13 @@ export const useConsoleStore = defineStore('console', () => {
     const id = activeControlDeviceId.value
     const ctx = controlReturnContext.value
     controlAutoAcquire.value = false
-    if (id && heldLeases.value[id]) {
-      await releaseControl(id).catch(() => {})
-    }
+    activeControlDeviceId.value = null
     if (ctx) {
       nav.value = ctx.fromNav
     }
-    activeControlDeviceId.value = null
+    if (id && heldLeases.value[id]) {
+      await releaseControl(id).catch(() => {})
+    }
     if (ctx && typeof document !== 'undefined') {
       await nextTick()
       const mainPane = document.querySelector('.main-pane') as HTMLElement | null
@@ -1038,6 +1075,7 @@ export const useConsoleStore = defineStore('console', () => {
     disconnectAllFiltered,
     acquireControl,
     releaseControl,
+    renewControl,
     revokeControl,
     stopAIControl,
     takeoverControl,

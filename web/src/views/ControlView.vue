@@ -41,9 +41,20 @@ const deviceSwitchOptions = computed(() =>
   })),
 )
 
+const CONTROL_RENEW_INTERVAL_MS = 45_000
+let leaseRenewTimer: number | null = null
+let renewingLease = false
+let intentionalRelease = false
+
 function handleSwitchDevice(nextId: string) {
   if (!nextId || nextId === devView.value?.device.id) return
+  intentionalRelease = true
   store.openDeviceControl(nextId, { requestControl: hasMyControl.value })
+}
+
+async function handleBackToList() {
+  intentionalRelease = true
+  await store.closeDeviceControl()
 }
 
 const opsMenuOptions = computed<DropdownOption[]>(() => {
@@ -151,13 +162,49 @@ async function handleRequestControl() {
   }
 }
 
+function stopLeaseHeartbeat() {
+  if (leaseRenewTimer !== null) {
+    window.clearInterval(leaseRenewTimer)
+    leaseRenewTimer = null
+  }
+}
+
+async function triggerLeaseRenew() {
+  const id = devView.value?.device.id
+  if (!id || !hasMyControl.value || renewingLease) return
+  renewingLease = true
+  try {
+    await store.renewControl(id)
+  } catch {
+    // Store clears local lease on 403/lease_invalid; transient errors will retry next tick.
+  } finally {
+    renewingLease = false
+  }
+}
+
+function startLeaseHeartbeat() {
+  stopLeaseHeartbeat()
+  leaseRenewTimer = window.setInterval(() => {
+    void triggerLeaseRenew()
+  }, CONTROL_RENEW_INTERVAL_MS)
+}
+
+function handleVisibilityChange() {
+  if (!document.hidden && hasMyControl.value && devView.value) {
+    void triggerLeaseRenew()
+  }
+}
+
 async function handleReleaseControl() {
   if (!devView.value) return
+  intentionalRelease = true
   try {
     await store.releaseControl(devView.value.device.id)
     message.info('已切回只读观察模式')
   } catch (err: any) {
     message.error(err?.message || '释放控制权失败')
+  } finally {
+    intentionalRelease = false
   }
 }
 
@@ -285,29 +332,50 @@ watch(
   () => devView.value?.device.id,
   () => {
     showReadOnlyHint.value = false
+    intentionalRelease = false
     maybeAcquireRequestedControl()
   },
 )
 
-watch(hasMyControl, (val) => {
-  if (val) {
-    showReadOnlyHint.value = false
-  }
-})
+watch(
+  [hasMyControl, () => devView.value?.device.id],
+  ([val, id], [prevVal, prevId]) => {
+    if (val && id) {
+      showReadOnlyHint.value = false
+      startLeaseHeartbeat()
+      return
+    }
+    stopLeaseHeartbeat()
+    if (prevVal && !val && prevId && prevId === id && !intentionalRelease) {
+      if (isOtherWebControlling.value) {
+        message.warning('控制权已被其他窗口接管，当前为只读观察')
+      } else if (isAIControlling.value) {
+        message.warning('当前设备已切换为 AI 控制，已切回只读观察')
+      } else {
+        message.warning('控制连接已失效，已切回只读观察模式，可点击“申请控制”重新接管')
+      }
+    }
+  },
+  { immediate: true },
+)
 
 onMounted(() => {
   window.addEventListener('beforeunload', handleBeforeUnload)
   document.addEventListener('fullscreenchange', syncFullscreen)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   maybeAcquireRequestedControl()
 })
 
 onBeforeUnmount(() => {
+  intentionalRelease = true
+  stopLeaseHeartbeat()
   if (readOnlyHintTimer !== null) {
     window.clearTimeout(readOnlyHintTimer)
     readOnlyHintTimer = null
   }
   window.removeEventListener('beforeunload', handleBeforeUnload)
   document.removeEventListener('fullscreenchange', syncFullscreen)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (devView.value && hasMyControl.value) {
     store.releaseControl(devView.value.device.id).catch(() => {})
   }
@@ -318,7 +386,7 @@ onBeforeUnmount(() => {
   <div v-if="devView" ref="containerRef" class="control-view">
     <header class="control-toolbar">
       <div class="ctrl-left">
-        <button type="button" class="back-pill" @click="store.closeDeviceControl()">
+        <button type="button" class="back-pill" @click="handleBackToList">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="15 18 9 12 15 6" />
           </svg>
