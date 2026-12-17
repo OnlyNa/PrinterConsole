@@ -11,6 +11,11 @@ import type {
   DiscoveredDeviceRecord,
   DiscoveryConfig,
   DiscoveryServiceStatus,
+  GcodeConsoleState,
+  GcodeExecResult,
+  GcodePreset,
+  GcodePresetInput,
+  GcodeStoreEntry,
   KnownHostRecord,
   LocalSubnet,
   LogPreviewResult,
@@ -253,6 +258,40 @@ export const api = {
     request<MCPInfo>('/api/v1/settings/mcp', {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
+    }),
+
+  getGcodeConsole: (id: string) =>
+    request<GcodeConsoleState>(`/api/v1/devices/${encodeURIComponent(id)}/gcode/console`),
+  getGcodeStore: (id: string, count = 120) =>
+    request<{ store: GcodeStoreEntry[] }>(`/api/v1/devices/${encodeURIComponent(id)}/gcode/store?count=${count}`),
+  executeGcode: (id: string, script: string) =>
+    request<GcodeExecResult>(`/api/v1/devices/${encodeURIComponent(id)}/gcode/execute`, {
+      method: 'POST',
+      body: JSON.stringify({ script, client_id: 'web-console' }),
+    }),
+  emergencyStopGcode: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}/gcode/emergency-stop`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmed: true, client_id: 'web-console' }),
+    }),
+
+  listGcodePresets: (deviceId = '') => {
+    const query = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ''
+    return request<{ presets: GcodePreset[] }>(`/api/v1/gcode/presets${query}`)
+  },
+  createGcodePreset: (input: GcodePresetInput) =>
+    request<GcodePreset>('/api/v1/gcode/presets', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateGcodePreset: (id: string, input: GcodePresetInput) =>
+    request<GcodePreset>(`/api/v1/gcode/presets/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  deleteGcodePreset: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/gcode/presets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 }
 

@@ -43,20 +43,14 @@ type LogPreviewResult struct {
 var rotatedLogPattern = regexp.MustCompile(`(?i)(\.(log)\.\d+|\.\d{4}-\d{2}-\d{2}(_\d{2}-\d{2}-\d{2})?(\.log)?)$`)
 
 func moonrakerBaseURL(dev *device.Device) string {
-	port := dev.MoonrakerPort
-	if port <= 0 {
-		port = 7125
+	if dev == nil {
+		return ""
 	}
-	host := dev.Host
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		host = "[" + host + "]"
+	urls := discovery.MoonrakerBaseURLs(dev.Host, dev.MoonrakerPort, dev.MoonrakerHTTPSPort, dev.MoonrakerRoutePrefix)
+	if len(urls) == 0 {
+		return ""
 	}
-	prefix := discovery.SanitizeRoutePrefix(dev.MoonrakerRoutePrefix)
-	basePath := ""
-	if prefix != "" {
-		basePath = "/" + prefix
-	}
-	return fmt.Sprintf("http://%s:%d%s", host, port, basePath)
+	return urls[0]
 }
 
 func remoteUserHome(dev *device.Device) string {

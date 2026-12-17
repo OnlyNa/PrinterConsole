@@ -105,6 +105,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/devices/{id}/logs/export", s.handleExportDeviceLogs)
 	mux.HandleFunc("GET /api/v1/devices/{id}/logs/preview", s.handlePreviewDeviceLogFile)
 	mux.HandleFunc("GET /api/v1/devices/{id}/logs/file", s.handleDownloadDeviceLogFile)
+	mux.HandleFunc("GET /api/v1/devices/{id}/gcode/console", s.handleGcodeConsole)
+	mux.HandleFunc("GET /api/v1/devices/{id}/gcode/store", s.handleGcodeStore)
+	mux.HandleFunc("POST /api/v1/devices/{id}/gcode/execute", s.handleGcodeExecute)
+	mux.HandleFunc("POST /api/v1/devices/{id}/gcode/emergency-stop", s.handleGcodeEmergencyStop)
+	mux.HandleFunc("GET /api/v1/gcode/presets", s.handleListGcodePresets)
+	mux.HandleFunc("POST /api/v1/gcode/presets", s.handleCreateGcodePreset)
+	mux.HandleFunc("PUT /api/v1/gcode/presets/{preset_id}", s.handleUpdateGcodePreset)
+	mux.HandleFunc("DELETE /api/v1/gcode/presets/{preset_id}", s.handleDeleteGcodePreset)
 
 	mux.HandleFunc("POST /api/v1/devices/{id}/control/acquire", s.handleControlAcquire)
 	mux.HandleFunc("POST /api/v1/devices/{id}/control/release", s.handleControlRelease)
@@ -526,6 +534,127 @@ func (s *Server) handleDownloadDeviceLogFile(w http.ResponseWriter, r *http.Requ
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, tmp)
+}
+
+func (s *Server) handleGcodeConsole(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	state, err := s.svc.GetGcodeConsoleState(r.Context(), id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) handleGcodeStore(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	count := 100
+	if rawCount := strings.TrimSpace(r.URL.Query().Get("count")); rawCount != "" {
+		if parsed, err := strconv.Atoi(rawCount); err == nil {
+			count = parsed
+		}
+	}
+	entries, err := s.svc.GetGcodeStore(r.Context(), id, count)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"store": entries})
+}
+
+func (s *Server) handleGcodeExecute(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Script   string `json:"script"`
+		ClientID string `json:"client_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	clientID := strings.TrimSpace(req.ClientID)
+	if clientID == "" {
+		clientID = "web-console"
+	}
+	res, err := s.svc.ExecuteGcode(r.Context(), id, clientID, req.Script)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGcodeEmergencyStop(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Confirmed bool   `json:"confirmed"`
+		ClientID  string `json:"client_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if !req.Confirmed {
+		s.writeError(w, r, http.StatusBadRequest, "confirmation_required", "emergency stop requires confirmed=true", nil)
+		return
+	}
+	clientID := strings.TrimSpace(req.ClientID)
+	if clientID == "" {
+		clientID = "web-console"
+	}
+	if err := s.svc.EmergencyStopGcode(r.Context(), id, clientID); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListGcodePresets(w http.ResponseWriter, r *http.Request) {
+	deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+	presets, err := s.svc.ListGcodePresets(r.Context(), deviceID)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"presets": presets})
+}
+
+func (s *Server) handleCreateGcodePreset(w http.ResponseWriter, r *http.Request) {
+	var in application.GcodePresetInput
+	if err := decodeJSON(r, &in); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	rec, err := s.svc.CreateGcodePreset(r.Context(), "web-console", in)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusCreated, rec)
+}
+
+func (s *Server) handleUpdateGcodePreset(w http.ResponseWriter, r *http.Request) {
+	presetID := r.PathValue("preset_id")
+	var in application.GcodePresetInput
+	if err := decodeJSON(r, &in); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	rec, err := s.svc.UpdateGcodePreset(r.Context(), "web-console", presetID, in)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, rec)
+}
+
+func (s *Server) handleDeleteGcodePreset(w http.ResponseWriter, r *http.Request) {
+	presetID := r.PathValue("preset_id")
+	if err := s.svc.DeleteGcodePreset(r.Context(), "web-console", presetID); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
 func (s *Server) handleControlAcquire(w http.ResponseWriter, r *http.Request) {
@@ -1155,6 +1284,8 @@ func (s *Server) writeServiceError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusConflict
 	case errors.Is(err, context.DeadlineExceeded):
 		status = http.StatusGatewayTimeout
+	case errors.Is(err, application.ErrMoonrakerAuthRequired), errors.Is(err, application.ErrMoonrakerUnreachable):
+		status = http.StatusBadGateway
 	default:
 		status = http.StatusBadRequest
 	}
@@ -1196,6 +1327,10 @@ func classifyErrorCode(err error) string {
 		return "control_denied"
 	case errors.Is(err, control.ErrLeaseInvalid):
 		return "lease_invalid"
+	case errors.Is(err, application.ErrMoonrakerAuthRequired):
+		return "moonraker_auth_required"
+	case errors.Is(err, application.ErrMoonrakerUnreachable):
+		return "moonraker_unreachable"
 	default:
 		return "internal_error"
 	}

@@ -188,3 +188,66 @@ func TestMigrateDefaultAnisoprintNamesRunsOnce(t *testing.T) {
 		t.Fatalf("expected one-time migration not to re-run, got %+v err=%v", g1Again, err)
 	}
 }
+
+func TestSQLiteGcodePresetsCRUDAndScoping(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "presets.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	pGlobal := &GcodePresetRecord{
+		ID:          "p-global",
+		DeviceID:    "",
+		Name:        "查温度",
+		Script:      "M105",
+		Description: "查询喷头和热床温度",
+		SortOrder:   1,
+	}
+	pDev1 := &GcodePresetRecord{
+		ID:        "p-dev1",
+		DeviceID:  "dev-1",
+		Name:      "PLA 预热",
+		Script:    "M104 S200\nM140 S60",
+		SortOrder: 1,
+	}
+	pDev2 := &GcodePresetRecord{
+		ID:       "p-dev2",
+		DeviceID: "dev-2",
+		Name:     "PETG 预热",
+		Script:   "M104 S240\nM140 S80",
+	}
+
+	for _, p := range []*GcodePresetRecord{pGlobal, pDev1, pDev2} {
+		if err := st.CreateGcodePreset(ctx, p); err != nil {
+			t.Fatalf("CreateGcodePreset %s: %v", p.ID, err)
+		}
+	}
+
+	listDev1, err := st.ListGcodePresets(ctx, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listDev1) != 2 || listDev1[0].ID != "p-dev1" || listDev1[1].ID != "p-global" {
+		t.Fatalf("unexpected dev-1 presets order/content: %+v", listDev1)
+	}
+
+	pDev1.Name = "PLA 快速预热"
+	pDev1.Script = "M104 S205\nM140 S60"
+	if err := st.UpdateGcodePreset(ctx, pDev1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetGcodePreset(ctx, "p-dev1")
+	if err != nil || got.Name != "PLA 快速预热" || got.Script != "M104 S205\nM140 S60" {
+		t.Fatalf("unexpected updated preset: %+v err=%v", got, err)
+	}
+
+	if err := st.DeleteGcodePreset(ctx, "p-dev1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetGcodePreset(ctx, "p-dev1"); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}

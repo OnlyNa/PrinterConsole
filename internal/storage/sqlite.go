@@ -158,6 +158,17 @@ func (s *Store) migrate(ctx context.Context) error {
 			first_seen TEXT NOT NULL,
 			last_seen TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS gcode_presets (
+			id TEXT PRIMARY KEY,
+			device_id TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			script TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_gcode_presets_dev ON gcode_presets(device_id, sort_order, created_at);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -757,6 +768,126 @@ func (s *Store) ListDiscoveredDevices(ctx context.Context) ([]*DiscoveredDeviceR
 func (s *Store) DeleteDiscoveredDevice(ctx context.Context, discoveryID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM discovered_devices WHERE discovery_id = ?`, discoveryID)
 	return err
+}
+
+// GcodePresetRecord stores a saved custom G-code command or multi-line script.
+// Empty DeviceID indicates a global preset shared across all printers.
+type GcodePresetRecord struct {
+	ID          string    `json:"id"`
+	DeviceID    string    `json:"device_id"`
+	Name        string    `json:"name"`
+	Script      string    `json:"script"`
+	Description string    `json:"description,omitempty"`
+	SortOrder   int       `json:"sort_order"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func (s *Store) CreateGcodePreset(ctx context.Context, p *GcodePresetRecord) error {
+	now := time.Now().UTC()
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = now
+	}
+	p.UpdatedAt = now
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO gcode_presets (id, device_id, name, script, description, sort_order, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.DeviceID, p.Name, p.Script, p.Description, p.SortOrder,
+		p.CreatedAt.UTC().Format(time.RFC3339Nano), p.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *Store) GetGcodePreset(ctx context.Context, id string) (*GcodePresetRecord, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, device_id, name, script, description, sort_order, created_at, updated_at
+		FROM gcode_presets WHERE id = ?`, id)
+	var p GcodePresetRecord
+	var createdStr, updatedStr string
+	if err := row.Scan(&p.ID, &p.DeviceID, &p.Name, &p.Script, &p.Description, &p.SortOrder, &createdStr, &updatedStr); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if t, err := time.Parse(time.RFC3339Nano, createdStr); err == nil {
+		p.CreatedAt = t
+	}
+	if t, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
+		p.UpdatedAt = t
+	}
+	return &p, nil
+}
+
+func (s *Store) ListGcodePresets(ctx context.Context, deviceID string) ([]*GcodePresetRecord, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if strings.TrimSpace(deviceID) != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, device_id, name, script, description, sort_order, created_at, updated_at
+			FROM gcode_presets
+			WHERE device_id = '' OR device_id = ?
+			ORDER BY CASE WHEN device_id = '' THEN 1 ELSE 0 END, sort_order ASC, created_at ASC`, strings.TrimSpace(deviceID))
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, device_id, name, script, description, sort_order, created_at, updated_at
+			FROM gcode_presets
+			ORDER BY CASE WHEN device_id = '' THEN 0 ELSE 1 END, sort_order ASC, created_at ASC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*GcodePresetRecord, 0)
+	for rows.Next() {
+		var p GcodePresetRecord
+		var createdStr, updatedStr string
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.Name, &p.Script, &p.Description, &p.SortOrder, &createdStr, &updatedStr); err != nil {
+			return nil, err
+		}
+		if t, err := time.Parse(time.RFC3339Nano, createdStr); err == nil {
+			p.CreatedAt = t
+		}
+		if t, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
+			p.UpdatedAt = t
+		}
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateGcodePreset(ctx context.Context, p *GcodePresetRecord) error {
+	p.UpdatedAt = time.Now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE gcode_presets
+		SET device_id = ?, name = ?, script = ?, description = ?, sort_order = ?, updated_at = ?
+		WHERE id = ?`,
+		p.DeviceID, p.Name, p.Script, p.Description, p.SortOrder,
+		p.UpdatedAt.UTC().Format(time.RFC3339Nano), p.ID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteGcodePreset(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM gcode_presets WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func boolToInt(b bool) int {

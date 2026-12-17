@@ -52,10 +52,12 @@ const PRESETS: TerminalPreset[] = [
 const props = defineProps<{
   devView: DeviceView
   sessionId: string
+  showModeTabs?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'switch-mode', mode: 'gcode'): void
 }>()
 
 const store = useConsoleStore()
@@ -489,7 +491,13 @@ onBeforeUnmount(() => {
     <div class="term-head">
       <div class="term-head-left">
         <span class="term-dot" :class="[connState, { running: isRunning }]" />
-        <span class="term-title" :title="devView.device.name">{{ devView.device.name }}</span>
+        <div v-if="showModeTabs" class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
+          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'gcode')">
+            G-code
+          </button>
+          <button type="button" role="tab" aria-selected="true" class="pane-tab active">SSH 终端</button>
+        </div>
+        <span v-else class="term-title" :title="devView.device.name">{{ devView.device.name }}</span>
         <span class="term-host mono truncate">
           {{ remoteUser || devView.device.ssh_user }}@{{ remoteHost || devView.device.host }}
         </span>
@@ -668,6 +676,32 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pane-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-bg);
+  gap: 2px;
+  flex-shrink: 0;
+}
+.pane-tab {
+  height: 20px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pc-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pane-tab.active {
+  background: var(--pc-surface);
+  color: var(--pc-text);
 }
 
 .term-host {

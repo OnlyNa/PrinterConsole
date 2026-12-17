@@ -365,3 +365,53 @@ export interface TerminalPreset {
   label: string
   command: string
 }
+
+export interface GcodeCommandSpec {
+  name: string
+  help?: string
+  is_macro?: boolean
+}
+
+export interface GcodeStoreEntry {
+  message: string
+  time: number
+  type: 'command' | 'response' | string
+}
+
+export interface GcodeConsoleState {
+  device_id: string
+  endpoint: string
+  reachable: boolean
+  auth_required?: boolean
+  error?: string
+  klippy_state?: string
+  state_message?: string
+  commands: GcodeCommandSpec[]
+  macros: string[]
+  store: GcodeStoreEntry[]
+}
+
+export interface GcodeExecResult {
+  ok: boolean
+  script: string
+  duration_ms: number
+}
+
+export interface GcodePreset {
+  id: string
+  device_id: string
+  name: string
+  script: string
+  description?: string
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface GcodePresetInput {
+  device_id: string
+  name: string
+  script: string
+  description?: string
+  sort_order?: number
+}

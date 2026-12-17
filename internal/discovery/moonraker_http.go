@@ -1,9 +1,11 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -355,4 +357,353 @@ func FetchMoonrakerPrintJob(ctx context.Context, baseURL string) *device.PrintJo
 		UpdatedAt:        &now,
 		Error:            strings.TrimSpace(ps.Message),
 	}
+}
+
+// MoonrakerRequestError captures HTTP, authentication, or transport failures from Moonraker.
+type MoonrakerRequestError struct {
+	StatusCode   int
+	AuthRequired bool
+	Unreachable  bool
+	Message      string
+	Err          error
+}
+
+func (e *MoonrakerRequestError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.StatusCode > 0 {
+		return fmt.Sprintf("Moonraker HTTP %d", e.StatusCode)
+	}
+	return "Moonraker request failed"
+}
+
+func (e *MoonrakerRequestError) Unwrap() error {
+	return e.Err
+}
+
+// MoonrakerGcodeStoreEntry represents one line in Moonraker's /server/gcode_store.
+type MoonrakerGcodeStoreEntry struct {
+	Message string  `json:"message"`
+	Time    float64 `json:"time"`
+	Type    string  `json:"type"`
+}
+
+// MoonrakerGcodeCommand describes one command or macro registered in Klipper.
+type MoonrakerGcodeCommand struct {
+	Name    string `json:"name"`
+	Help    string `json:"help,omitempty"`
+	IsMacro bool   `json:"is_macro,omitempty"`
+}
+
+// MoonrakerGcodeCapabilities summarizes Klipper runtime state, registered commands, and macros.
+type MoonrakerGcodeCapabilities struct {
+	KlippyState  string                  `json:"klippy_state"`
+	StateMessage string                  `json:"state_message,omitempty"`
+	Commands     []MoonrakerGcodeCommand `json:"commands"`
+	Macros       []string                `json:"macros"`
+}
+
+// MoonrakerBaseURLs builds candidate HTTP/HTTPS Moonraker base URLs with sanitized route_prefix.
+// Falls back to port 7125 over HTTP when no valid HTTP or HTTPS port is configured.
+func MoonrakerBaseURLs(host string, port, httpsPort int, routePrefix string) []string {
+	cleanHost := strings.TrimSpace(host)
+	cleanHost = strings.TrimPrefix(cleanHost, "[")
+	cleanHost = strings.TrimSuffix(cleanHost, "]")
+	if cleanHost == "" {
+		return nil
+	}
+	prefix := SanitizeRoutePrefix(routePrefix)
+	basePath := ""
+	if prefix != "" {
+		basePath = "/" + prefix
+	}
+
+	var urls []string
+	if port > 0 && port <= 65535 {
+		urls = append(urls, fmt.Sprintf("http://%s%s", net.JoinHostPort(cleanHost, strconv.Itoa(port)), basePath))
+	}
+	if httpsPort > 0 && httpsPort <= 65535 {
+		urls = append(urls, fmt.Sprintf("https://%s%s", net.JoinHostPort(cleanHost, strconv.Itoa(httpsPort)), basePath))
+	}
+	if len(urls) == 0 {
+		urls = append(urls, fmt.Sprintf("http://%s%s", net.JoinHostPort(cleanHost, "7125"), basePath))
+	}
+	return urls
+}
+
+func newMoonrakerHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // LAN self-signed certs
+		},
+	}
+}
+
+func extractMoonrakerError(status int, body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed != "" {
+		var obj struct {
+			Error any `json:"error"`
+		}
+		if err := json.Unmarshal(body, &obj); err == nil && obj.Error != nil {
+			switch v := obj.Error.(type) {
+			case string:
+				if msg := strings.TrimSpace(v); msg != "" {
+					return msg
+				}
+			case map[string]any:
+				if msg, ok := v["message"].(string); ok && strings.TrimSpace(msg) != "" {
+					return strings.TrimSpace(msg)
+				}
+			}
+		}
+		if len(trimmed) <= 240 {
+			return fmt.Sprintf("Moonraker HTTP %d: %s", status, trimmed)
+		}
+	}
+	return fmt.Sprintf("Moonraker HTTP %d", status)
+}
+
+func doMoonrakerJSON(ctx context.Context, client *http.Client, baseURLs []string, method, pathAndQuery string, reqBody any, dst any) (string, error) {
+	if len(baseURLs) == 0 {
+		return "", &MoonrakerRequestError{Unreachable: true, Message: "missing moonraker base url"}
+	}
+
+	var payload []byte
+	if reqBody != nil {
+		var err error
+		payload, err = json.Marshal(reqBody)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	var lastUnreachable *MoonrakerRequestError
+	for _, rawBase := range baseURLs {
+		base := strings.TrimRight(strings.TrimSpace(rawBase), "/")
+		if base == "" {
+			continue
+		}
+		var bodyReader io.Reader
+		if payload != nil {
+			bodyReader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, base+pathAndQuery, bodyReader)
+		if err != nil {
+			return "", err
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastUnreachable = &MoonrakerRequestError{
+				Unreachable: true,
+				Message:     fmt.Sprintf("Moonraker 不可达: %v", err),
+				Err:         err,
+			}
+			continue
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return base, &MoonrakerRequestError{
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("读取 Moonraker 响应失败: %v", readErr),
+				Err:        readErr,
+			}
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return base, &MoonrakerRequestError{
+				StatusCode:   resp.StatusCode,
+				AuthRequired: true,
+				Message:      fmt.Sprintf("Moonraker 需要认证 (HTTP %d)", resp.StatusCode),
+			}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return base, &MoonrakerRequestError{
+				StatusCode: resp.StatusCode,
+				Message:    extractMoonrakerError(resp.StatusCode, raw),
+			}
+		}
+		if dst != nil && len(raw) > 0 {
+			if err := json.Unmarshal(raw, dst); err != nil {
+				return base, fmt.Errorf("invalid Moonraker JSON: %w", err)
+			}
+		}
+		return base, nil
+	}
+
+	if lastUnreachable != nil {
+		return "", lastUnreachable
+	}
+	return "", &MoonrakerRequestError{Unreachable: true, Message: "no reachable moonraker endpoint"}
+}
+
+// ExecuteMoonrakerGcode sends a G-code script to Moonraker's /printer/gcode/script endpoint.
+func ExecuteMoonrakerGcode(ctx context.Context, baseURLs []string, script string) error {
+	timeout := 60 * time.Second
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := newMoonrakerHTTPClient(timeout)
+	_, err := doMoonrakerJSON(reqCtx, client, baseURLs, http.MethodPost, "/printer/gcode/script", map[string]string{
+		"script": script,
+	}, nil)
+	return err
+}
+
+// EmergencyStopMoonraker triggers Moonraker's /printer/emergency_stop endpoint.
+func EmergencyStopMoonraker(ctx context.Context, baseURLs []string) error {
+	timeout := 5 * time.Second
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := newMoonrakerHTTPClient(timeout)
+	_, err := doMoonrakerJSON(reqCtx, client, baseURLs, http.MethodPost, "/printer/emergency_stop", map[string]any{}, nil)
+	return err
+}
+
+// FetchMoonrakerGcodeStore fetches recent G-code commands and Klipper responses from /server/gcode_store.
+func FetchMoonrakerGcodeStore(ctx context.Context, baseURLs []string, count int) ([]MoonrakerGcodeStoreEntry, error) {
+	if count <= 0 {
+		count = 100
+	} else if count > 500 {
+		count = 500
+	}
+	timeout := 4 * time.Second
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := newMoonrakerHTTPClient(timeout)
+	var payload struct {
+		Result struct {
+			GcodeStore []MoonrakerGcodeStoreEntry `json:"gcode_store"`
+		} `json:"result"`
+	}
+	_, err := doMoonrakerJSON(reqCtx, client, baseURLs, http.MethodGet, fmt.Sprintf("/server/gcode_store?count=%d", count), nil, &payload)
+	if err != nil {
+		return nil, err
+	}
+	if payload.Result.GcodeStore == nil {
+		return []MoonrakerGcodeStoreEntry{}, nil
+	}
+	return payload.Result.GcodeStore, nil
+}
+
+// FetchMoonrakerGcodeCapabilities retrieves Klipper runtime state, registered /printer/gcode/help commands,
+// and gcode_macro objects from Moonraker.
+func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (MoonrakerGcodeCapabilities, error) {
+	timeout := 4 * time.Second
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := newMoonrakerHTTPClient(timeout)
+	out := MoonrakerGcodeCapabilities{
+		Commands: []MoonrakerGcodeCommand{},
+		Macros:   []string{},
+	}
+
+	var infoResp struct {
+		Result struct {
+			State        string `json:"state"`
+			StateMessage string `json:"state_message"`
+		} `json:"result"`
+	}
+	activeBase, err := doMoonrakerJSON(reqCtx, client, baseURLs, http.MethodGet, "/printer/info", nil, &infoResp)
+	if err != nil {
+		// Fall back to /server/info when Klipper is disconnected or /printer/info fails cleanly.
+		var reqErr *MoonrakerRequestError
+		if errors.As(err, &reqErr) && (reqErr.AuthRequired || reqErr.Unreachable) {
+			return out, err
+		}
+		var srvInfo struct {
+			Result struct {
+				KlippyState string `json:"klippy_state"`
+			} `json:"result"`
+		}
+		var srvErr error
+		activeBase, srvErr = doMoonrakerJSON(reqCtx, client, baseURLs, http.MethodGet, "/server/info", nil, &srvInfo)
+		if srvErr != nil {
+			return out, err
+		}
+		out.KlippyState = strings.TrimSpace(srvInfo.Result.KlippyState)
+	} else {
+		out.KlippyState = strings.TrimSpace(infoResp.Result.State)
+		out.StateMessage = strings.TrimSpace(infoResp.Result.StateMessage)
+	}
+
+	activeTargets := []string{activeBase}
+	helpMap := map[string]string{}
+	var helpResp struct {
+		Result map[string]string `json:"result"`
+	}
+	if _, helpErr := doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/gcode/help", nil, &helpResp); helpErr == nil {
+		for k, v := range helpResp.Result {
+			name := strings.TrimSpace(k)
+			if name == "" {
+				continue
+			}
+			helpMap[name] = strings.TrimSpace(v)
+		}
+	}
+
+	macroSet := map[string]struct{}{}
+	var objsResp struct {
+		Result struct {
+			Objects []string `json:"objects"`
+		} `json:"result"`
+	}
+	if _, objErr := doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/objects/list", nil, &objsResp); objErr == nil {
+		for _, obj := range objsResp.Result.Objects {
+			const prefix = "gcode_macro "
+			if len(obj) > len(prefix) && strings.EqualFold(obj[:len(prefix)], prefix) {
+				macroName := strings.TrimSpace(obj[len(prefix):])
+				if macroName != "" {
+					macroSet[macroName] = struct{}{}
+					if _, exists := helpMap[macroName]; !exists {
+						helpMap[macroName] = ""
+					}
+				}
+			}
+		}
+	}
+
+	for macro := range macroSet {
+		out.Macros = append(out.Macros, macro)
+	}
+	sort.Strings(out.Macros)
+
+	cmdNames := make([]string, 0, len(helpMap))
+	for name := range helpMap {
+		cmdNames = append(cmdNames, name)
+	}
+	sort.Strings(cmdNames)
+
+	for _, name := range cmdNames {
+		_, isMacro := macroSet[name]
+		if !isMacro {
+			for m := range macroSet {
+				if strings.EqualFold(m, name) {
+					isMacro = true
+					break
+				}
+			}
+		}
+		out.Commands = append(out.Commands, MoonrakerGcodeCommand{
+			Name:    name,
+			Help:    helpMap[name],
+			IsMacro: isMacro,
+		})
+	}
+	return out, nil
 }

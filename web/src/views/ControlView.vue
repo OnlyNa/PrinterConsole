@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NDropdown, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import { downloadFileWithProgress } from '../api/client'
+import DeviceGcodePanel from '../components/DeviceGcodePanel.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import VncScreen from '../components/VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
@@ -26,10 +27,14 @@ const acquiring = ref(false)
 const showReadOnlyHint = ref(false)
 let readOnlyHintTimer: number | null = null
 const isFullscreen = ref(false)
-const terminalOpen = ref(false)
+const rightPaneMode = ref<'terminal' | 'gcode' | null>(null)
 const savedWidth = Number(localStorage.getItem('pc-terminal-width'))
 const terminalWidth = ref(savedWidth >= 320 && savedWidth <= 680 ? savedWidth : 440)
 const resizingTerminal = ref(false)
+
+function toggleRightPane(mode: 'terminal' | 'gcode') {
+  rightPaneMode.value = rightPaneMode.value === mode ? null : mode
+}
 
 const devView = computed(() => store.activeControlDevice)
 const printJobMeta = computed(() => formatPrintJobSummary(devView.value?.status.print_job))
@@ -473,8 +478,24 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="dock-item"
-            :class="{ 'is-active': terminalOpen }"
-            @click="terminalOpen = !terminalOpen"
+            :class="{ 'is-active': rightPaneMode === 'gcode' }"
+            @click="toggleRightPane('gcode')"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L2 7l10 5 10-5-10-5z" />
+              <path d="M2 17l10 5 10-5" />
+              <path d="M2 12l10 5 10-5" />
+            </svg>
+            <span>G-code</span>
+          </button>
+
+          <span class="dock-sep" />
+
+          <button
+            type="button"
+            class="dock-item"
+            :class="{ 'is-active': rightPaneMode === 'terminal' }"
+            @click="toggleRightPane('terminal')"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="4 17 10 11 4 5" />
@@ -613,20 +634,30 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <template v-if="terminalOpen">
+      <template v-if="rightPaneMode">
         <div
           class="split-handle"
           role="separator"
           aria-orientation="vertical"
-          title="拖拽调整命令行面板宽度"
+          title="拖拽调整右侧面板宽度"
           @pointerdown="startResizeTerminal"
         />
         <div class="terminal-pane" :style="{ '--term-width': `${terminalWidth}px` }">
+          <DeviceGcodePanel
+            v-if="rightPaneMode === 'gcode'"
+            :key="`gcode-${devView.device.id}`"
+            :dev-view="devView"
+            @close="rightPaneMode = null"
+            @switch-mode="(m) => (rightPaneMode = m)"
+          />
           <DeviceTerminalPanel
-            :key="devView.device.id"
+            v-else
+            :key="`term-${devView.device.id}`"
             :dev-view="devView"
             :session-id="store.tabSessionId"
-            @close="terminalOpen = false"
+            :show-mode-tabs="true"
+            @close="rightPaneMode = null"
+            @switch-mode="(m) => (rightPaneMode = m)"
           />
         </div>
       </template>
