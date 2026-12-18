@@ -57,7 +57,11 @@ func main() {
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	<-sigCh
+	var updatedExecutable string
+	select {
+	case <-sigCh:
+	case updatedExecutable = <-rt.UpdateReady:
+	}
 
 	logger.Info("Shutting down Printer Console...")
 	shutCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -65,6 +69,18 @@ func main() {
 	if err := rt.Shutdown(shutCtx); err != nil {
 		logger.Error("shutdown error", "err", err)
 		os.Exit(1)
+	}
+	if updatedExecutable != "" {
+		cmd := exec.Command(updatedExecutable, os.Args[1:]...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			logger.Error("restart after update failed", "err", err)
+			if err := os.Rename(updatedExecutable+".previous", updatedExecutable); err != nil {
+				logger.Error("restore previous executable failed", "err", err)
+			}
+			os.Exit(1)
+		}
 	}
 }
 

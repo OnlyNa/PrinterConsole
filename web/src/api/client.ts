@@ -88,6 +88,9 @@ export function terminalWsUrl(deviceId: string, sessionId: string): string {
 }
 
 export const api = {
+  checkUpdate: () => request<{ current: string; latest: string; available: boolean }>('/api/v1/update'),
+  installUpdate: (version: string) =>
+    request('/api/v1/update', { method: 'POST', headers: { 'X-PrinterConsole-Update': version } }),
   listDevices: () => request<{ devices: DeviceView[] }>('/api/v1/devices'),
   createDevice: (input: DeviceInput) =>
     request<DeviceView>('/api/v1/devices', { method: 'POST', body: JSON.stringify(input) }),

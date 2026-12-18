@@ -21,18 +21,19 @@ import (
 	"printer-console/internal/webui"
 )
 
-const Version = "0.1.0"
+var Version = "0.1.0"
 
 // Runtime holds all initialized components for clean lifecycle & shutdown.
 type Runtime struct {
-	Config     config.Config
-	Store      *storage.Store
-	Secrets    *security.SecretStore
-	Service    *application.Service
-	HTTPServer *http.Server
-	Listener   net.Listener
-	ListenURL  string
-	Log        *slog.Logger
+	Config      config.Config
+	Store       *storage.Store
+	Secrets     *security.SecretStore
+	Service     *application.Service
+	HTTPServer  *http.Server
+	Listener    net.Listener
+	ListenURL   string
+	Log         *slog.Logger
+	UpdateReady <-chan string
 }
 
 // Start initializes storage, secret vault, application services, MCP handler,
@@ -106,20 +107,25 @@ func Start(cfg config.Config, log *slog.Logger) (*Runtime, error) {
 
 	actualAddr := ln.Addr().String()
 	cfg.ListenAddr = actualAddr
+	updateReady := make(chan string, 1)
+	mux := http.NewServeMux()
+	mux.Handle("/api/v1/update", security.LocalHTTPGuard(false, updateHandler(updateReady)))
+	mux.Handle("/", srv.Handler())
 	httpSrv := &http.Server{
-		Handler:           srv.Handler(),
+		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	rt := &Runtime{
-		Config:     cfg,
-		Store:      store,
-		Secrets:    secrets,
-		Service:    svc,
-		HTTPServer: httpSrv,
-		Listener:   ln,
-		ListenURL:  "http://" + actualAddr,
-		Log:        log,
+		Config:      cfg,
+		Store:       store,
+		Secrets:     secrets,
+		Service:     svc,
+		HTTPServer:  httpSrv,
+		Listener:    ln,
+		ListenURL:   "http://" + actualAddr,
+		Log:         log,
+		UpdateReady: updateReady,
 	}
 
 	go func() {

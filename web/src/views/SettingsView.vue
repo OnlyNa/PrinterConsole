@@ -56,6 +56,41 @@ const credBaseline = ref<DefaultCredentialsConfig | null>(null)
 const credPassword = ref('')
 const credSyncMode = ref<DefaultCredentialsSyncMode>('new_only')
 const credImpact = ref<DefaultCredentialsImpact | null>(null)
+const update = ref<Awaited<ReturnType<typeof api.checkUpdate>> | null>(null)
+const updateBusy = ref(false)
+const updateStatus = ref('')
+const updateRestarting = ref(false)
+
+async function checkUpdate() {
+  updateBusy.value = true
+  update.value = null
+  updateStatus.value = ''
+  try {
+    update.value = await api.checkUpdate()
+    if (!update.value.available) {
+      updateStatus.value = update.value.latest ? '当前没有可用更新' : 'GitHub 尚未发布正式版本'
+    }
+  } catch (err) {
+    message.error(`检查更新失败：${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    updateBusy.value = false
+  }
+}
+
+async function installUpdate() {
+  const version = update.value?.latest
+  if (!version || !window.confirm(`安装 ${version} 并重启 PrinterConsole？`)) return
+  updateBusy.value = true
+  try {
+    await api.installUpdate(version)
+    updateRestarting.value = true
+    updateStatus.value = '更新已安装，PrinterConsole 正在重启。重启后请刷新页面。'
+  } catch (err) {
+    message.error(`安装更新失败：${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    updateBusy.value = false
+  }
+}
 
 function cloneCred(src: DefaultCredentialsConfig): DefaultCredentialsConfig {
   return { ...src }
@@ -487,6 +522,22 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
         ← 返回上页
       </NButton>
     </div>
+
+    <section class="setting-section">
+      <div class="section-head">
+        <h2>软件更新</h2>
+      </div>
+      <NSpace align="center">
+        <NButton :loading="updateBusy && !update?.available" :disabled="updateBusy || updateRestarting" @click="checkUpdate">
+          检查更新
+        </NButton>
+        <span v-if="update">当前版本 {{ update.current }}</span>
+        <NButton v-if="update?.available && !updateRestarting" type="primary" :loading="updateBusy" @click="installUpdate">
+          安装 {{ update.latest }}
+        </NButton>
+        <span v-if="updateStatus" role="status">{{ updateStatus }}</span>
+      </NSpace>
+    </section>
 
     <!-- Section 1: AI / MCP -->
     <section v-if="showSection('mcp')" class="setting-section">

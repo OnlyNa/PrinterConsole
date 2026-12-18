@@ -1,0 +1,47 @@
+name: Release PrinterConsole
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: '0'
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Build release assets
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist internal/webui/dist
+          cp -a web/dist/. internal/webui/dist/
+          GOOS=windows go build -trimpath -ldflags="-s -w -X printer-console/internal/app.Version=$version" -o dist/PrinterConsole-windows-amd64.exe ./cmd/printer-console
+          GOOS=linux go build -trimpath -ldflags="-s -w -X printer-console/internal/app.Version=$version" -o dist/printer-console-linux-amd64 ./cmd/printer-console
+          cd dist
+          sha256sum PrinterConsole-windows-amd64.exe printer-console-linux-amd64 > SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            dist/PrinterConsole-windows-amd64.exe dist/printer-console-linux-amd64 dist/SHA256SUMS.txt
