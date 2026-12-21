@@ -1,20 +1,22 @@
 package application
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,9 +29,27 @@ import (
 	"printer-console/internal/storage"
 )
 
-var rePwdSentinel = regexp.MustCompile(`'(__PC_PWD_[a-f0-9]+__:)' "\$\(pwd\)"`)
+type ptyReqPayload struct {
+	Term   string
+	Cols   uint32
+	Rows   uint32
+	Width  uint32
+	Height uint32
+	Modes  string
+}
 
-func setupMockTerminalService(t *testing.T, handler func(ch gossh.Channel, reqs <-chan *gossh.Request, cmd string)) (*Service, *device.Device) {
+type winChangePayload struct {
+	Cols   uint32
+	Rows   uint32
+	Width  uint32
+	Height uint32
+}
+
+func setupMockPTYService(
+	t *testing.T,
+	trustHost bool,
+	onShell func(ch gossh.Channel, reqs <-chan *gossh.Request, pty ptyReqPayload),
+) (*Service, *device.Device) {
 	t.Helper()
 
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -98,18 +118,24 @@ func setupMockTerminalService(t *testing.T, handler func(ch gossh.Channel, reqs 
 					}
 					go func(channel gossh.Channel, r <-chan *gossh.Request) {
 						defer channel.Close()
+						var pty ptyReqPayload
 						for req := range r {
-							if req.Type == "exec" {
+							switch req.Type {
+							case "pty-req":
+								_ = gossh.Unmarshal(req.Payload, &pty)
 								if req.WantReply {
 									_ = req.Reply(true, nil)
 								}
-								var payload struct{ Cmd string }
-								_ = gossh.Unmarshal(req.Payload, &payload)
-								handler(channel, r, payload.Cmd)
+							case "shell":
+								if req.WantReply {
+									_ = req.Reply(true, nil)
+								}
+								onShell(channel, r, pty)
 								return
-							}
-							if req.WantReply {
-								_ = req.Reply(false, nil)
+							default:
+								if req.WantReply {
+									_ = req.Reply(false, nil)
+								}
 							}
 						}
 					}(ch, chReqs)
@@ -142,14 +168,16 @@ func setupMockTerminalService(t *testing.T, handler func(ch gossh.Channel, reqs 
 
 	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
 	port, _ := strconv.Atoi(portStr)
-	pub := hostSigner.PublicKey()
-	if err := svc.TrustHostKey(context.Background(), security.KnownHostRecord{
-		HostPort:          knownhosts.Normalize(fmt.Sprintf("127.0.0.1:%d", port)),
-		KeyType:           pub.Type(),
-		FingerprintSHA256: gossh.FingerprintSHA256(pub),
-		PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub.Marshal()),
-	}); err != nil {
-		t.Fatal(err)
+	if trustHost {
+		pub := hostSigner.PublicKey()
+		if err := svc.TrustHostKey(context.Background(), security.KnownHostRecord{
+			HostPort:          knownhosts.Normalize(fmt.Sprintf("127.0.0.1:%d", port)),
+			KeyType:           pub.Type(),
+			FingerprintSHA256: gossh.FingerprintSHA256(pub),
+			PublicKeyBase64:   base64.StdEncoding.EncodeToString(pub.Marshal()),
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	view, err := svc.CreateDevice(context.Background(), device.DeviceInput{
@@ -169,124 +197,133 @@ func setupMockTerminalService(t *testing.T, handler func(ch gossh.Channel, reqs 
 	return svc, &view.Device
 }
 
-func TestTerminalCommandCwdStreamingCancelAndAudit(t *testing.T) {
-	svc, dev := setupMockTerminalService(t, func(ch gossh.Channel, reqs <-chan *gossh.Request, cmd string) {
-		if strings.TrimSpace(cmd) == "pwd" {
-			_, _ = io.WriteString(ch, "/home/anisoprint\n")
-			_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Code uint32 }{0}))
-			return
-		}
+func TestTerminalPTYSessionResizeExitAndAudit(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		initPTY  ptyReqPayload
+		lastWin  winChangePayload
+		resized  = make(chan struct{}, 1)
+	)
 
-		marker := ""
-		if m := rePwdSentinel.FindStringSubmatch(cmd); len(m) == 2 {
-			marker = m[1]
-		}
+	svc, dev := setupMockPTYService(t, true, func(ch gossh.Channel, reqs <-chan *gossh.Request, pty ptyReqPayload) {
+		mu.Lock()
+		initPTY = pty
+		mu.Unlock()
 
-		switch {
-		case strings.Contains(cmd, "cd /var/log"):
-			_, _ = io.WriteString(ch, marker+"/var/log\n")
-			_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Code uint32 }{0}))
-		case strings.Contains(cmd, "echo-inline-and-err"):
-			_, _ = io.WriteString(ch, "inline-out")
-			_, _ = io.WriteString(ch, marker+"/var/log\n")
-			_, _ = io.WriteString(ch.Stderr(), "warn-line\n")
-			_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Code uint32 }{7}))
-		case strings.Contains(cmd, "tail -f"):
-			_, _ = io.WriteString(ch, "stream-1\n")
+		go func() {
 			for req := range reqs {
-				if req.Type == "signal" {
-					break
+				if req.Type == "window-change" {
+					var w winChangePayload
+					_ = gossh.Unmarshal(req.Payload, &w)
+					mu.Lock()
+					lastWin = w
+					mu.Unlock()
+					select {
+					case resized <- struct{}{}:
+					default:
+					}
+					if req.WantReply {
+						_ = req.Reply(true, nil)
+					}
+				} else if req.WantReply {
+					_ = req.Reply(false, nil)
 				}
 			}
-		default:
-			_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Code uint32 }{0}))
+		}()
+
+		_, _ = io.WriteString(ch, "prompt$ ")
+		sc := bufio.NewScanner(ch)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.TrimSpace(line) == "echo hello" {
+				_, _ = io.WriteString(ch, "hello\r\n")
+			} else if strings.TrimSpace(line) == "exit 7" {
+				_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Code uint32 }{7}))
+				return
+			}
 		}
 	})
 
 	ctx := context.Background()
-	info, err := svc.ResolveTerminalInitialCwd(ctx, dev.ID)
+	sess, err := svc.OpenTerminalPTY(ctx, dev.ID, "web-tab-1", 100, 32)
 	if err != nil {
-		t.Fatalf("ResolveTerminalInitialCwd failed: %v", err)
+		t.Fatalf("OpenTerminalPTY failed: %v", err)
 	}
-	if info.InitialCwd != "/home/anisoprint" {
-		t.Fatalf("unexpected initial cwd: %q", info.InitialCwd)
+	defer sess.Close("cleanup", nil)
+
+	mu.Lock()
+	gotInit := initPTY
+	mu.Unlock()
+	if gotInit.Term != "xterm-256color" || gotInit.Cols != 100 || gotInit.Rows != 32 {
+		t.Fatalf("unexpected initial pty: %+v", gotInit)
 	}
 
-	var lines []string
-	res1, err := svc.RunTerminalCommand(ctx, dev.ID, "web-tab-1", info.InitialCwd, "cd /var/log", func(stream, line string) {
-		lines = append(lines, stream+":"+line)
-	})
-	if err != nil {
-		t.Fatalf("cd command failed: %v", err)
+	if err := sess.Resize(120, 40); err != nil {
+		t.Fatalf("Resize failed: %v", err)
 	}
-	if res1.Cwd != "/var/log" || res1.ExitCode != 0 {
-		t.Fatalf("unexpected res1: %+v", res1)
-	}
-	if len(lines) != 0 {
-		t.Fatalf("sentinel line leaked into output: %v", lines)
-	}
-
-	lines = nil
-	res2, err := svc.RunTerminalCommand(ctx, dev.ID, "web-tab-1", res1.Cwd, "echo-inline-and-err secret-token-123", func(stream, line string) {
-		lines = append(lines, stream+":"+line)
-	})
-	if err != nil {
-		t.Fatalf("echo-inline-and-err unexpected err: %v", err)
-	}
-	if res2.ExitCode != 7 || res2.Cwd != "/var/log" {
-		t.Fatalf("unexpected res2: %+v", res2)
-	}
-	if len(lines) != 2 || lines[0] != "stdout:inline-out" || lines[1] != "stderr:warn-line" {
-		t.Fatalf("unexpected lines: %v", lines)
-	}
-
-	cancelCtx, cancel := context.WithCancel(ctx)
-	lines = nil
-	gotStream := make(chan struct{}, 1)
-	doneCh := make(chan TerminalExecResult, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		r, e := svc.RunTerminalCommand(cancelCtx, dev.ID, "web-tab-1", res2.Cwd, "tail -f /var/log/syslog", func(stream, line string) {
-			lines = append(lines, stream+":"+line)
-			select {
-			case gotStream <- struct{}{}:
-			default:
-			}
-		})
-		doneCh <- r
-		errCh <- e
-	}()
-
 	select {
-	case <-gotStream:
+	case <-resized:
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for streaming line")
+		t.Fatal("timed out waiting for window-change")
 	}
-	cancel()
+	mu.Lock()
+	gotWin := lastWin
+	mu.Unlock()
+	if gotWin.Cols != 120 || gotWin.Rows != 40 {
+		t.Fatalf("unexpected window-change: %+v", gotWin)
+	}
 
-	res3 := <-doneCh
-	err3 := <-errCh
-	if err3 != context.Canceled || !res3.Cancelled || res3.Cwd != "/var/log" {
-		t.Fatalf("expected cancelled result preserving cwd, got res=%+v err=%v", res3, err3)
+	if _, err := sess.Write([]byte("echo hello\nexit 7\n")); err != nil {
+		t.Fatalf("Write failed: %v", err)
 	}
+
+	outBytes, err := io.ReadAll(sess.Output())
+	if err != nil {
+		t.Fatalf("ReadAll output failed: %v", err)
+	}
+	outStr := string(outBytes)
+	if !strings.Contains(outStr, "prompt$ ") || !strings.Contains(outStr, "hello") {
+		t.Fatalf("unexpected PTY output: %q", outStr)
+	}
+
+	waitErr := sess.Wait()
+	var ee *gossh.ExitError
+	if !errors.As(waitErr, &ee) || ee.ExitStatus() != 7 {
+		t.Fatalf("expected exit status 7, got %v", waitErr)
+	}
+	sess.Close("remote_exit", waitErr)
 
 	logs, err := svc.ListAuditLogs(ctx, dev.ID, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundExec := false
+	var sawOpen, sawClose bool
 	for _, lg := range logs {
-		if lg.Action == "terminal.exec" {
-			foundExec = true
-			if strings.Contains(lg.ParamsSummary, "secret-token-123") {
-				t.Fatalf("audit log leaked raw command text: %s", lg.ParamsSummary)
-			}
-			if !strings.Contains(lg.ParamsSummary, "<redacted len=") {
-				t.Fatalf("expected redacted command summary, got: %s", lg.ParamsSummary)
-			}
+		if lg.Action == "terminal.pty.open" && lg.Result == "ok" {
+			sawOpen = true
+		}
+		if lg.Action == "terminal.pty.close" && strings.Contains(lg.ParamsSummary, "exit=7") {
+			sawClose = true
 		}
 	}
-	if !foundExec {
-		t.Fatal("expected terminal.exec audit log entries")
+	if !sawOpen || !sawClose {
+		t.Fatalf("expected terminal.pty.open and terminal.pty.close audit logs, got %+v", logs)
+	}
+}
+
+func TestTerminalPTYClassifiesUntrustedHostKey(t *testing.T) {
+	svc, dev := setupMockPTYService(t, false, func(ch gossh.Channel, reqs <-chan *gossh.Request, _ ptyReqPayload) {})
+
+	_, err := svc.OpenTerminalPTY(context.Background(), dev.ID, "web-tab-2", 80, 24)
+	if err == nil {
+		t.Fatal("expected host key untrusted error")
+	}
+
+	view, getErr := svc.GetDevice(context.Background(), dev.ID)
+	if getErr != nil {
+		t.Fatal(getErr)
+	}
+	if view.Status.SummaryStatus != "HOST_KEY_UNTRUSTED" {
+		t.Fatalf("expected HOST_KEY_UNTRUSTED status, got %q", view.Status.SummaryStatus)
 	}
 }

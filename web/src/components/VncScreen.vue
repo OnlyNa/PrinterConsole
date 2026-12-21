@@ -107,6 +107,16 @@ function clearFrameWatchers() {
   }
 }
 
+function observeCanvasResize(instance: RFB, canvas: HTMLCanvasElement) {
+  if (typeof MutationObserver === 'undefined') return
+  stageObserver?.disconnect()
+  stageObserver = new MutationObserver(() => inspectCanvasFrame(instance))
+  stageObserver.observe(canvas, {
+    attributes: true,
+    attributeFilter: ['width', 'height'],
+  })
+}
+
 function inspectCanvasFrame(instance: RFB) {
   if (rfb !== instance) return
   const canvas = stageRef.value?.querySelector('canvas')
@@ -122,6 +132,7 @@ function inspectCanvasFrame(instance: RFB) {
     if (connectStartMs > 0) {
       lastFirstFrameMs = Math.max(1, Date.now() - connectStartMs)
     }
+    observeCanvasResize(instance, canvas)
     emit('first-frame', canvas.width, canvas.height)
   }
 }
@@ -214,7 +225,7 @@ function openConnection() {
   instance.addEventListener('disconnect', (e: CustomEvent<{ clean: boolean; reason?: string }>) => {
     if (rfb !== instance) return
     if (hasFirstFrame) {
-      const snap = capturePngDataUrl()
+      const snap = capturePreviewDataUrl()
       if (snap) frozenFrameUrl.value = snap
     }
     clearFrameWatchers()
@@ -274,6 +285,16 @@ function disconnect() {
   frozenFrameUrl.value = null
   cleanupRfb()
   emit('state', 'idle')
+}
+
+function capturePreviewDataUrl(): string | null {
+  const canvas = stageRef.value?.querySelector('canvas') as HTMLCanvasElement | null
+  if (!canvas || canvas.width === 0 || canvas.height === 0) return null
+  try {
+    return canvas.toDataURL('image/jpeg', 0.65)
+  } catch {
+    return null
+  }
 }
 
 function capturePngDataUrl(): string | null {
@@ -368,6 +389,15 @@ watch(
       connectNow()
     } else {
       disconnect()
+    }
+  },
+)
+
+watch(
+  () => props.deviceId,
+  () => {
+    if (props.active) {
+      connectNow()
     }
   },
 )

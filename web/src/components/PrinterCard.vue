@@ -30,6 +30,7 @@ const emit = defineEmits<{
   (e: 'confirm-hostkey', view: DeviceView): void
   (e: 'install-vnc', id: string, sudoPassword: string): void
   (e: 'open-settings'): void
+  (e: 'move-group', view: DeviceView): void
   (e: 'edit', dev: Device): void
   (e: 'delete', view: DeviceView): void
   (e: 'update:selected', checked: boolean): void
@@ -87,6 +88,9 @@ watch(
     if (state !== 'VNC_NOT_INSTALLED') {
       showInlineInstall.value = false
       submittingInstall.value = false
+    }
+    if (state === 'VNC_READY' && props.streamActive && localState.value !== 'connected') {
+      vncRef.value?.connectNow()
     }
   },
 )
@@ -279,6 +283,7 @@ const moreMenuOptions = computed<DropdownOption[]>(() => {
     opts.push({ label: '连接实体屏幕', key: 'connect' })
   }
   opts.push({ label: '快速重命名', key: 'rename' })
+  opts.push({ label: '移动分组', key: 'move_group' })
   opts.push({ label: '编辑设备', key: 'edit' })
   opts.push({ type: 'divider', key: 'div-danger' })
   opts.push({ label: '删除设备', key: 'delete', props: { style: 'color: var(--pc-red)' } })
@@ -305,6 +310,9 @@ function handleMoreAction(key: string) {
     case 'rename':
       openInlineRename()
       break
+    case 'move_group':
+      emit('move-group', props.view)
+      break
     case 'edit':
       emit('edit', props.view.device)
       break
@@ -327,10 +335,14 @@ function handleMoreAction(key: string) {
           <template #trigger>
             <span
               class="device-name-wrap"
-              :title="`${view.device.name}${!isSameAsHost || dims ? ` (${[isSameAsHost ? '' : view.device.host, dims ? `${dims.w}×${dims.h}` : ''].filter(Boolean).join(' · ')})` : ''} — 点击重命名`"
+              :title="`${view.device.name}${dims ? ` (${dims.w}×${dims.h})` : ''} · 点击重命名`"
               @click.stop="openInlineRename"
             >
               <span class="device-name">{{ view.device.name }}</span>
+              <svg class="rename-hint-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
               <span v-if="isDuplicateName" class="dup-name-tag">重名</span>
             </span>
           </template>
@@ -390,7 +402,7 @@ function handleMoreAction(key: string) {
               <span>日志</span>
             </button>
           </template>
-          打开日志导出中心（页内直接下载，不弹窗）
+          打开日志导出面板
         </NTooltip>
 
         <template v-if="cardCols <= 2">
@@ -579,7 +591,7 @@ function handleMoreAction(key: string) {
               >
                 授权安装并连屏
               </NButton>
-              <template v-else-if="!streamActive">
+              <template v-else-if="!streamActive || isBlocked">
                 <NButton size="small" type="primary" @click="emit('connect', view.device.id)">
                   {{ isBlocked ? '重试连接' : '连接实体屏幕' }}
                 </NButton>
@@ -688,6 +700,15 @@ function handleMoreAction(key: string) {
 }
 .device-name-wrap:hover .device-name {
   text-decoration: underline dotted var(--pc-muted);
+}
+.rename-hint-icon {
+  flex-shrink: 0;
+  color: var(--pc-muted);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.device-name-wrap:hover .rename-hint-icon {
+  opacity: 0.85;
 }
 .dup-name-tag {
   flex-shrink: 0;

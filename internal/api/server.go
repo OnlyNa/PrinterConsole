@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -67,8 +68,8 @@ func NewServer(cfg config.Config, svc *application.Service, mcpHandler http.Hand
 		webFS: webFS,
 		log:   log,
 		upgrader: websocket.Upgrader{
-			ReadBufferSize:  32 * 1024,
-			WriteBufferSize: 32 * 1024,
+			ReadBufferSize:  64 * 1024,
+			WriteBufferSize: 64 * 1024,
 			CheckOrigin: func(r *http.Request) bool {
 				return security.IsAllowedOrigin(r, cfg.AllowLAN)
 			},
@@ -97,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/devices/{id}/vnc/status", s.handleVNCStatus)
 	mux.HandleFunc("POST /api/v1/devices/{id}/vnc/install", s.handleVNCInstall)
 	mux.HandleFunc("POST /api/v1/devices/{id}/vnc/start", s.handleVNCStart)
+	mux.HandleFunc("POST /api/v1/devices/{id}/vnc/restart", s.handleVNCRestart)
 	mux.HandleFunc("POST /api/v1/devices/{id}/vnc/stop", s.handleVNCStop)
 
 	mux.HandleFunc("GET /api/v1/devices/{id}/screen/info", s.handleScreenInfo)
@@ -149,6 +151,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/settings/credentials", s.handleUpdateDefaultCredentials)
 
 	mux.HandleFunc("GET /ws/v1/vnc/{device_id}", s.handleVNCWebSocket)
+	mux.HandleFunc("GET /ws/v1/h264/{device_id}", s.handleH264WebSocket)
 	mux.HandleFunc("GET /ws/v1/events", s.handleEventsWebSocket)
 	mux.HandleFunc("GET /ws/v1/devices/{id}/terminal", s.handleTerminalWebSocket)
 
@@ -364,6 +367,18 @@ func (s *Server) handleVNCStart(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	st, err := s.svc.StartVNC(ctx, id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"status": st})
+}
+
+func (s *Server) handleVNCRestart(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	st, err := s.svc.RestartVNC(ctx, id)
 	if err != nil {
 		s.writeServiceError(w, r, err)
 		return
@@ -1111,17 +1126,14 @@ func (s *Server) handleUpdateDefaultCredentials(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("device_id")
+	if _, err := s.svc.GetDevice(r.Context(), deviceID); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+
 	sessionID := r.URL.Query().Get("session_id")
 	if sessionID == "" {
 		sessionID = "ws-" + uuid.NewString()[:12]
-	}
-
-	dialCtx, dialCancel := context.WithTimeout(r.Context(), 20*time.Second)
-	vncConn, _, err := s.svc.OpenWebVNCTunnel(dialCtx, deviceID)
-	dialCancel()
-	if err != nil {
-		s.writeServiceError(w, r, err)
-		return
 	}
 
 	// Negotiate subprotocol if noVNC requests "binary".
@@ -1133,13 +1145,28 @@ func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Upgrade the HTTP connection before dialing SSH/VNC so an unreachable or
+	// stalling host never holds the browser's per-origin WebSocket handshake lock.
 	ws, err := s.upgrader.Upgrade(w, r, respHeader)
 	if err != nil {
-		_ = vncConn.Close()
 		return
 	}
 
-	sessCtx, sessCancel := context.WithCancel(r.Context())
+	dialCtx, dialCancel := context.WithTimeout(s.svc.Context(), 20*time.Second)
+	vncConn, _, err := s.svc.OpenWebVNCTunnel(dialCtx, deviceID)
+	dialCancel()
+	if err != nil {
+		s.log.Debug("open vnc tunnel failed after ws upgrade", "device_id", deviceID, "session_id", sessionID, "err", err)
+		_ = ws.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, truncateWSCloseReason(err.Error(), 120)),
+			time.Now().Add(2*time.Second),
+		)
+		_ = ws.Close()
+		return
+	}
+
+	sessCtx, sessCancel := context.WithCancel(s.svc.Context())
 	defer sessCancel()
 
 	isWritable := func() bool {
@@ -1162,6 +1189,24 @@ func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request) {
 		func(sess *proxy.ActiveSession) { s.svc.UnregisterWebSession(sess) },
 		s.log,
 	)
+}
+
+func truncateWSCloseReason(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if b.Len()+utf8.RuneLen(r) > maxBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (s *Server) handleEventsWebSocket(w http.ResponseWriter, r *http.Request) {

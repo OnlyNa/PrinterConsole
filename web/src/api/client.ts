@@ -79,12 +79,22 @@ export function vncWsUrl(deviceId: string, sessionId: string): string {
   return `${wsBaseUrl()}/ws/v1/vnc/${encodeURIComponent(deviceId)}?session_id=${encodeURIComponent(sessionId)}`
 }
 
+export function h264WsUrl(deviceId: string, sessionId: string, opts?: { fps?: number; bps?: number }): string {
+  const params = new URLSearchParams({ session_id: sessionId })
+  if (opts?.fps) params.set('fps', String(Math.round(opts.fps)))
+  if (opts?.bps) params.set('bps', String(Math.round(opts.bps)))
+  return `${wsBaseUrl()}/ws/v1/h264/${encodeURIComponent(deviceId)}?${params.toString()}`
+}
+
 export function eventsWsUrl(): string {
   return `${wsBaseUrl()}/ws/v1/events`
 }
 
-export function terminalWsUrl(deviceId: string, sessionId: string): string {
-  return `${wsBaseUrl()}/ws/v1/devices/${encodeURIComponent(deviceId)}/terminal?session_id=${encodeURIComponent(sessionId)}`
+export function terminalWsUrl(deviceId: string, sessionId: string, cols?: number, rows?: number): string {
+  const params = new URLSearchParams({ session_id: sessionId })
+  if (cols && cols > 0) params.set('cols', String(Math.floor(cols)))
+  if (rows && rows > 0) params.set('rows', String(Math.floor(rows)))
+  return `${wsBaseUrl()}/ws/v1/devices/${encodeURIComponent(deviceId)}/terminal?${params.toString()}`
 }
 
 export const api = {
@@ -119,6 +129,8 @@ export const api = {
     }),
   startVnc: (id: string) =>
     request<{ status: DeviceStatus }>(`/api/v1/devices/${encodeURIComponent(id)}/vnc/start`, { method: 'POST' }),
+  restartVnc: (id: string) =>
+    request<{ status: DeviceStatus }>(`/api/v1/devices/${encodeURIComponent(id)}/vnc/restart`, { method: 'POST' }),
 
   acquireControl: (id: string, sessionId: string, takeover = false) =>
     request<{ lease: ControlLeaseSummary }>(`/api/v1/devices/${encodeURIComponent(id)}/control/acquire`, {

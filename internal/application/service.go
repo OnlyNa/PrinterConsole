@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"printer-console/internal/control"
 	"printer-console/internal/device"
 	"printer-console/internal/discovery"
+	"printer-console/internal/h264"
 	"printer-console/internal/monitor"
 	"printer-console/internal/proxy"
 	"printer-console/internal/rfb"
@@ -336,6 +338,13 @@ func (s *Service) Close() {
 	s.ssh.CloseAll()
 }
 
+func (s *Service) Context() context.Context {
+	if s.rootCtx != nil {
+		return s.rootCtx
+	}
+	return context.Background()
+}
+
 func (s *Service) MonitorHub() *monitor.Hub  { return s.monitor }
 func (s *Service) Control() *control.Manager { return s.control }
 func (s *Service) Store() *storage.Store     { return s.store }
@@ -495,7 +504,7 @@ func (s *Service) createDeviceLocked(ctx context.Context, in device.DeviceInput)
 		}
 	}
 	id := "dev-" + uuid.NewString()[:8]
-	useNoXDamage := true
+	useNoXDamage := false
 	if in.UseNoXDamage != nil {
 		useNoXDamage = *in.UseNoXDamage
 	}
@@ -1393,6 +1402,64 @@ func (s *Service) StartVNC(ctx context.Context, deviceID string) (device.DeviceS
 	return s.ConnectDevice(ctx, deviceID, "web", "web-operator")
 }
 
+func (s *Service) RestartVNC(ctx context.Context, deviceID string) (device.DeviceStatus, error) {
+	dev, err := s.store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return device.DeviceStatus{}, err
+	}
+	if _, err := s.ssh.EnsureConnected(ctx, dev); err != nil {
+		st := s.classifySSHError(deviceID, err)
+		s.audit.Record(ctx, storage.AuditRecord{
+			ActorType: "web",
+			ClientID:  "web-operator",
+			DeviceID:  deviceID,
+			Action:    "vnc.restart",
+			Result:    "error",
+			ErrorMsg:  err.Error(),
+		})
+		return st, err
+	}
+	s.monitor.UpdateStatus(deviceID, func(st *device.DeviceStatus) {
+		st.Reachability = device.ReachabilityOnline
+		st.SSHState = device.SSHConnected
+		st.VNCState = device.VNCStarting
+		st.LastError = ""
+	})
+	info, restartErr := s.vnc.RestartManaged(ctx, dev)
+	st := s.monitor.UpdateStatus(deviceID, func(st *device.DeviceStatus) {
+		st.VNCInfo = &info
+		if restartErr != nil {
+			switch {
+			case errors.Is(restartErr, vncpkg.ErrVNCNotInstalled):
+				st.VNCState = device.VNCNotInstalled
+			case errors.Is(restartErr, vncpkg.ErrPortConflict):
+				st.VNCState = device.VNCPortConflict
+			default:
+				st.VNCState = device.VNCError
+			}
+			st.LastError = restartErr.Error()
+			return
+		}
+		st.VNCState = device.VNCReady
+		st.LastError = ""
+	})
+	result := "ok"
+	errMsg := ""
+	if restartErr != nil {
+		result = "error"
+		errMsg = restartErr.Error()
+	}
+	s.audit.Record(ctx, storage.AuditRecord{
+		ActorType: "web",
+		ClientID:  "web-operator",
+		DeviceID:  deviceID,
+		Action:    "vnc.restart",
+		Result:    result,
+		ErrorMsg:  errMsg,
+	})
+	return st, restartErr
+}
+
 func (s *Service) StopManagedVNC(ctx context.Context, deviceID string) error {
 	dev, err := s.store.GetDevice(ctx, deviceID)
 	if err != nil {
@@ -1412,15 +1479,41 @@ func (s *Service) OpenWebVNCTunnel(ctx context.Context, deviceID string) (net.Co
 	if err != nil {
 		return nil, nil, err
 	}
+	addr := fmt.Sprintf("127.0.0.1:%d", dev.VNCPort)
+	cur := s.monitor.GetStatus(deviceID)
+	if s.ssh.IsConnected(deviceID) || cur.VNCState == device.VNCReady || cur.StreamState == device.StreamStreaming {
+		fastCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		conn, fastErr := s.ssh.DialTCP(fastCtx, dev, addr)
+		cancel()
+		if fastErr == nil {
+			return conn, dev, nil
+		}
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+	}
 	if _, err := s.ensureVNCReadyLocked(ctx, dev); err != nil {
 		return nil, nil, err
 	}
-	addr := fmt.Sprintf("127.0.0.1:%d", dev.VNCPort)
 	conn, err := s.ssh.DialTCP(ctx, dev, addr)
 	if err != nil {
 		return nil, nil, err
 	}
 	return conn, dev, nil
+}
+
+// StreamH264 launches an on-demand hardware-encoded H.264 screen capture pipeline
+// over SSH and writes raw Annex-B bytes to stdout until ctx is canceled.
+func (s *Service) StreamH264(ctx context.Context, deviceID string, opts h264.CaptureOptions, stdout io.Writer) error {
+	dev, err := s.store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	cmd, err := h264.BuildCaptureCommand(dev, opts)
+	if err != nil {
+		return err
+	}
+	return s.ssh.StreamCommand(ctx, dev, cmd, stdout)
 }
 
 func (s *Service) RegisterWebSession(sess *proxy.ActiveSession, cancel context.CancelFunc) {

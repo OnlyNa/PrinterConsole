@@ -96,7 +96,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			vnc_port INTEGER NOT NULL DEFAULT 5900,
 			x11_display TEXT NOT NULL DEFAULT ':0',
 			xauthority_path TEXT NOT NULL DEFAULT '/home/anisoprint/.Xauthority',
-			use_noxdamage INTEGER NOT NULL DEFAULT 1,
+			use_noxdamage INTEGER NOT NULL DEFAULT 0,
 			group_name TEXT NOT NULL DEFAULT '默认分组',
 			notes TEXT NOT NULL DEFAULT '',
 			sort_order INTEGER NOT NULL DEFAULT 0,

@@ -49,5 +49,6 @@
 | `GET` | `/api/v1/audit` | 查询脱敏后的操作与 AI 审计日志 |
 | `GET` | `/api/v1/settings/mcp` | 获取本机 MCP Endpoint 与 Bearer Token |
 | `WS` | `/ws/v1/vnc/{device_id}` | noVNC 二进制 RFB 代理通道 |
+| `WS` | `/ws/v1/devices/{id}/terminal` | 交互式 SSH PTY 终端通道（下行 `BinaryMessage` 透传原始 PTY 字节流，`TextMessage` JSON 传输 `ready`/`exit`/`error`；上行支持 JSON `input`/`resize` 或 `BinaryMessage` 输入） |
 | `WS` | `/ws/v1/events` | 实时推送 `device.status`、`discovery.started/completed/error`、`device.discovered/address_changed/identity_conflict/online/offline` |
 | `POST/GET/DELETE` | `/mcp` | MCP Streamable HTTP 端点（需 `Authorization: Bearer`） |

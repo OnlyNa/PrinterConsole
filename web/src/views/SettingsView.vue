@@ -60,6 +60,8 @@ const update = ref<Awaited<ReturnType<typeof api.checkUpdate>> | null>(null)
 const updateBusy = ref(false)
 const updateStatus = ref('')
 const updateRestarting = ref(false)
+const updateConfirmOpen = ref(false)
+const pendingLeaveTab = ref<SettingsTab | null>(null)
 
 async function checkUpdate() {
   updateBusy.value = true
@@ -77,12 +79,18 @@ async function checkUpdate() {
   }
 }
 
-async function installUpdate() {
+function requestInstallUpdate() {
+  if (!update.value?.latest) return
+  updateConfirmOpen.value = true
+}
+
+async function confirmInstallUpdate() {
   const version = update.value?.latest
-  if (!version || !window.confirm(`安装 ${version} 并重启 PrinterConsole？`)) return
+  if (!version) return
   updateBusy.value = true
   try {
     await api.installUpdate(version)
+    updateConfirmOpen.value = false
     updateRestarting.value = true
     updateStatus.value = '更新已安装，PrinterConsole 正在重启。重启后请刷新页面。'
   } catch (err) {
@@ -132,13 +140,19 @@ function selectSettingsTab(nextTab: SettingsTab) {
   const leavingDirty =
     (activeTab.value === 'credentials' && isCredDirty.value) ||
     (activeTab.value === 'discovery' && isDiscDirty.value)
-  if (leavingDirty && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-    const ok = window.confirm('当前标签页存在未保存修改，切换将放弃未保存内容，确定继续吗？')
-    if (!ok) return
-    if (activeTab.value === 'credentials') resetCredDraft()
-    if (activeTab.value === 'discovery') resetDiscDraft()
+  if (leavingDirty) {
+    pendingLeaveTab.value = nextTab
+    return
   }
   activeTab.value = nextTab
+}
+
+function confirmLeaveDirtyTab() {
+  if (!pendingLeaveTab.value) return
+  if (activeTab.value === 'credentials') resetCredDraft()
+  if (activeTab.value === 'discovery') resetDiscDraft()
+  activeTab.value = pendingLeaveTab.value
+  pendingLeaveTab.value = null
 }
 const confirmSyncModalOpen = ref(false)
 const savingCred = ref(false)
@@ -167,6 +181,7 @@ const tabs: { key: SettingsTab; label: string }[] = [
   { key: 'credentials', label: '全局默认凭据' },
   { key: 'discovery', label: '局域网发现' },
   { key: 'known_hosts', label: 'SSH 主机指纹' },
+  { key: 'updates', label: '软件更新' },
 ]
 
 async function loadMcpModule() {
@@ -523,20 +538,25 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
       </NButton>
     </div>
 
-    <section class="setting-section">
+    <section v-if="showSection('updates')" class="setting-section">
       <div class="section-head">
-        <h2>软件更新</h2>
+        <span class="section-heading">软件更新</span>
+        <span class="section-sub">检查并安装正式发布版本</span>
       </div>
-      <NSpace align="center">
-        <NButton :loading="updateBusy && !update?.available" :disabled="updateBusy || updateRestarting" @click="checkUpdate">
-          检查更新
-        </NButton>
-        <span v-if="update">当前版本 {{ update.current }}</span>
-        <NButton v-if="update?.available && !updateRestarting" type="primary" :loading="updateBusy" @click="installUpdate">
-          安装 {{ update.latest }}
-        </NButton>
-        <span v-if="updateStatus" role="status">{{ updateStatus }}</span>
-      </NSpace>
+      <div class="setting-group">
+        <div class="setting-row">
+          <NSpace align="center">
+            <NButton size="small" :loading="updateBusy && !update?.available" :disabled="updateBusy || updateRestarting" @click="checkUpdate">
+              检查更新
+            </NButton>
+            <span v-if="update" style="font-size: 12px; color: var(--pc-muted)">当前版本 {{ update.current }}</span>
+            <NButton v-if="update?.available && !updateRestarting" size="small" type="primary" :loading="updateBusy" @click="requestInstallUpdate">
+              安装 {{ update.latest }}
+            </NButton>
+            <span v-if="updateStatus" role="status" style="font-size: 12px; color: var(--pc-muted)">{{ updateStatus }}</span>
+          </NSpace>
+        </div>
+      </div>
     </section>
 
     <!-- Section 1: AI / MCP -->
@@ -1061,6 +1081,41 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           >
             {{ mcpTokenConfirmAction === 'rotate' ? '确认轮换' : '确认撤销' }}
           </NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <NModal
+      v-model:show="updateConfirmOpen"
+      preset="card"
+      title="确认安装软件更新"
+      style="width: 440px; max-width: 94vw"
+      :mask-closable="!updateBusy"
+      :close-on-esc="!updateBusy"
+    >
+      <NAlert type="info" :bordered="false">
+        即将安装版本 <strong>{{ update?.latest }}</strong> 并重启 PrinterConsole 服务，期间实时画面会短暂断开。
+      </NAlert>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton :disabled="updateBusy" @click="updateConfirmOpen = false">取消</NButton>
+          <NButton type="primary" :loading="updateBusy" @click="confirmInstallUpdate">确认安装并重启</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <NModal
+      :show="pendingLeaveTab !== null"
+      preset="card"
+      title="放弃未保存修改？"
+      style="width: 420px; max-width: 94vw"
+      @update:show="(v: boolean) => { if (!v) pendingLeaveTab = null }"
+    >
+      <div>当前标签页存在未保存修改，切换标签页将放弃这些变更。</div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="pendingLeaveTab = null">留在当前页</NButton>
+          <NButton type="warning" @click="confirmLeaveDirtyTab">放弃并切换</NButton>
         </NSpace>
       </template>
     </NModal>

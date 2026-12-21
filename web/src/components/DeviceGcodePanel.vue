@@ -361,13 +361,22 @@ async function pollStore() {
   try {
     const res = await api.getGcodeStore(id, 120)
     if (props.devView.device.id !== id) return
-    const prevLen = storeEntries.value.length
-    const prevLast = prevLen > 0 ? storeEntries.value[prevLen - 1]?.time : 0
-    storeEntries.value = res.store ?? []
-    const nextLast = storeEntries.value.length > 0 ? storeEntries.value[storeEntries.value.length - 1]?.time : 0
-    if (storeEntries.value.length !== prevLen || nextLast !== prevLast) {
-      scrollToBottom()
+    const next = res.store ?? []
+    const prev = storeEntries.value
+    const prevFirst = prev.length > 0 ? prev[0] : null
+    const nextFirst = next.length > 0 ? next[0] : null
+    const prevLast = prev.length > 0 ? prev[prev.length - 1] : null
+    const nextLast = next.length > 0 ? next[next.length - 1] : null
+    if (
+      next.length === prev.length &&
+      prevFirst?.time === nextFirst?.time &&
+      prevLast?.time === nextLast?.time &&
+      prevLast?.message === nextLast?.message
+    ) {
+      return
     }
+    storeEntries.value = next
+    scrollToBottom()
   } catch {
     // Ignore transient polling errors; explicit actions or manual refresh surface details.
   }
@@ -1045,7 +1054,7 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   background: transparent;
   color: var(--pc-muted);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 600;
   cursor: pointer;
 }
@@ -1063,7 +1072,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   font-weight: 500;
   border: 1px solid var(--pc-border);
   color: var(--pc-muted);
@@ -1155,7 +1164,7 @@ onBeforeUnmount(() => {
   border: 1px solid currentColor;
   background: transparent;
   color: inherit;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   cursor: pointer;
 }
 
@@ -1198,12 +1207,12 @@ onBeforeUnmount(() => {
 }
 .preset-star {
   color: var(--pc-amber);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
 }
 .preset-edit-hit {
   margin-left: 2px;
   opacity: 0.65;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
 }
 .preset-edit-hit:hover {
   opacity: 1;
@@ -1253,11 +1262,11 @@ onBeforeUnmount(() => {
 }
 .gcode-row.meta {
   color: #fbbf24;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
 }
 .gcode-time {
   color: #6b7280;
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   flex-shrink: 0;
 }
 .gcode-sign {
@@ -1343,7 +1352,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--pc-fs-meta);
   font-weight: 600;
   background: var(--pc-surface-alt);
   color: var(--pc-muted);
@@ -1363,7 +1372,7 @@ onBeforeUnmount(() => {
 .ac-desc {
   flex: 1;
   color: var(--pc-muted);
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
 }
 
 .gcode-input-bar {

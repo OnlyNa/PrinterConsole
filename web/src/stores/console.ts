@@ -16,7 +16,7 @@ import type {
 } from '../types'
 
 export type NavSection = 'overview' | 'devices' | 'groups' | 'audit' | 'settings'
-export type SettingsTab = 'all' | 'mcp' | 'credentials' | 'discovery' | 'known_hosts'
+export type SettingsTab = 'all' | 'mcp' | 'credentials' | 'discovery' | 'known_hosts' | 'updates'
 
 const REMEMBERED_STREAMS_KEY = 'pc-remembered-streams'
 const MANUAL_DISCONNECT_KEY = 'pc-manual-disconnected'
@@ -87,6 +87,24 @@ export const useConsoleStore = defineStore('console', () => {
   let eventsWs: WebSocket | null = null
   let eventsTimer: number | null = null
   let eventsStopped = false
+  let discoveryRefreshTimer: number | null = null
+  let devicesRefreshTimer: number | null = null
+
+  function scheduleDiscoveryRefresh() {
+    if (discoveryRefreshTimer !== null) return
+    discoveryRefreshTimer = window.setTimeout(() => {
+      discoveryRefreshTimer = null
+      void refreshDiscoveryOnly()
+    }, 350)
+  }
+
+  function scheduleDevicesRefresh() {
+    if (devicesRefreshTimer !== null) return
+    devicesRefreshTimer = window.setTimeout(() => {
+      devicesRefreshTimer = null
+      void refreshDevices().catch(() => {})
+    }, 350)
+  }
 
   const groups = computed(() => {
     const counts = new Map<string, number>()
@@ -476,10 +494,10 @@ export const useConsoleStore = defineStore('console', () => {
         } else if (msg.type === 'discovery.completed' && msg.payload) {
           discoveryRefreshing.value = false
           discoveryStatus.value = msg.payload as DiscoveryServiceStatus
-          refreshDiscoveryOnly()
+          scheduleDiscoveryRefresh()
         } else if (msg.type === 'discovery.error') {
           discoveryRefreshing.value = false
-          refreshDiscoveryOnly()
+          scheduleDiscoveryRefresh()
         } else if (msg.type === 'device.discovered' && msg.payload) {
           const rec = msg.payload as DiscoveredDeviceRecord
           const idx = discoveredDevices.value.findIndex((d) => d.discovery_id === rec.discovery_id)
@@ -488,14 +506,14 @@ export const useConsoleStore = defineStore('console', () => {
           } else {
             discoveredDevices.value.unshift(rec)
           }
-          refreshDiscoveryOnly()
+          scheduleDiscoveryRefresh()
         } else if (
           msg.type === 'device.address_changed' ||
           msg.type === 'device.identity_conflict' ||
           msg.type === 'device.online' ||
           msg.type === 'device.offline'
         ) {
-          refreshDevices()
+          scheduleDevicesRefresh()
         }
       } catch {
         // Ignore malformed event frames.
@@ -514,6 +532,14 @@ export const useConsoleStore = defineStore('console', () => {
     if (eventsTimer) {
       clearTimeout(eventsTimer)
       eventsTimer = null
+    }
+    if (discoveryRefreshTimer !== null) {
+      clearTimeout(discoveryRefreshTimer)
+      discoveryRefreshTimer = null
+    }
+    if (devicesRefreshTimer !== null) {
+      clearTimeout(devicesRefreshTimer)
+      devicesRefreshTimer = null
     }
     if (eventsWs) {
       eventsWs.close()
@@ -561,6 +587,50 @@ export const useConsoleStore = defineStore('console', () => {
       ai_mode: cur.ai_mode,
       auto_connect: cur.auto_connect,
     })
+  }
+
+  async function moveDeviceToGroup(id: string, newGroup: string) {
+    const targetGroup = newGroup.trim() || '默认分组'
+    const cur = devices.value.find((v) => v.device.id === id)?.device
+    if (!cur) throw new Error('未找到目标设备')
+    return updateDevice(id, {
+      name: cur.name,
+      host: cur.host,
+      ssh_port: cur.ssh_port,
+      ssh_user: cur.ssh_user,
+      auth_type: cur.auth_type,
+      ssh_key_path: cur.ssh_key_path,
+      vnc_port: cur.vnc_port,
+      x11_display: cur.x11_display,
+      xauthority_path: cur.xauthority_path,
+      use_noxdamage: cur.use_noxdamage,
+      group_name: targetGroup,
+      notes: cur.notes,
+      sort_order: cur.sort_order,
+      ai_mode: cur.ai_mode,
+      auto_connect: cur.auto_connect,
+    })
+  }
+
+  async function batchMoveDevicesToGroup(ids: string[], newGroup: string) {
+    const targetGroup = newGroup.trim() || '默认分组'
+    const uniqueIds = Array.from(new Set(ids))
+    let succeeded = 0
+    const failed: Array<{ id: string; name: string; error: string }> = []
+    await runWithConcurrency(uniqueIds, 4, async (id) => {
+      const dev = devices.value.find((v) => v.device.id === id)?.device
+      try {
+        await moveDeviceToGroup(id, targetGroup)
+        succeeded++
+      } catch (err: any) {
+        failed.push({
+          id,
+          name: dev?.name || id,
+          error: err?.message || '移动分组失败',
+        })
+      }
+    })
+    return { targetGroup, succeeded, failed }
   }
 
   async function deleteDevice(id: string) {
@@ -1058,6 +1128,8 @@ export const useConsoleStore = defineStore('console', () => {
     createDevice,
     updateDevice,
     renameDevice,
+    moveDeviceToGroup,
+    batchMoveDevicesToGroup,
     deleteDevice,
     testDevice,
     connectStream,

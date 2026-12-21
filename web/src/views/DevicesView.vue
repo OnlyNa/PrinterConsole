@@ -2,6 +2,7 @@
 import { computed, h, ref, watch } from 'vue'
 import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
+import GroupMoveModal from '../components/GroupMoveModal.vue'
 import { useConsoleStore } from '../stores/console'
 import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
 import type { Device, DeviceView, StatusFilter } from '../types'
@@ -17,6 +18,8 @@ const testingId = ref<string | null>(null)
 const deleteConfirmTarget = ref<DeviceView | null>(null)
 const deletingDevice = ref(false)
 const checkedRowKeys = ref<DataTableRowKey[]>([])
+const groupMoveOpen = ref(false)
+const groupMoveIds = ref<string[]>([])
 const batchRenameOpen = ref(false)
 const renameMode = ref<'sequence' | 'ip_last'>('sequence')
 const renamePrefix = ref('东区-')
@@ -77,6 +80,27 @@ function openBatchRename() {
     return
   }
   batchRenameOpen.value = true
+}
+
+function openBatchMoveGroup() {
+  if (checkedRowKeys.value.length === 0) {
+    message.info('请先勾选需要移动分组的设备')
+    return
+  }
+  groupMoveIds.value = checkedRowKeys.value.map(String)
+  groupMoveOpen.value = true
+}
+
+function openSingleMoveGroup(r: DeviceView) {
+  groupMoveIds.value = [r.device.id]
+  groupMoveOpen.value = true
+}
+
+function handleGroupMoved() {
+  if (groupMoveIds.value.length > 1) {
+    checkedRowKeys.value = []
+  }
+  groupMoveIds.value = []
 }
 
 async function applyBatchRename() {
@@ -153,6 +177,7 @@ function rowMoreOptions(r: DeviceView): DropdownOption[] {
   const streamOn = !!store.desiredStreams[r.device.id]
   return [
     { label: testingId.value === r.device.id ? '正在测试...' : '测试连接', key: 'test' },
+    { label: '移动分组', key: 'move_group' },
     { label: '编辑设备', key: 'edit' },
     streamOn ? { label: '断开预览流', key: 'disconnect' } : { label: '建立连接', key: 'connect' },
     { type: 'divider', key: 'div-danger' },
@@ -164,6 +189,9 @@ async function handleRowMoreSelect(key: string, r: DeviceView) {
   switch (key) {
     case 'test':
       await handleTest(r)
+      break
+    case 'move_group':
+      openSingleMoveGroup(r)
       break
     case 'edit':
       emit('edit', r.device)
@@ -289,6 +317,9 @@ const columns: DataTableColumns<DeviceView> = [
         <span class="scope-count">显示 {{ store.filteredDevices.length }} 台，共 {{ store.devices.length }} 台</span>
       </div>
       <NSpace size="small">
+        <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchMoveGroup">
+          批量移动分组 ({{ checkedRowKeys.length }})
+        </NButton>
         <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchRename">
           批量重命名 ({{ checkedRowKeys.length }})
         </NButton>
@@ -370,6 +401,12 @@ const columns: DataTableColumns<DeviceView> = [
       :row-key="(r: DeviceView) => r.device.id"
       size="small"
       :pagination="tablePagination"
+    />
+
+    <GroupMoveModal
+      v-model:show="groupMoveOpen"
+      :device-ids="groupMoveIds"
+      @moved="handleGroupMoved"
     />
 
     <NModal v-model:show="batchRenameOpen" preset="card" title="批量规范命名" style="width: 540px; max-width: 94vw">

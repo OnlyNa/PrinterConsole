@@ -62,6 +62,8 @@ const actionLabels: Record<string, string> = {
   'control.takeover': '人工接管',
   'control.revoke': '撤回控制权',
   'terminal.exec': '执行终端命令',
+  'terminal.pty.open': '打开交互终端',
+  'terminal.pty.close': '关闭交互终端',
   'gcode.exec': '发送 G-code 指令',
   'gcode.emergency_stop': '触发急停 (M112)',
   'gcode.preset_create': '新增常用 G-code',
@@ -189,7 +191,7 @@ const columns: DataTableColumns<AuditRecord> = [
   <div class="audit-view">
     <div class="view-head">
       <div class="view-head-left">
-        <h3>操作与 AI 审计日志（敏感文本已脱敏）</h3>
+        <h3>操作与 AI 审计日志</h3>
         <span class="scope-count">共 {{ total }} 条</span>
       </div>
       <NSpace size="small">

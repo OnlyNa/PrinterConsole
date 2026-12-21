@@ -2,9 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NDropdown, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
-import { downloadFileWithProgress } from '../api/client'
+import { api, downloadFileWithProgress } from '../api/client'
 import DeviceGcodePanel from '../components/DeviceGcodePanel.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
+import H264Screen, { isWebCodecsH264Supported } from '../components/H264Screen.vue'
 import VncScreen from '../components/VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
 import { formatPrintJobSummary } from '../utils/statusMeta'
@@ -15,9 +16,87 @@ const message = useMessage()
 
 const containerRef = ref<HTMLElement | null>(null)
 const vncRef = ref<InstanceType<typeof VncScreen> | null>(null)
+const h264Ref = ref<InstanceType<typeof H264Screen> | null>(null)
+const webCodecsSupported = isWebCodecsH264Supported()
+const savedStreamMode = localStorage.getItem('pc-stream-mode')
+const streamMode = ref<'h264' | 'vnc'>(
+  savedStreamMode === 'vnc' || !webCodecsSupported ? 'vnc' : 'h264',
+)
+const h264UnavailableIds = ref<Record<string, boolean>>({})
+const liveFps = ref(0)
+
+watch(streamMode, (m) => {
+  localStorage.setItem('pc-stream-mode', m)
+})
+
+const useH264 = computed(() => {
+  const id = devView.value?.device.id
+  if (!id || !webCodecsSupported) return false
+  return streamMode.value === 'h264' && !h264UnavailableIds.value[id]
+})
+
+const h264StreamParams = computed(() => {
+  if (qualityLevel.value <= 2) return { fps: 24, bps: 1_200_000 }
+  if (qualityLevel.value <= 5) return { fps: 30, bps: 2_200_000 }
+  return { fps: 30, bps: 4_000_000 }
+})
+
+function activeScreenRef() {
+  return useH264.value ? h264Ref.value : vncRef.value
+}
+
+function toggleStreamMode() {
+  if (!webCodecsSupported) {
+    message.info('当前浏览器环境不支持 WebCodecs 硬解（需 localhost 或 HTTPS 环境）')
+    return
+  }
+  const id = devView.value?.device.id
+  if (streamMode.value === 'vnc') {
+    if (id) delete h264UnavailableIds.value[id]
+    streamMode.value = 'h264'
+  } else {
+    streamMode.value = 'vnc'
+  }
+  liveFps.value = 0
+}
+
+function handleH264Fallback(_reason: string) {
+  const id = devView.value?.device.id
+  if (!id) return
+  h264UnavailableIds.value = { ...h264UnavailableIds.value, [id]: true }
+  liveFps.value = 0
+  message.info('当前设备不支持硬编 H.264，已自动切换为 VNC 通道')
+}
+function loadVncLevel(key: string, fallback: number): number {
+  const raw = localStorage.getItem(key)
+  if (raw === null) return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0 || n > 9) return fallback
+  return n
+}
+
+const VNC_QUALITY_PRESETS = [
+  { label: '极速', quality: 2, compression: 6 },
+  { label: '均衡', quality: 4, compression: 4 },
+  { label: '高清', quality: 7, compression: 2 },
+] as const
+
 const scaleViewport = ref(true)
-const qualityLevel = ref(6)
-const compressionLevel = ref(2)
+const qualityLevel = ref(loadVncLevel('pc-vnc-quality', 4))
+const compressionLevel = ref(loadVncLevel('pc-vnc-compression', 4))
+
+function applyVncPreset(quality: number, compression: number) {
+  qualityLevel.value = quality
+  compressionLevel.value = compression
+}
+
+watch(qualityLevel, (v) => {
+  localStorage.setItem('pc-vnc-quality', String(v))
+})
+
+watch(compressionLevel, (v) => {
+  localStorage.setItem('pc-vnc-compression', String(v))
+})
 const streamState = ref<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle')
 const streamDetail = ref('')
 const reconnectMeta = ref<ReconnectMeta | null>(null)
@@ -68,6 +147,7 @@ const opsMenuOptions = computed<DropdownOption[]>(() => {
   return [
     { label: '重连画面通道', key: 'reconnect' },
     { label: '测试 SSH/VNC 连接', key: 'test' },
+    { label: '重启远端画面服务', key: 'restart_vnc' },
     { label: '安装 / 修复 x11vnc 服务', key: 'install_vnc' },
     { type: 'divider', key: 'div-stream' },
     streamOn
@@ -82,7 +162,7 @@ async function handleOpsAction(key: string) {
   const id = active.device.id
   switch (key) {
     case 'reconnect':
-      vncRef.value?.connectNow()
+      activeScreenRef()?.connectNow()
       message.info('正在重新建立画面连接')
       break
     case 'test':
@@ -95,6 +175,16 @@ async function handleOpsAction(key: string) {
         }
       } catch (err: any) {
         message.error(err?.message || '诊断失败')
+      }
+      break
+    case 'restart_vnc':
+      try {
+        const res = await api.restartVnc(id)
+        store.applyStatus(res.status)
+        activeScreenRef()?.connectNow()
+        message.success('已重启远端画面服务并重连')
+      } catch (err: any) {
+        message.error(err?.message || '重启远端画面服务失败')
       }
       break
     case 'install_vnc':
@@ -265,7 +355,7 @@ async function handleStopAI() {
 
 async function handleSaveScreenshot() {
   if (!devView.value) return
-  const dataUrl = vncRef.value?.capturePngDataUrl()
+  const dataUrl = activeScreenRef()?.capturePngDataUrl()
   if (dataUrl) {
     const a = document.createElement('a')
     a.href = dataUrl
@@ -302,15 +392,31 @@ function startResizeTerminal(ev: PointerEvent) {
   resizingTerminal.value = true
   const startX = ev.clientX
   const startWidth = terminalWidth.value
+  let pendingWidth = startWidth
+  let rafId: number | null = null
 
-  function onMove(moveEv: PointerEvent) {
-    const delta = startX - moveEv.clientX
+  function computeWidth(clientX: number) {
+    const delta = startX - clientX
     const maxAllowed = Math.min(680, Math.max(360, window.innerWidth - 360))
-    const next = Math.max(320, Math.min(maxAllowed, startWidth + delta))
-    terminalWidth.value = next
+    return Math.max(320, Math.min(maxAllowed, startWidth + delta))
   }
 
-  function onUp() {
+  function onMove(moveEv: PointerEvent) {
+    pendingWidth = computeWidth(moveEv.clientX)
+    if (rafId === null) {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        terminalWidth.value = pendingWidth
+      })
+    }
+  }
+
+  function onUp(upEv: PointerEvent) {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    terminalWidth.value = computeWidth(upEv.clientX)
     resizingTerminal.value = false
     localStorage.setItem('pc-terminal-width', String(terminalWidth.value))
     window.removeEventListener('pointermove', onMove)
@@ -410,15 +516,6 @@ onBeforeUnmount(() => {
           <span v-if="dims" class="ctrl-dims mono">
             {{ dims.w }}×{{ dims.h }} · {{ scaleViewport ? `${zoomPercent}% 适应` : '100% 原尺寸' }}
           </span>
-          <button
-            v-if="!scaleViewport"
-            type="button"
-            class="dock-btn-inline"
-            title="一键恢复适应窗口尺寸"
-            @click="scaleViewport = true"
-          >
-            适应窗口
-          </button>
           <span class="lease-pill muted mono" title="Moonraker 打印任务状态（独立于连屏状态）">
             {{ printJobMeta.label }}
           </span>
@@ -530,8 +627,8 @@ onBeforeUnmount(() => {
         <div class="ctrl-dock">
           <NPopover trigger="click" placement="bottom">
             <template #trigger>
-              <button type="button" class="dock-item">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button type="button" class="dock-item" title="传输通道与画质设置">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="4" y1="21" x2="4" y2="14" />
                   <line x1="4" y1="10" x2="4" y2="3" />
                   <line x1="12" y1="21" x2="12" y2="12" />
@@ -542,10 +639,41 @@ onBeforeUnmount(() => {
                   <line x1="9" y1="8" x2="15" y2="8" />
                   <line x1="17" y1="16" x2="23" y2="16" />
                 </svg>
-                <span>画质 {{ qualityLevel }}</span>
+                <span>{{ useH264 ? (liveFps > 0 ? `H.264 ${liveFps}fps` : 'H.264') : `VNC · 画质 ${qualityLevel}` }}</span>
               </button>
             </template>
-            <div style="width: 220px; padding: 6px 4px">
+            <div style="width: 240px; padding: 6px 4px">
+              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px">
+                <span style="font-size: 12px; color: var(--pc-muted)">画面传输通道</span>
+                <button
+                  type="button"
+                  class="quality-preset-btn"
+                  :class="{ active: useH264 }"
+                  style="padding: 0 10px"
+                  :title="
+                    webCodecsSupported
+                      ? useH264
+                        ? '当前为 SSH 硬编 H.264 + WebCodecs 硬解模式，点击切换回 VNC'
+                        : '当前为 VNC 模式，点击尝试切换为 H.264 硬编极速流'
+                      : '当前浏览器环境不支持 WebCodecs（需 localhost 或 HTTPS），仅支持 VNC'
+                  "
+                  @click="toggleStreamMode"
+                >
+                  {{ useH264 ? '切回 VNC' : '切至 H.264' }}
+                </button>
+              </div>
+              <div class="quality-presets">
+                <button
+                  v-for="p in VNC_QUALITY_PRESETS"
+                  :key="p.label"
+                  type="button"
+                  class="quality-preset-btn"
+                  :class="{ active: qualityLevel === p.quality && compressionLevel === p.compression }"
+                  @click="applyVncPreset(p.quality, p.compression)"
+                >
+                  {{ p.label }}
+                </button>
+              </div>
               <div style="font-size: 12px; margin-bottom: 4px">画质等级 (0-9): {{ qualityLevel }}</div>
               <NSlider v-model:value="qualityLevel" :min="0" :max="9" :step="1" />
               <div style="font-size: 12px; margin: 10px 0 4px">压缩等级 (0-9): {{ compressionLevel }}</div>
@@ -578,7 +706,27 @@ onBeforeUnmount(() => {
 
     <div class="control-body" :class="{ 'is-resizing': resizingTerminal }">
       <div class="control-stage" @pointerdown="handleStageInteractInReadOnly">
+        <H264Screen
+          v-if="useH264"
+          :key="`h264-${devView.device.id}`"
+          ref="h264Ref"
+          :device-id="devView.device.id"
+          :session-id="store.tabSessionId"
+          :active="true"
+          :view-only="!hasMyControl"
+          :scale-viewport="scaleViewport"
+          :fps="h264StreamParams.fps"
+          :bps="h264StreamParams.bps"
+          @state="handleStreamState"
+          @dimensions="(w, h) => (dims = { w, h })"
+          @zoom-change="(pct) => (zoomPercent = pct)"
+          @reconnect-meta="(m) => (reconnectMeta = m)"
+          @stats="(s) => (liveFps = s.fps)"
+          @fallback="handleH264Fallback"
+        />
         <VncScreen
+          v-else
+          :key="`vnc-${devView.device.id}`"
           ref="vncRef"
           :device-id="devView.device.id"
           :session-id="store.tabSessionId"
@@ -609,7 +757,9 @@ onBeforeUnmount(() => {
           <span>
             {{
               streamState === 'connecting'
-                ? '正在建立 SSH VNC 画面通道...'
+                ? useH264
+                  ? '正在建立硬编 H.264 画面通道...'
+                  : '正在建立 SSH VNC 画面通道...'
                 : reconnectMeta
                   ? `${reconnectMeta.reason || '连接中断'} · 已等待 ${reconnectMeta.elapsedSec}s${reconnectMeta.paused ? '（已停止重试）' : ` · ${reconnectMeta.nextRetryInSec}s 后重连`}`
                   : streamDetail || streamState
@@ -619,7 +769,7 @@ onBeforeUnmount(() => {
             v-if="streamState === 'reconnecting' || streamState === 'error'"
             type="button"
             class="banner-action-btn"
-            @click="vncRef?.connectNow()"
+            @click="activeScreenRef()?.connectNow()"
           >
             立即重连
           </button>
@@ -627,7 +777,7 @@ onBeforeUnmount(() => {
             v-if="streamState === 'reconnecting' && reconnectMeta && !reconnectMeta.paused"
             type="button"
             class="banner-action-btn"
-            @click="vncRef?.stopRetry()"
+            @click="activeScreenRef()?.stopRetry()"
           >
             停止重试
           </button>
@@ -968,5 +1118,30 @@ onBeforeUnmount(() => {
 }
 .banner-action-btn:hover {
   background: var(--pc-hover);
+}
+.quality-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.quality-preset-btn {
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  color: var(--pc-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.quality-preset-btn:hover {
+  color: var(--pc-text);
+  border-color: var(--pc-border-strong);
+}
+.quality-preset-btn.active {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--pc-green);
+  font-weight: 600;
 }
 </style>

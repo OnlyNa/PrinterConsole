@@ -27,6 +27,75 @@ vi.mock('@novnc/novnc', () => ({
   },
 }))
 
+const termInstances: Array<{
+  cols: number
+  rows: number
+  options: Record<string, any>
+  writes: Array<string | Uint8Array>
+  cleared: number
+  resetCount: number
+  disposed: number
+  focused: number
+  emitData: (data: string) => void
+}> = []
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    cols = 80
+    rows = 24
+    options: Record<string, any>
+    writes: Array<string | Uint8Array> = []
+    cleared = 0
+    resetCount = 0
+    disposed = 0
+    focused = 0
+    private dataHandlers: Array<(data: string) => void> = []
+
+    constructor(opts: Record<string, any> = {}) {
+      this.options = { ...opts }
+      termInstances.push(this)
+    }
+    loadAddon() {}
+    open() {}
+    attachCustomKeyEventHandler() {}
+    onData(cb: (data: string) => void) {
+      this.dataHandlers.push(cb)
+      return { dispose() {} }
+    }
+    emitData(data: string) {
+      for (const cb of this.dataHandlers) cb(data)
+    }
+    write(data: string | Uint8Array) {
+      this.writes.push(data)
+    }
+    clear() {
+      this.cleared++
+    }
+    reset() {
+      this.resetCount++
+    }
+    focus() {
+      this.focused++
+    }
+    hasSelection() {
+      return false
+    }
+    getSelection() {
+      return ''
+    }
+    clearSelection() {}
+    dispose() {
+      this.disposed++
+    }
+  },
+}))
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}))
+
 function makeView(id: string, name: string, group = 'SK3', aiMode: 'DISABLED' | 'READ_ONLY' | 'INTERACTIVE' = 'READ_ONLY'): DeviceView {
   return {
     device: {
@@ -222,15 +291,19 @@ describe('console store', () => {
     expect(store.devices[0].status.control_mode).toBe('READ_ONLY')
   })
 
-  it('builds terminal WebSocket URL and streams command output with history', async () => {
+  it('builds terminal WebSocket URL and streams PTY input/output with presets', async () => {
     expect(terminalWsUrl('dev-1', 'web-abc')).toMatch(/\/ws\/v1\/devices\/dev-1\/terminal\?session_id=web-abc$/)
+    expect(terminalWsUrl('dev-1', 'web-abc', 100, 30)).toContain('cols=100')
+    expect(terminalWsUrl('dev-1', 'web-abc', 100, 30)).toContain('rows=30')
 
+    termInstances.length = 0
     const sent: string[] = []
     let latestSocket: any = null
     class MockWebSocket {
       static OPEN = 1
       static CONNECTING = 0
       readyState = 1
+      binaryType = 'blob'
       onmessage: ((ev: MessageEvent) => void) | null = null
       onerror: (() => void) | null = null
       onclose: (() => void) | null = null
@@ -255,38 +328,50 @@ describe('console store', () => {
     app.use(pinia)
     app.mount(host)
 
+    const term = termInstances[termInstances.length - 1]
+    expect(term).toBeTruthy()
+    expect(latestSocket.binaryType).toBe('arraybuffer')
+
     latestSocket.onmessage({
-      data: JSON.stringify({ type: 'init', cwd: '/home/anisoprint', ssh_user: 'anisoprint', host: '192.168.110.1' }),
+      data: JSON.stringify({ type: 'ready', ssh_user: 'anisoprint', host: '192.168.110.1' }),
     })
     await nextTick()
 
-    const input = host.querySelector('.term-input') as HTMLInputElement
-    expect(input.disabled).toBe(false)
-    expect(host.querySelector('.term-cwd-prompt')?.textContent).toContain('~ $')
+    expect(host.textContent).toContain('已连接')
+    // Initial size sync after ready
+    expect(sent.some((raw) => JSON.parse(raw).type === 'resize')).toBe(true)
 
-    input.value = 'cd /var/log'
-    input.dispatchEvent(new Event('input'))
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await nextTick()
+    // Binary PTY output goes directly to xterm.write(Uint8Array)
+    const sample = new TextEncoder().encode('anisoprint@host:~$ ')
+    latestSocket.onmessage({ data: sample.buffer })
+    expect(term.writes.some((w) => w instanceof Uint8Array && new TextDecoder().decode(w) === 'anisoprint@host:~$ ')).toBe(true)
 
+    // Interactive keyboard input forwards over WS
+    sent.length = 0
+    term.emitData('ls -la\r')
     expect(sent).toHaveLength(1)
-    const req = JSON.parse(sent[0])
-    expect(req.type).toBe('exec')
-    expect(req.command).toBe('cd /var/log')
+    expect(JSON.parse(sent[0])).toEqual({ type: 'input', data: 'ls -la\r' })
 
-    latestSocket.onmessage({ data: JSON.stringify({ type: 'start', id: req.id, command: 'cd /var/log', cwd: '/home/anisoprint' }) })
-    latestSocket.onmessage({ data: JSON.stringify({ type: 'output', id: req.id, stream: 'stdout', line: 'ok' }) })
-    latestSocket.onmessage({ data: JSON.stringify({ type: 'exit', id: req.id, exit_code: 0, cwd: '/var/log', duration_ms: 12 }) })
+    // Normal preset click appends CR; Shift+click inserts command without CR
+    const dfBtn = Array.from(host.querySelectorAll('.preset-chip')).find((b) =>
+      b.textContent?.includes('磁盘空间'),
+    ) as HTMLButtonElement
+    dfBtn.click()
+    expect(JSON.parse(sent[1])).toEqual({ type: 'input', data: 'df -h\r' })
+
+    const logBtn = Array.from(host.querySelectorAll('.preset-chip')).find((b) =>
+      b.textContent?.includes('系统日志'),
+    ) as HTMLButtonElement
+    logBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    expect(JSON.parse(sent[2])).toEqual({ type: 'input', data: 'journalctl -n 50 --no-pager' })
+
+    // Remote shell exit marks status closed
+    latestSocket.onmessage({ data: JSON.stringify({ type: 'exit', exit_code: 0 }) })
     await nextTick()
-
-    expect(host.querySelector('.term-cwd-prompt')?.textContent).toContain('/var/log $')
-    expect(host.textContent).toContain('exit 0 · 12ms')
-
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
-    await nextTick()
-    expect(input.value).toBe('cd /var/log')
+    expect(host.textContent).toContain('已断开')
 
     app.unmount()
+    expect(term.disposed).toBe(1)
     host.remove()
     vi.unstubAllGlobals()
   })
@@ -488,17 +573,19 @@ describe('console store', () => {
     expect(store.isMyControl(store.devices[0].status)).toBe(true)
   })
 
-  it('excludes sensitive commands from terminal history, supports clearing history, and syncs header on device switch', async () => {
-    let latestSocket: any = null
+  it('resets terminal buffer, closes previous socket, and syncs header on device switch', async () => {
+    termInstances.length = 0
+    const sockets: any[] = []
     class MockWebSocket {
       static OPEN = 1
       static CONNECTING = 0
       readyState = 1
+      binaryType = 'blob'
       onmessage: ((ev: MessageEvent) => void) | null = null
       onerror: (() => void) | null = null
       onclose: (() => void) | null = null
       constructor(public url: string) {
-        latestSocket = this
+        sockets.push(this)
       }
       send() {}
       close() {
@@ -518,7 +605,6 @@ describe('console store', () => {
     v2.device.host = '192.168.10.20'
     v2.device.ssh_user = 'klipper'
 
-    const { ref } = await import('vue')
     const currentView = ref(v1)
     const app = createApp({
       components: { DeviceTerminalPanel },
@@ -528,48 +614,30 @@ describe('console store', () => {
     app.use(pinia)
     app.mount(host)
 
-    latestSocket.onmessage({
-      data: JSON.stringify({ type: 'init', cwd: '/home/anisoprint', ssh_user: 'anisoprint', host: '192.168.10.10' }),
+    const term = termInstances[termInstances.length - 1]
+    sockets[0].onmessage({
+      data: JSON.stringify({ type: 'ready', ssh_user: 'anisoprint', host: '192.168.10.10' }),
     })
     await nextTick()
     expect(host.textContent).toContain('East-01')
     expect(host.textContent).toContain('anisoprint@192.168.10.10')
 
-    const input = host.querySelector('.term-input') as HTMLInputElement
-    for (const cmd of [
-      'df -h',
-      'curl -H "Authorization: Bearer super-secret-token" http://localhost/mcp',
-      'echo mysecret | sudo -S systemctl restart klipper',
-      'export API_TOKEN=abc12345',
-    ]) {
-      input.value = cmd
-      input.dispatchEvent(new Event('input'))
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-      await nextTick()
-    }
-
-    const stored = localStorage.getItem('pc-term-history:dev-a') || ''
-    expect(stored).toContain('df -h')
-    expect(stored).not.toContain('super-secret-token')
-    expect(stored).not.toContain('mysecret')
-    expect(stored).not.toContain('abc12345')
-
-    // Switch device -> header immediately shows West-02 & klipper@192.168.10.20 (no stale dev-a info)
+    // Switch device -> old socket closed, terminal reset, header updates to West-02
     currentView.value = v2
     await nextTick()
+    expect(sockets[0].readyState).toBe(3)
+    expect(sockets).toHaveLength(2)
+    expect(term.resetCount).toBe(1)
     expect(host.textContent).toContain('West-02')
     expect(host.textContent).toContain('klipper@192.168.10.20')
 
-    // Clear history on dev-a
-    currentView.value = v1
-    await nextTick()
-    const clearHistBtn = Array.from(host.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('清空历史'),
+    // Clear button clears xterm viewport
+    const clearBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === '清屏',
     ) as HTMLButtonElement
-    expect(clearHistBtn).toBeTruthy()
-    clearHistBtn.click()
-    await nextTick()
-    expect(localStorage.getItem('pc-term-history:dev-a')).toBeNull()
+    expect(clearBtn).toBeTruthy()
+    clearBtn.click()
+    expect(term.cleared).toBe(1)
 
     app.unmount()
     host.remove()
@@ -762,14 +830,14 @@ describe('console store', () => {
       expect(host.querySelectorAll('.vnc-stage')).toHaveLength(2)
       expect(host.contains(initialStages[0])).toBe(true)
 
-      // Opening ControlView for dev-2 suspends Overview preview stream for dev-2 (avoids duplicate VNC WS)
+      // Opening ControlView for dev-2 pauses ALL Overview preview streams immediately (saves bandwidth & main thread)
       store.openDeviceControl('dev-2')
       await nextTick()
-      // dev-1 warm preview stays mounted; dev-2 now has ControlView VncScreen active (Overview dev-2 VncScreen unmounted)
+      expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(0)
       const activeStages = host.querySelectorAll('.control-stage .vnc-stage')
       expect(activeStages).toHaveLength(1)
 
-      // After 46s idle TTL, warm-hidden dev-1 is evicted
+      // After 46s idle TTL, warm-hidden dev-1 is also evicted
       vi.advanceTimersByTime(46_000)
       await nextTick()
       expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(0)
@@ -2021,5 +2089,95 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     discSpy.mockRestore()
     app.unmount()
     host.remove()
+  })
+
+  it('skips mounting VncScreen for blocked/offline devices when returning from ControlView and resumes on recovery', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    vi.spyOn(store, 'refreshDevices').mockResolvedValue()
+    vi.spyOn(store, 'startEvents').mockImplementation(() => {})
+
+    const vOff = makeView('dev-off', 'Offline-01')
+    vOff.status.reachability = 'OFFLINE'
+    vOff.status.ssh_state = 'DISCONNECTED'
+    vOff.status.vnc_state = 'UNKNOWN'
+    vOff.status.summary_status = 'OFFLINE'
+
+    const vReady = makeView('dev-ready', 'Ready-02')
+    store.devices = [vOff, vReady]
+    store.desiredStreams = { 'dev-off': true, 'dev-ready': true }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(App).use(pinia)
+    app.mount(host)
+    await nextTick()
+
+    // Enter ControlView for one device, then return to OverviewView.
+    store.openDeviceControl('dev-ready')
+    await nextTick()
+    expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(0)
+
+    await store.closeDeviceControl()
+    await nextTick()
+
+    const cards = Array.from(host.querySelectorAll('.overview-wrap .printer-card'))
+    expect(cards).toHaveLength(2)
+    // Offline card must not mount VncScreen, and still exposes the retry button.
+    expect(cards[0].querySelectorAll('.vnc-stage')).toHaveLength(0)
+    expect(cards[0].textContent).toContain('重试连接')
+    // Healthy VNC_READY card mounts VncScreen normally.
+    expect(cards[1].querySelectorAll('.vnc-stage')).toHaveLength(1)
+
+    // When the offline device recovers to VNC_READY, Overview mounts its VncScreen automatically.
+    store.applyStatus({
+      ...vOff.status,
+      reachability: 'ONLINE',
+      ssh_state: 'CONNECTED',
+      vnc_state: 'VNC_READY',
+      summary_status: 'VNC_READY',
+    })
+    await nextTick()
+
+    expect(store.desiredStreams['dev-off']).toBe(true)
+    expect(cards[0].querySelectorAll('.vnc-stage')).toHaveLength(1)
+    expect(cards[1].querySelectorAll('.vnc-stage')).toHaveLength(1)
+
+    app.unmount()
+    host.remove()
+  })
+
+  it('moves single and multiple devices to a target group while keeping other fields intact', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    store.devices = [
+      makeView('dev-g1', 'Printer-1', 'Lab-A'),
+      makeView('dev-g2', 'Printer-2', 'Lab-A'),
+    ]
+    const updateSpy = vi.spyOn(api, 'updateDevice').mockImplementation(async (id, input) => {
+      const existing = store.devices.find((v) => v.device.id === id)!
+      return {
+        ...existing,
+        device: {
+          ...existing.device,
+          group_name: input.group_name,
+        },
+      }
+    })
+
+    await store.moveDeviceToGroup('dev-g1', '  ')
+    expect(updateSpy).toHaveBeenCalledWith(
+      'dev-g1',
+      expect.objectContaining({ name: 'Printer-1', group_name: '默认分组' }),
+    )
+    expect(store.devices[0].device.group_name).toBe('默认分组')
+
+    const res = await store.batchMoveDevicesToGroup(['dev-g1', 'dev-g2'], '东区产线')
+    expect(res.targetGroup).toBe('东区产线')
+    expect(res.succeeded).toBe(2)
+    expect(res.failed).toHaveLength(0)
+    expect(store.devices.map((v) => v.device.group_name)).toEqual(['东区产线', '东区产线'])
+
+    updateSpy.mockRestore()
   })
 })

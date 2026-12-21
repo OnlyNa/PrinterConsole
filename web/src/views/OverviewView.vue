@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, NSpin, useMessage } from 'naive-ui'
+import GroupMoveModal from '../components/GroupMoveModal.vue'
 import PrinterCard from '../components/PrinterCard.vue'
 import { useConsoleStore } from '../stores/console'
-import type { Device, DeviceView } from '../types'
+import type { Device, DeviceView, StatusFilter } from '../types'
 
 const emit = defineEmits<{
   (e: 'add-device'): void
@@ -24,10 +25,30 @@ const isFullscreen = ref(false)
 const searchDraft = ref(store.searchQuery)
 let searchDebounceTimer: number | null = null
 
-const MAX_WARM_SESSIONS = 24
+const MAX_WARM_SESSIONS = 8
 const WARM_IDLE_TTL_MS = 45_000
 const warmLastSeen = ref<Record<string, number>>({})
+const pageHidden = ref(typeof document !== 'undefined' ? document.hidden : false)
+const overviewStreamsAllowed = computed(() => !store.activeControlDeviceId && !pageHidden.value)
+const NON_STREAMABLE_STATUSES = new Set([
+  'OFFLINE',
+  'AUTH_FAILED',
+  'HOST_KEY_UNTRUSTED',
+  'HOST_KEY_MISMATCH',
+  'IDENTITY_CONFLICT',
+  'PORT_CONFLICT',
+  'VNC_NOT_INSTALLED',
+  'VNC_INSTALLING',
+])
+
+function isStreamBlocked(view: DeviceView): boolean {
+  return Boolean(view.status.host_key_challenge) || NON_STREAMABLE_STATUSES.has(view.status.summary_status)
+}
 let warmGcTimer: number | null = null
+
+function handleVisibilityChange() {
+  pageHidden.value = typeof document !== 'undefined' ? document.hidden : false
+}
 
 watch(
   () => store.searchQuery,
@@ -104,6 +125,26 @@ const persistManualDisconnect = ref(false)
 const batchRunning = ref(false)
 const deleteConfirmTarget = ref<DeviceView | null>(null)
 const deletingDevice = ref(false)
+const groupMoveOpen = ref(false)
+const groupMoveIds = ref<string[]>([])
+
+function openMoveGroupForDevice(view: DeviceView) {
+  groupMoveIds.value = [view.device.id]
+  groupMoveOpen.value = true
+}
+
+function openBatchMoveGroup() {
+  if (store.selectedDeviceIds.length === 0) return
+  groupMoveIds.value = [...store.selectedDeviceIds]
+  groupMoveOpen.value = true
+}
+
+function selectStatusFilter(f: StatusFilter) {
+  store.statusFilter = f
+  if (f !== 'attention') {
+    store.attentionCategory = 'all'
+  }
+}
 
 async function confirmDeleteDevice() {
   const target = deleteConfirmTarget.value
@@ -187,11 +228,13 @@ function syncFullscreen() {
 
 onMounted(() => {
   document.addEventListener('fullscreenchange', syncFullscreen)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   syncWarmPool()
   warmGcTimer = window.setInterval(syncWarmPool, 5000)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', syncFullscreen)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer)
   if (warmGcTimer !== null) clearInterval(warmGcTimer)
 })
@@ -206,9 +249,19 @@ const pagedDevices = computed(() => {
   return store.filteredDevices.slice(start, start + pageSize)
 })
 
-watch([pagedDevices, () => store.desiredStreams, () => store.devices.length], () => {
-  syncWarmPool()
-}, { deep: true })
+watch(
+  () => [
+    pagedDevices.value.map((v) => v.device.id).join(','),
+    Object.keys(store.desiredStreams)
+      .filter((k) => store.desiredStreams[k])
+      .sort()
+      .join(','),
+    store.devices.length,
+  ],
+  () => {
+    syncWarmPool()
+  },
+)
 
 watch(
   () => store.filteredDevices.length,
@@ -283,6 +336,133 @@ function toggleFullscreen() {
 
 <template>
   <div ref="overviewRef" class="overview-wrap">
+    <div class="overview-filter-bar">
+      <nav class="seg-strip" aria-label="设备状态过滤">
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: store.statusFilter === 'all' }"
+          :aria-pressed="store.statusFilter === 'all'"
+          :title="`已管理设备 ${store.devices.length} 台 · 在线 ${store.onlineCount} 台 · 服务就绪 ${store.vncReadyCount} 台`"
+          @click="selectStatusFilter('all')"
+        >
+          <span>已管理</span>
+          <span class="mono seg-cnt">{{ store.devices.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: store.statusFilter === 'streaming' }"
+          :aria-pressed="store.statusFilter === 'streaming'"
+          :title="`当前窗口实时画面 ${store.liveFrameCount} 台（远端服务就绪 ${store.vncReadyCount} 台 / 设备在线 ${store.onlineCount} 台）`"
+          @click="selectStatusFilter('streaming')"
+        >
+          <span class="dot dot-green" />
+          <span>本窗画面</span>
+          <span class="mono seg-cnt">{{ store.liveFrameCount }}</span>
+        </button>
+        <span class="seg-substat mono" title="远端设备在线数 / x11vnc 服务就绪数">
+          在线 {{ store.onlineCount }} · 就绪 {{ store.vncReadyCount }}
+        </span>
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: store.statusFilter === 'attention' }"
+          :aria-pressed="store.statusFilter === 'attention'"
+          @click="selectStatusFilter('attention')"
+        >
+          <span
+            class="dot"
+            :class="store.attentionBreakdown.security > 0 || store.attentionBreakdown.auth_failed > 0 ? 'dot-red' : 'dot-amber'"
+          />
+          <span>待处理</span>
+          <span class="mono seg-cnt">{{ store.attentionCount }}</span>
+        </button>
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: store.statusFilter === 'offline' }"
+          :aria-pressed="store.statusFilter === 'offline'"
+          @click="selectStatusFilter('offline')"
+        >
+          <span class="dot dot-red" />
+          <span>离线</span>
+          <span class="mono seg-cnt">{{ store.offlineCount }}</span>
+        </button>
+      </nav>
+
+      <div class="seg-strip grid-switcher" role="group" aria-label="每行列数">
+        <button
+          type="button"
+          class="grid-icon-btn"
+          :class="{ active: store.effectiveGridCols <= 2 }"
+          :disabled="2 > store.maxSupportedCols"
+          :aria-label="2 > store.maxSupportedCols ? `当前视口宽度仅支持 ${store.maxSupportedCols} 列` : '2列视图'"
+          :aria-pressed="store.effectiveGridCols <= 2"
+          :title="2 > store.maxSupportedCols ? `当前视口宽度仅支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '2列视图'"
+          @click="store.setGridCols(2)"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2" />
+            <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2" />
+            <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2" />
+            <rect x="9" y="9" width="5.5" height="5.5" rx="1.2" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="grid-icon-btn"
+          :class="{ active: store.effectiveGridCols === 3 }"
+          :disabled="3 > store.maxSupportedCols"
+          :aria-label="3 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列` : '3列视图'"
+          :aria-pressed="store.effectiveGridCols === 3"
+          :title="3 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '3列视图'"
+          @click="store.setGridCols(3)"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="3.5" height="3.5" rx="0.8" />
+            <rect x="6.25" y="1.5" width="3.5" height="3.5" rx="0.8" />
+            <rect x="11" y="1.5" width="3.5" height="3.5" rx="0.8" />
+            <rect x="1.5" y="6.25" width="3.5" height="3.5" rx="0.8" />
+            <rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.8" />
+            <rect x="11" y="6.25" width="3.5" height="3.5" rx="0.8" />
+            <rect x="1.5" y="11" width="3.5" height="3.5" rx="0.8" />
+            <rect x="6.25" y="11" width="3.5" height="3.5" rx="0.8" />
+            <rect x="11" y="11" width="3.5" height="3.5" rx="0.8" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="grid-icon-btn"
+          :class="{ active: store.effectiveGridCols === 4 }"
+          :disabled="4 > store.maxSupportedCols"
+          :aria-label="4 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列` : '4列视图'"
+          :aria-pressed="store.effectiveGridCols === 4"
+          :title="4 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '4列视图'"
+          @click="store.setGridCols(4)"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1" y="1" width="2.6" height="2.6" rx="0.6" />
+            <rect x="4.8" y="1" width="2.6" height="2.6" rx="0.6" />
+            <rect x="8.6" y="1" width="2.6" height="2.6" rx="0.6" />
+            <rect x="12.4" y="1" width="2.6" height="2.6" rx="0.6" />
+            <rect x="1" y="4.8" width="2.6" height="2.6" rx="0.6" />
+            <rect x="4.8" y="4.8" width="2.6" height="2.6" rx="0.6" />
+            <rect x="8.6" y="4.8" width="2.6" height="2.6" rx="0.6" />
+            <rect x="12.4" y="4.8" width="2.6" height="2.6" rx="0.6" />
+            <rect x="1" y="8.6" width="2.6" height="2.6" rx="0.6" />
+            <rect x="4.8" y="8.6" width="2.6" height="2.6" rx="0.6" />
+            <rect x="8.6" y="8.6" width="2.6" height="2.6" rx="0.6" />
+            <rect x="12.4" y="8.6" width="2.6" height="2.6" rx="0.6" />
+            <rect x="1" y="12.4" width="2.6" height="2.6" rx="0.6" />
+            <rect x="4.8" y="12.4" width="2.6" height="2.6" rx="0.6" />
+            <rect x="8.6" y="12.4" width="2.6" height="2.6" rx="0.6" />
+            <rect x="12.4" y="12.4" width="2.6" height="2.6" rx="0.6" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
     <div class="subbar">
       <div class="subbar-left">
         <NInput
@@ -305,6 +485,7 @@ function toggleFullscreen() {
         </NButton>
         <template v-if="store.selectedDeviceIds.length > 0">
           <span class="count-hint">已选 {{ store.selectedDeviceIds.length }} 台</span>
+          <NButton size="tiny" secondary @click="openBatchMoveGroup">移动分组</NButton>
           <NButton size="tiny" quaternary @click="store.clearSelectedDevices()">清空</NButton>
         </template>
       </div>
@@ -423,7 +604,7 @@ function toggleFullscreen() {
         :view="item.view"
         :cols="store.effectiveGridCols"
         :session-id="`${store.tabSessionId}:preview-${item.view.device.id}`"
-        :stream-active="!!store.desiredStreams[item.view.device.id] && store.activeControlDeviceId !== item.view.device.id"
+        :stream-active="overviewStreamsAllowed && !!store.desiredStreams[item.view.device.id] && !isStreamBlocked(item.view)"
         :selectable="true"
         :selected="store.selectedDeviceIds.includes(item.view.device.id)"
         @update:selected="(checked) => store.toggleSelectDevice(item.view.device.id, checked)"
@@ -435,6 +616,7 @@ function toggleFullscreen() {
         @confirm-hostkey="handleConfirmHostKey"
         @install-vnc="handleInstallVnc"
         @open-settings="store.openSettings('credentials')"
+        @move-group="openMoveGroupForDevice"
         @edit="(dev) => emit('edit-device', dev)"
         @delete="(v) => (deleteConfirmTarget = v)"
       />
@@ -549,6 +731,11 @@ function toggleFullscreen() {
       </template>
     </NModal>
 
+    <GroupMoveModal
+      v-model:show="groupMoveOpen"
+      :device-ids="groupMoveIds"
+    />
+
     <NModal
       :show="deleteConfirmTarget !== null"
       preset="card"
@@ -573,9 +760,95 @@ function toggleFullscreen() {
 .overview-wrap {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-height: 100%;
   background: var(--pc-bg);
+}
+.overview-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.seg-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--pc-surface-alt);
+  border: 1px solid var(--pc-border);
+  flex-wrap: wrap;
+}
+.seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--pc-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.15s, background-color 0.15s;
+}
+.seg-btn:hover {
+  color: var(--pc-text);
+}
+.seg-btn.active {
+  background: var(--pc-surface);
+  color: var(--pc-text);
+  font-weight: 500;
+}
+.seg-cnt {
+  font-size: var(--pc-fs-meta);
+  opacity: 0.85;
+}
+.seg-substat {
+  font-size: 12px;
+  color: var(--pc-muted);
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dot-green {
+  background: var(--pc-green);
+}
+.dot-amber {
+  background: var(--pc-amber);
+}
+.dot-red {
+  background: var(--pc-red);
+}
+.grid-icon-btn {
+  width: 26px;
+  height: 24px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--pc-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.grid-icon-btn:hover:not(:disabled) {
+  color: var(--pc-text);
+}
+.grid-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.grid-icon-btn.active {
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--pc-green);
 }
 .subbar {
   display: flex;

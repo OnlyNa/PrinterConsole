@@ -342,4 +342,36 @@ describe('VncScreen reconnect lifecycle', () => {
     app.unmount()
     host.remove()
   })
+
+  it('reconnects to the new WebSocket URL when deviceId prop changes', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const deviceId = ref('dev-one')
+
+    const app = createApp({
+      setup() {
+        return () =>
+          h(VncScreen, {
+            deviceId: deviceId.value,
+            sessionId: 'tab-1',
+            active: true,
+          })
+      },
+    })
+    app.mount(host)
+    await nextTick()
+
+    expect(instances).toHaveLength(1)
+    expect(instances[0].url).toContain('/ws/v1/vnc/dev-one?')
+
+    deviceId.value = 'dev-two'
+    await nextTick()
+
+    expect(instances).toHaveLength(2)
+    expect(instances[0].disconnected).toBe(true)
+    expect(instances[1].url).toContain('/ws/v1/vnc/dev-two?')
+
+    app.unmount()
+    host.remove()
+  })
 })

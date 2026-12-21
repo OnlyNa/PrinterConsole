@@ -117,6 +117,8 @@ func (m *LifecycleManager) ProbeStatus(ctx context.Context, dev *device.Device) 
 set +e
 if [ -S %s ]; then echo "X11_SOCK=1"; else echo "X11_SOCK=0"; fi
 if [ -r %s ]; then echo "XAUTH_READ=1"; else echo "XAUTH_READ=0"; fi
+X0VNC_BIN=$(command -v x0vncserver 2>/dev/null || true)
+echo "X0VNC_BIN=$X0VNC_BIN"
 BIN=$(command -v x11vnc 2>/dev/null || true)
 echo "X11VNC_BIN=$BIN"
 LISTEN_LINE=""
@@ -128,7 +130,7 @@ fi
 echo "LISTEN_LINE=$LISTEN_LINE"
 if [ -f %s ]; then
   MPID=$(cat %s 2>/dev/null | tr -dc '0-9')
-  if [ -n "$MPID" ] && ps -p "$MPID" -o comm= 2>/dev/null | grep -qx "x11vnc"; then
+  if [ -n "$MPID" ] && ps -p "$MPID" -o comm= 2>/dev/null | grep -qE '^(x11vnc|x0vncserver)$'; then
     echo "MANAGED_PID=$MPID"
   else
     echo "MANAGED_PID="
@@ -153,7 +155,10 @@ fi
 		info.X11Error = fmt.Sprintf("Xauthority %s missing or unreadable", dev.XauthorityPath)
 	}
 
-	if bin := kv["X11VNC_BIN"]; bin != "" {
+	if bin := kv["X0VNC_BIN"]; bin != "" {
+		info.Installed = true
+		info.X11VNCPath = bin
+	} else if bin := kv["X11VNC_BIN"]; bin != "" {
 		info.Installed = true
 		info.X11VNCPath = bin
 	}
@@ -193,7 +198,10 @@ func (m *LifecycleManager) EnsureRunning(ctx context.Context, dev *device.Device
 	lk := m.lockFor(dev.ID)
 	lk.Lock()
 	defer lk.Unlock()
+	return m.ensureRunningLocked(ctx, dev)
+}
 
+func (m *LifecycleManager) ensureRunningLocked(ctx context.Context, dev *device.Device) (device.VNCProbeInfo, error) {
 	info, err := m.ProbeStatus(ctx, dev)
 	if err != nil {
 		return info, err
@@ -216,25 +224,42 @@ func (m *LifecycleManager) EnsureRunning(ctx context.Context, dev *device.Device
 	}
 
 	pidFile := pidFileFor(dev.VNCPort)
-	noXDamageFlag := ""
-	if dev.UseNoXDamage {
-		noXDamageFlag = "-noxdamage "
-	}
-
-	startScript := fmt.Sprintf(`
+	var startScript string
+	if strings.HasSuffix(info.X11VNCPath, "x0vncserver") {
+		startScript = fmt.Sprintf(`
 set -e
 export DISPLAY=%s
-nohup x11vnc -display %s -auth %s -forever -shared -rfbport %d -localhost %s>/tmp/x11vnc.log 2>&1 &
+export XAUTHORITY=%s
+nohup x0vncserver -display %s -rfbport %d -localhost -SecurityTypes None -AlwaysShared=1 >/tmp/x0vncserver.log 2>&1 &
 XPID=$!
 echo "$XPID" > %s
 `,
-		security.ShellQuote(dev.X11Display),
-		security.ShellQuote(dev.X11Display),
-		security.ShellQuote(dev.XauthorityPath),
-		dev.VNCPort,
-		noXDamageFlag,
-		security.ShellQuote(pidFile),
-	)
+			security.ShellQuote(dev.X11Display),
+			security.ShellQuote(dev.XauthorityPath),
+			security.ShellQuote(dev.X11Display),
+			dev.VNCPort,
+			security.ShellQuote(pidFile),
+		)
+	} else {
+		noXDamageFlag := ""
+		if dev.UseNoXDamage {
+			noXDamageFlag = "-noxdamage "
+		}
+		startScript = fmt.Sprintf(`
+set -e
+export DISPLAY=%s
+nohup x11vnc -display %s -auth %s -forever -shared -rfbport %d -localhost -wait 10 -defer 20 -ncache 0 %s>/tmp/x11vnc.log 2>&1 &
+XPID=$!
+echo "$XPID" > %s
+`,
+			security.ShellQuote(dev.X11Display),
+			security.ShellQuote(dev.X11Display),
+			security.ShellQuote(dev.XauthorityPath),
+			dev.VNCPort,
+			noXDamageFlag,
+			security.ShellQuote(pidFile),
+		)
+	}
 
 	if res, runErr := m.runner.RunCommand(ctx, dev, "sh -c "+security.ShellQuote(startScript), ""); runErr != nil {
 		return info, fmt.Errorf("launch x11vnc: %w (%s)", runErr, strings.TrimSpace(res.Stderr))
@@ -255,6 +280,36 @@ echo "$XPID" > %s
 	}
 
 	return info, fmt.Errorf("x11vnc started but RFB handshake did not become ready on 127.0.0.1:%d", dev.VNCPort)
+}
+
+// RestartManaged stops the managed x11vnc process (if any) and starts a fresh
+// instance with current device parameters (e.g., updated -noxdamage or tuning flags).
+func (m *LifecycleManager) RestartManaged(ctx context.Context, dev *device.Device) (device.VNCProbeInfo, error) {
+	if err := validateDeviceParams(dev); err != nil {
+		return device.VNCProbeInfo{}, err
+	}
+	lk := m.lockFor(dev.ID)
+	lk.Lock()
+	defer lk.Unlock()
+
+	if err := m.stopManagedLocked(ctx, dev); err != nil {
+		return device.VNCProbeInfo{}, err
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, probeErr := m.ProbeStatus(ctx, dev)
+		if probeErr != nil || !cur.Listening || !cur.ManagedByApp {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return cur, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+
+	return m.ensureRunningLocked(ctx, dev)
 }
 
 // InstallX11VNC installs x11vnc via apt-get ONLY after explicit user authorization.
@@ -340,7 +395,7 @@ func (m *LifecycleManager) InstallX11VNCWithProgress(ctx context.Context, dev *d
 		return m.runner.RunCommand(ctx, dev, cmd, stdin)
 	}
 
-	installCmd := "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y x11vnc"
+	installCmd := "DEBIAN_FRONTEND=noninteractive apt-get update -qq && (DEBIAN_FRONTEND=noninteractive apt-get install -y tigervnc-scraping-server || DEBIAN_FRONTEND=noninteractive apt-get install -y x11vnc)"
 	// Try passwordless sudo first.
 	if _, err := runExec("sudo -n bash -c "+security.ShellQuote(installCmd), ""); err == nil {
 		report("verifying", 90, "正在校验 x11vnc 可用性...")
@@ -385,13 +440,16 @@ func (m *LifecycleManager) StopManaged(ctx context.Context, dev *device.Device) 
 	lk := m.lockFor(dev.ID)
 	lk.Lock()
 	defer lk.Unlock()
+	return m.stopManagedLocked(ctx, dev)
+}
 
+func (m *LifecycleManager) stopManagedLocked(ctx context.Context, dev *device.Device) error {
 	pidFile := pidFileFor(dev.VNCPort)
 	script := fmt.Sprintf(`
 set +e
 if [ ! -f %s ]; then exit 0; fi
 MPID=$(cat %s 2>/dev/null | tr -dc '0-9')
-if [ -n "$MPID" ] && ps -p "$MPID" -o comm= 2>/dev/null | grep -qx "x11vnc"; then
+if [ -n "$MPID" ] && ps -p "$MPID" -o comm= 2>/dev/null | grep -qE '^(x11vnc|x0vncserver)$'; then
   kill -TERM "$MPID" 2>/dev/null || true
 fi
 rm -f %s

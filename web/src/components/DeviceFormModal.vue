@@ -32,7 +32,7 @@ const form = reactive<DeviceInput>({
   vnc_port: 5900,
   x11_display: ':0',
   xauthority_path: '/home/anisoprint/.Xauthority',
-  use_noxdamage: true,
+  use_noxdamage: false,
   group_name: '默认分组',
   notes: '',
   sort_order: 0,
@@ -78,7 +78,7 @@ watch(
       form.vnc_port = def?.vnc_port || 5900
       form.x11_display = def?.x11_display || ':0'
       form.xauthority_path = def?.xauthority_path || '/home/anisoprint/.Xauthority'
-      form.use_noxdamage = true
+      form.use_noxdamage = false
       form.group_name = '默认分组'
       form.notes = ''
       form.sort_order = 0
@@ -113,6 +113,14 @@ const suggestedUniqueName = computed(() => {
   }
   const lastOctet = form.host.trim().split('.').pop() || 'new'
   return `${base}-${lastOctet}`
+})
+
+const existingGroupNames = computed(() => {
+  const names = new Set<string>(['默认分组'])
+  for (const g of store.groups) {
+    if (g.name.trim()) names.add(g.name.trim())
+  }
+  return Array.from(names)
 })
 
 function inspectExisting(host: string) {
@@ -221,9 +229,24 @@ async function handleSubmit(event: SubmitEvent) {
           <label>分组
             <span class="box">
               <svg viewBox="0 0 24 24"><path d="M2 7V5a1 1 0 0 1 1-1h6l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20" /></svg>
-              <input v-model="form.group_name" placeholder="默认分组" />
+              <input v-model="form.group_name" list="pc-existing-groups" placeholder="默认分组" />
+              <datalist id="pc-existing-groups">
+                <option v-for="g in existingGroupNames" :key="g" :value="g" />
+              </datalist>
             </span>
           </label>
+          <div v-if="existingGroupNames.length > 0" class="group-quick-chips" role="group" aria-label="已有分组快捷选择">
+            <button
+              v-for="g in existingGroupNames"
+              :key="g"
+              type="button"
+              class="group-quick-chip"
+              :class="{ active: (form.group_name.trim() || '默认分组') === g }"
+              @click="form.group_name = g"
+            >
+              {{ g }}
+            </button>
+          </div>
           <label>IP 地址或主机名 <span class="required">*</span>
             <span class="box">
               <svg viewBox="0 0 24 24">
@@ -288,7 +311,7 @@ async function handleSubmit(event: SubmitEvent) {
             <label>Display<input v-model="form.x11_display" placeholder=":0" /></label>
           </div>
           <label>Xauthority 路径<input v-model="form.xauthority_path" placeholder="/home/anisoprint/.Xauthority" /></label>
-          <label class="switch">启用 -noxdamage<input v-model="form.use_noxdamage" type="checkbox" role="switch" /></label>
+          <label class="switch">启用 -noxdamage（兼容模式，仅画面不刷新时开启）<input v-model="form.use_noxdamage" type="checkbox" role="switch" /></label>
           <label>AI 访问权限
             <select v-model="form.ai_mode">
               <option value="READ_ONLY">只读 · 查看状态与截图</option>
@@ -545,5 +568,32 @@ footer button { padding: 0 17px; border-radius: 7px; border: 1px solid var(--pc-
   padding: 2px 8px;
   font-size: 12px;
   cursor: pointer;
+}
+.group-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: -6px;
+}
+.group-quick-chip {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  color: var(--pc-muted);
+  font-size: var(--pc-fs-meta);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+.group-quick-chip:hover {
+  border-color: var(--pc-border-strong);
+  color: var(--pc-text);
+}
+.group-quick-chip.active {
+  border-color: var(--pc-blue);
+  background: color-mix(in srgb, var(--pc-blue) 12%, var(--pc-surface));
+  color: var(--pc-blue);
+  font-weight: 600;
 }
 </style>

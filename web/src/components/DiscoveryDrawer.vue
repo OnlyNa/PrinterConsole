@@ -178,7 +178,7 @@ async function retryFailedBatch() {
         <div class="drawer-head-wrap">
           <div class="drawer-title">局域网新发现打印机 · Moonraker ZeroConf</div>
           <div class="drawer-sub">
-            添加时自动继承全局默认账户密码；已屏蔽无意义的克隆镜像 UUID 提示
+            添加时自动继承全局默认凭据
           </div>
         </div>
       </template>

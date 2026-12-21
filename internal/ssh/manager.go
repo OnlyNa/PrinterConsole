@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -35,10 +36,28 @@ type ExecResult struct {
 	ExitCode int
 }
 
+const keepaliveFreshWindow = 10 * time.Second
+
 type pooledConn struct {
 	client      *gossh.Client
 	agentConn   io.ReadWriteCloser
 	fingerprint string
+	lastOK      atomic.Int64
+}
+
+func (p *pooledConn) touch() {
+	if p == nil {
+		return
+	}
+	p.lastOK.Store(time.Now().UnixNano())
+}
+
+func (p *pooledConn) isFresh(window time.Duration) bool {
+	if p == nil {
+		return false
+	}
+	ts := p.lastOK.Load()
+	return ts > 0 && time.Since(time.Unix(0, ts)) < window
 }
 
 // Manager maintains one reusable SSH client per device while allowing multiple
@@ -90,7 +109,11 @@ func (m *Manager) EnsureConnected(ctx context.Context, dev *device.Device) (*gos
 	m.mu.Unlock()
 
 	if existing != nil {
+		if existing.isFresh(keepaliveFreshWindow) {
+			return existing.client, nil
+		}
 		if isClientAlive(existing.client) {
+			existing.touch()
 			return existing.client, nil
 		}
 		m.dropConn(dev.ID, existing)
@@ -131,6 +154,15 @@ func (m *Manager) dial(ctx context.Context, dev *device.Device) (*pooledConn, er
 	}
 
 	cfg := &gossh.ClientConfig{
+		Config: gossh.Config{
+			Ciphers: []string{
+				"aes128-gcm@openssh.com",
+				"chacha20-poly1305@openssh.com",
+				"aes256-gcm@openssh.com",
+				"aes128-ctr",
+				"aes256-ctr",
+			},
+		},
 		User:            dev.SSHUser,
 		Auth:            authMethods,
 		HostKeyCallback: security.NewHostKeyCallback(m.hostStore),
@@ -138,13 +170,16 @@ func (m *Manager) dial(ctx context.Context, dev *device.Device) (*pooledConn, er
 	}
 
 	addr := net.JoinHostPort(dev.Host, strconv.Itoa(dev.SSHPort))
-	dialer := &net.Dialer{Timeout: m.dialTimeout}
+	dialer := &net.Dialer{Timeout: m.dialTimeout, KeepAlive: 15 * time.Second}
 	netConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		if agentConn != nil {
 			_ = agentConn.Close()
 		}
 		return nil, fmt.Errorf("tcp dial %s: %w", addr, err)
+	}
+	if tc, ok := netConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
 	}
 
 	// Tie SSH handshake to context deadline.
@@ -173,7 +208,9 @@ func (m *Manager) dial(ctx context.Context, dev *device.Device) (*pooledConn, er
 	_ = netConn.SetDeadline(time.Time{})
 
 	client := gossh.NewClient(sshConn, chans, reqs)
-	return &pooledConn{client: client, agentConn: agentConn}, nil
+	pc := &pooledConn{client: client, agentConn: agentConn}
+	pc.touch()
+	return pc, nil
 }
 
 func (m *Manager) buildAuthMethods(dev *device.Device) ([]gossh.AuthMethod, io.ReadWriteCloser, error) {
@@ -270,6 +307,145 @@ func expandHome(p string) string {
 		return filepath.Join(home, p[2:])
 	}
 	return p
+}
+
+// PTYShell represents an interactive remote SSH shell backed by a pseudo-terminal.
+type PTYShell struct {
+	session   *gossh.Session
+	stdin     io.WriteCloser
+	pr        *io.PipeReader
+	pw        *io.PipeWriter
+	doneCh    chan struct{}
+	waitErr   error
+	closeOnce sync.Once
+}
+
+func normalizePTYSize(cols, rows int) (int, int) {
+	if cols <= 0 {
+		cols = 80
+	} else if cols < 10 {
+		cols = 10
+	} else if cols > 500 {
+		cols = 500
+	}
+	if rows <= 0 {
+		rows = 24
+	} else if rows < 4 {
+		rows = 4
+	} else if rows > 200 {
+		rows = 200
+	}
+	return cols, rows
+}
+
+// StartPTYShell opens an interactive PTY shell on the device's pooled SSH connection.
+func (m *Manager) StartPTYShell(ctx context.Context, dev *device.Device, term string, cols, rows int) (*PTYShell, error) {
+	if strings.TrimSpace(term) == "" {
+		term = "xterm-256color"
+	}
+	cols, rows = normalizePTYSize(cols, rows)
+
+	client, err := m.EnsureConnected(ctx, dev)
+	if err != nil {
+		return nil, err
+	}
+
+	sess, err := client.NewSession()
+	if err != nil {
+		// Stale pooled connection: invalidate once and retry.
+		m.CloseDevice(dev.ID)
+		client, err = m.EnsureConnected(ctx, dev)
+		if err != nil {
+			return nil, err
+		}
+		sess, err = client.NewSession()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	modes := gossh.TerminalModes{
+		gossh.ECHO:          1,
+		gossh.TTY_OP_ISPEED: 14400,
+		gossh.TTY_OP_OSPEED: 14400,
+	}
+	if err := sess.RequestPty(term, rows, cols, modes); err != nil {
+		_ = sess.Close()
+		return nil, fmt.Errorf("request pty: %w", err)
+	}
+
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		_ = sess.Close()
+		return nil, fmt.Errorf("open stdin pipe: %w", err)
+	}
+
+	pr, pw := io.Pipe()
+	sess.Stdout = pw
+	sess.Stderr = pw
+
+	if err := sess.Shell(); err != nil {
+		_ = stdin.Close()
+		_ = pw.Close()
+		_ = pr.Close()
+		_ = sess.Close()
+		return nil, fmt.Errorf("start shell: %w", err)
+	}
+
+	shell := &PTYShell{
+		session: sess,
+		stdin:   stdin,
+		pr:      pr,
+		pw:      pw,
+		doneCh:  make(chan struct{}),
+	}
+
+	go func() {
+		shell.waitErr = sess.Wait()
+		close(shell.doneCh)
+		_ = pw.Close()
+	}()
+
+	return shell, nil
+}
+
+// Output returns a stream of combined PTY stdout/stderr bytes.
+func (s *PTYShell) Output() io.Reader {
+	return s.pr
+}
+
+// Write forwards raw terminal input bytes to the remote shell stdin.
+func (s *PTYShell) Write(p []byte) (int, error) {
+	if s.stdin == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return s.stdin.Write(p)
+}
+
+// Resize notifies the remote PTY of updated terminal dimensions.
+func (s *PTYShell) Resize(cols, rows int) error {
+	cols, rows = normalizePTYSize(cols, rows)
+	return s.session.WindowChange(rows, cols)
+}
+
+// Wait blocks until the remote shell exits and returns its exit error, if any.
+func (s *PTYShell) Wait() error {
+	<-s.doneCh
+	return s.waitErr
+}
+
+// Close terminates the PTY shell and releases underlying pipes and session resources.
+func (s *PTYShell) Close() error {
+	s.closeOnce.Do(func() {
+		if s.stdin != nil {
+			_ = s.stdin.Close()
+		}
+		_ = s.session.Signal(gossh.SIGHUP)
+		_ = s.session.Close()
+		_ = s.pw.Close()
+		_ = s.pr.Close()
+	})
+	return nil
 }
 
 // RunCommand executes a fixed-template command on the remote printer with context timeout.
@@ -417,38 +593,152 @@ func (m *Manager) RunCommandStreamStdout(ctx context.Context, dev *device.Device
 	}
 }
 
-// DialTCP opens an independent SSH Direct TCP/IP channel to the target remote
-// loopback address (e.g., 127.0.0.1:5900), without creating any local TCP port.
-func (m *Manager) DialTCP(ctx context.Context, dev *device.Device, remoteAddr string) (net.Conn, error) {
+type limitedTailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func (b *limitedTailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.max {
+		b.buf = append(b.buf[:0], p[len(p)-b.max:]...)
+		return len(p), nil
+	}
+	overflow := len(b.buf) + len(p) - b.max
+	if overflow > 0 {
+		b.buf = append(b.buf[:0], b.buf[overflow:]...)
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *limitedTailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
+// StreamCommand runs a long-lived remote media pipeline, streaming stdout to the
+// provided io.Writer and sending SIGTERM cleanly when ctx is canceled.
+func (m *Manager) StreamCommand(ctx context.Context, dev *device.Device, command string, stdout io.Writer) error {
 	client, err := m.EnsureConnected(ctx, dev)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	type dialRes struct {
-		conn net.Conn
-		err  error
+
+	sess, err := client.NewSession()
+	if err != nil {
+		m.CloseDevice(dev.ID)
+		client, err = m.EnsureConnected(ctx, dev)
+		if err != nil {
+			return err
+		}
+		sess, err = client.NewSession()
+		if err != nil {
+			return err
+		}
 	}
-	ch := make(chan dialRes, 1)
+	defer sess.Close()
+	m.touchDevice(dev.ID)
+
+	stderr := &limitedTailBuffer{max: 4096}
+	sess.Stdout = stdout
+	sess.Stderr = stderr
+
+	done := make(chan error, 1)
 	go func() {
-		c, e := client.Dial("tcp", remoteAddr)
-		ch <- dialRes{conn: c, err: e}
+		done <- sess.Run(command)
 	}()
 
 	select {
 	case <-ctx.Done():
-		go func() {
-			r := <-ch
-			if r.conn != nil {
-				_ = r.conn.Close()
-			}
-		}()
-		return nil, ctx.Err()
-	case r := <-ch:
-		if r.err != nil {
-			return nil, r.err
+		_ = sess.Signal(gossh.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(400 * time.Millisecond):
+			_ = sess.Signal(gossh.SIGKILL)
 		}
-		return r.conn, nil
+		_ = sess.Close()
+		return ctx.Err()
+	case err := <-done:
+		if err != nil {
+			errMsg := strings.TrimSpace(stderr.String())
+			if errMsg != "" {
+				return fmt.Errorf("%w: %s", err, errMsg)
+			}
+			return err
+		}
+		return nil
 	}
+}
+
+func (m *Manager) touchDevice(deviceID string) {
+	m.mu.Lock()
+	pc := m.conns[deviceID]
+	m.mu.Unlock()
+	if pc != nil {
+		pc.touch()
+	}
+}
+
+// DialTCP opens an independent SSH Direct TCP/IP channel to the target remote
+// loopback address (e.g., 127.0.0.1:5900), without creating any local TCP port.
+func (m *Manager) DialTCP(ctx context.Context, dev *device.Device, remoteAddr string) (net.Conn, error) {
+	dialOnce := func(client *gossh.Client) (net.Conn, error) {
+		type dialRes struct {
+			conn net.Conn
+			err  error
+		}
+		ch := make(chan dialRes, 1)
+		go func() {
+			c, e := client.Dial("tcp", remoteAddr)
+			ch <- dialRes{conn: c, err: e}
+		}()
+
+		select {
+		case <-ctx.Done():
+			go func() {
+				r := <-ch
+				if r.conn != nil {
+					_ = r.conn.Close()
+				}
+			}()
+			return nil, ctx.Err()
+		case r := <-ch:
+			if r.err != nil {
+				return nil, r.err
+			}
+			return r.conn, nil
+		}
+	}
+
+	client, err := m.EnsureConnected(ctx, dev)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialOnce(client)
+	if err == nil {
+		m.touchDevice(dev.ID)
+		return conn, nil
+	}
+	if ctx.Err() == nil && !isClientAlive(client) {
+		m.CloseDevice(dev.ID)
+		client, err = m.EnsureConnected(ctx, dev)
+		if err != nil {
+			return nil, err
+		}
+		conn, err = dialOnce(client)
+		if err == nil {
+			m.touchDevice(dev.ID)
+			return conn, nil
+		}
+	}
+	return nil, err
 }
 
 // IsConnected returns whether an active SSH client exists in the pool.

@@ -344,20 +344,12 @@ export interface DefaultCredentialsInput {
 }
 
 export interface TerminalServerEvent {
-  type: 'init' | 'start' | 'output' | 'exit' | 'error'
-  id?: string
-  command?: string
-  cwd?: string
+  type: 'ready' | 'exit' | 'error'
   host?: string
   ssh_user?: string
-  stream?: 'stdout' | 'stderr'
-  line?: string
   exit_code?: number
-  duration_ms?: number
-  cancelled?: boolean
   code?: string
   message?: string
-  error?: string
   details?: unknown
 }
 
