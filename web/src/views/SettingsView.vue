@@ -84,6 +84,23 @@ function requestInstallUpdate() {
   updateConfirmOpen.value = true
 }
 
+async function waitForRestartAndReload(targetVersion: string) {
+  for (let i = 0; i < 25; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    try {
+      const info = await api.checkUpdate()
+      if (info.current === targetVersion || !info.available) {
+        updateStatus.value = `已重启至 ${info.current}，正在刷新页面...`
+        window.location.reload()
+        return
+      }
+    } catch {
+      // Service is still restarting.
+    }
+  }
+  updateStatus.value = '更新已安装，请确认新窗口已启动后手动刷新页面。'
+}
+
 async function confirmInstallUpdate() {
   const version = update.value?.latest
   if (!version) return
@@ -92,7 +109,8 @@ async function confirmInstallUpdate() {
     await api.installUpdate(version)
     updateConfirmOpen.value = false
     updateRestarting.value = true
-    updateStatus.value = '更新已安装，PrinterConsole 正在重启。重启后请刷新页面。'
+    updateStatus.value = '更新已安装，PrinterConsole 正在重启并等待服务恢复...'
+    void waitForRestartAndReload(version)
   } catch (err) {
     message.error(`安装更新失败：${err instanceof Error ? err.message : String(err)}`)
   } finally {

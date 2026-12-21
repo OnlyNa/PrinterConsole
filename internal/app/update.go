@@ -152,6 +152,7 @@ func installUpdate(ctx context.Context, client *http.Client, info updateInfo) (s
 		return "", err
 	}
 	backup := exe + ".previous"
+	_ = os.Remove(backup)
 	if err := os.Rename(exe, backup); err != nil {
 		return "", fmt.Errorf("back up current executable: %w", err)
 	}
