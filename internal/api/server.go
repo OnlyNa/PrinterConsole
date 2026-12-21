@@ -151,7 +151,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/settings/credentials", s.handleUpdateDefaultCredentials)
 
 	mux.HandleFunc("GET /ws/v1/vnc/{device_id}", s.handleVNCWebSocket)
-	mux.HandleFunc("GET /ws/v1/h264/{device_id}", s.handleH264WebSocket)
 	mux.HandleFunc("GET /ws/v1/events", s.handleEventsWebSocket)
 	mux.HandleFunc("GET /ws/v1/devices/{id}/terminal", s.handleTerminalWebSocket)
 

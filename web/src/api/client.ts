@@ -79,13 +79,6 @@ export function vncWsUrl(deviceId: string, sessionId: string): string {
   return `${wsBaseUrl()}/ws/v1/vnc/${encodeURIComponent(deviceId)}?session_id=${encodeURIComponent(sessionId)}`
 }
 
-export function h264WsUrl(deviceId: string, sessionId: string, opts?: { fps?: number; bps?: number }): string {
-  const params = new URLSearchParams({ session_id: sessionId })
-  if (opts?.fps) params.set('fps', String(Math.round(opts.fps)))
-  if (opts?.bps) params.set('bps', String(Math.round(opts.bps)))
-  return `${wsBaseUrl()}/ws/v1/h264/${encodeURIComponent(deviceId)}?${params.toString()}`
-}
-
 export function eventsWsUrl(): string {
   return `${wsBaseUrl()}/ws/v1/events`
 }

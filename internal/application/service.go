@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"strconv"
@@ -21,7 +20,6 @@ import (
 	"printer-console/internal/control"
 	"printer-console/internal/device"
 	"printer-console/internal/discovery"
-	"printer-console/internal/h264"
 	"printer-console/internal/monitor"
 	"printer-console/internal/proxy"
 	"printer-console/internal/rfb"
@@ -1500,20 +1498,6 @@ func (s *Service) OpenWebVNCTunnel(ctx context.Context, deviceID string) (net.Co
 		return nil, nil, err
 	}
 	return conn, dev, nil
-}
-
-// StreamH264 launches an on-demand hardware-encoded H.264 screen capture pipeline
-// over SSH and writes raw Annex-B bytes to stdout until ctx is canceled.
-func (s *Service) StreamH264(ctx context.Context, deviceID string, opts h264.CaptureOptions, stdout io.Writer) error {
-	dev, err := s.store.GetDevice(ctx, deviceID)
-	if err != nil {
-		return err
-	}
-	cmd, err := h264.BuildCaptureCommand(dev, opts)
-	if err != nil {
-		return err
-	}
-	return s.ssh.StreamCommand(ctx, dev, cmd, stdout)
 }
 
 func (s *Service) RegisterWebSession(sess *proxy.ActiveSession, cancel context.CancelFunc) {
