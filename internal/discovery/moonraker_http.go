@@ -18,6 +18,31 @@ import (
 	"printer-console/internal/device"
 )
 
+// sharedMoonrakerTransport reuses pooled connections across Moonraker HTTP
+// probes and status polls instead of creating a fresh http.Transport per call
+// (which would leak idle keep-alive sockets and exhaust Moonraker's FD limit).
+var sharedMoonrakerTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
+	DialContext: (&net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	TLSClientConfig:       &tls.Config{InsecureSkipVerify: true}, // LAN self-signed certs
+	MaxIdleConns:          64,
+	MaxIdleConnsPerHost:   2,
+	IdleConnTimeout:       30 * time.Second,
+	TLSHandshakeTimeout:   5 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+}
+
+func drainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64*1024))
+	_ = body.Close()
+}
+
 // MoonrakerProbeResult captures the outcome of probing Moonraker's HTTP API.
 type MoonrakerProbeResult struct {
 	Reachable    bool
@@ -55,12 +80,7 @@ func ProbeMoonrakerHTTP(ctx context.Context, ip string, port, httpsPort int, rou
 		basePath = "/" + prefix
 	}
 
-	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // LAN self-signed certs
-		},
-	}
+	client := newMoonrakerHTTPClient(timeout)
 
 	var schemes []struct {
 		scheme string
@@ -160,7 +180,7 @@ func fetchMoonrakerUUID(ctx context.Context, client *http.Client, baseURL string
 	if err != nil {
 		return ""
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return ""
 	}
@@ -207,7 +227,7 @@ func fetchSystemInfo(ctx context.Context, client *http.Client, baseURL, probedIP
 	if err != nil {
 		return "", nil, ""
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return "", nil, ""
 	}
@@ -298,17 +318,12 @@ func FetchMoonrakerPrintJob(ctx context.Context, baseURL string) *device.PrintJo
 	if err != nil {
 		return &device.PrintJobStatus{Available: false, Error: err.Error()}
 	}
-	client := &http.Client{
-		Timeout: 2500 * time.Millisecond,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-	}
+	client := newMoonrakerHTTPClient(2500 * time.Millisecond)
 	resp, err := client.Do(req)
 	if err != nil {
 		return &device.PrintJobStatus{Available: false, Error: err.Error()}
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &device.PrintJobStatus{
@@ -440,10 +455,8 @@ func newMoonrakerHTTPClient(timeout time.Duration) *http.Client {
 		timeout = 5 * time.Second
 	}
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // LAN self-signed certs
-		},
+		Timeout:   timeout,
+		Transport: sharedMoonrakerTransport,
 	}
 }
 
