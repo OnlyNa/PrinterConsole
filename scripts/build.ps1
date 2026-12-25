@@ -29,7 +29,7 @@ if (-not (Test-Path $sysoPath) -or ((Get-Item $icoPath).LastWriteTimeUtc -gt (Ge
 Write-Host "==> Building Windows amd64 binaries..."
 $env:GOOS = "windows"
 $env:GOARCH = "amd64"
-go build -trimpath -ldflags="-s -w" -o "dist/PrinterConsole-windows-amd64.exe" ./cmd/printer-console
+go build -trimpath -ldflags="-H=windowsgui -s -w" -o "dist/PrinterConsole-windows-amd64.exe" ./cmd/printer-console
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 go build -trimpath -ldflags="-s -w" -o "dist/printer-console-mcp-adapter-windows-amd64.exe" ./cmd/mcp-adapter
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

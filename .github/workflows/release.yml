@@ -40,7 +40,7 @@ jobs:
           if [ ! -f cmd/printer-console/rsrc_windows_amd64.syso ] || [ web/public/favicon.ico -nt cmd/printer-console/rsrc_windows_amd64.syso ]; then
             go run github.com/akavel/rsrc@v0.10.2 -ico web/public/favicon.ico -o cmd/printer-console/rsrc_windows_amd64.syso
           fi
-          GOOS=windows go build -trimpath -ldflags="-s -w -X printer-console/internal/app.Version=$version" -o dist/PrinterConsole-windows-amd64.exe ./cmd/printer-console
+          GOOS=windows go build -trimpath -ldflags="-H=windowsgui -s -w -X printer-console/internal/app.Version=$version" -o dist/PrinterConsole-windows-amd64.exe ./cmd/printer-console
           GOOS=linux go build -trimpath -ldflags="-s -w -X printer-console/internal/app.Version=$version" -o dist/printer-console-linux-amd64 ./cmd/printer-console
           cd dist
           sha256sum PrinterConsole-windows-amd64.exe printer-console-linux-amd64 > SHA256SUMS.txt

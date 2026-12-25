@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,11 +23,21 @@ import (
 	"printer-console/internal/config"
 )
 
+type trayConfig struct {
+	Version   string
+	ListenURL string
+	DataDir   string
+	OnOpen    func()
+	OnExit    func()
+}
+
 func main() {
 	cfg := config.DefaultConfig()
 	var (
-		noBrowser bool
-		showVer   bool
+		noBrowser   bool
+		openOnStart bool
+		noTray      bool
+		showVer     bool
 	)
 
 	flag.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "HTTP/WS/MCP listen address (default 127.0.0.1:8080)")
@@ -32,6 +45,8 @@ func main() {
 	flag.StringVar(&cfg.MCPToken, "mcp-token", os.Getenv("PRINTER_CONSOLE_MCP_TOKEN"), "Override MCP Bearer token")
 	flag.BoolVar(&cfg.AllowLAN, "allow-lan", false, "Allow non-loopback bind (use with caution)")
 	flag.BoolVar(&noBrowser, "no-browser", false, "Do not automatically open the web browser on startup")
+	flag.BoolVar(&openOnStart, "open-browser", false, "Automatically open the web browser even in system tray mode")
+	flag.BoolVar(&noTray, "no-tray", false, "Disable system tray icon")
 	flag.BoolVar(&showVer, "version", false, "Print version and exit")
 	flag.Parse()
 
@@ -40,19 +55,27 @@ func main() {
 		return
 	}
 
-	cfg.OpenBrowser = !noBrowser
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	useTray := !noTray && traySupported()
+	cfg.OpenBrowser = !noBrowser && (!useTray || openOnStart)
+
+	logWriter, closeLog := openLogWriter(cfg.DataDir)
+	defer closeLog()
+	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	rt, err := app.Start(cfg, logger)
 	if err != nil {
 		if existingURL, ok := probeExistingInstance(cfg.ListenAddr); ok {
 			fmt.Printf("Printer Console 已在运行：%s\n", existingURL)
-			if cfg.OpenBrowser {
+			if !noBrowser {
 				openBrowser(existingURL)
 			}
 			return
 		}
+		logger.Error("Error starting Printer Console", "err", err)
 		fmt.Fprintf(os.Stderr, "Error starting Printer Console: %v\n", err)
+		if useTray {
+			showErrorDialog("Printer Console 启动失败", fmt.Sprintf("无法启动服务：%v", err))
+		}
 		os.Exit(1)
 	}
 
@@ -60,6 +83,7 @@ func main() {
 		"url", rt.ListenURL,
 		"mcp_endpoint", rt.ListenURL+"/mcp",
 		"data_dir", rt.Config.DataDir,
+		"tray", useTray,
 	)
 	fmt.Printf("Printer Console v%s 正在运行：%s（关闭此窗口将停止服务）\n", app.Version, rt.ListenURL)
 
@@ -69,12 +93,49 @@ func main() {
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	exitCh := make(chan struct{})
+	var exitOnce sync.Once
+	triggerExit := func() {
+		exitOnce.Do(func() {
+			close(exitCh)
+		})
+	}
+
+	trayCtx, cancelTray := context.WithCancel(context.Background())
+	trayDone := make(chan struct{})
+	if useTray {
+		go func() {
+			defer close(trayDone)
+			if trayErr := runTray(trayCtx, trayConfig{
+				Version:   app.Version,
+				ListenURL: rt.ListenURL,
+				DataDir:   rt.Config.DataDir,
+				OnOpen: func() {
+					openBrowser(rt.ListenURL)
+				},
+				OnExit: triggerExit,
+			}); trayErr != nil {
+				logger.Error("system tray exited with error", "err", trayErr)
+			}
+		}()
+	} else {
+		close(trayDone)
+	}
+
 	var updatedExecutable string
 	select {
 	case <-sigCh:
+	case <-exitCh:
 	case updatedExecutable = <-rt.UpdateReady:
 		// Give the HTTP 202 response a moment to flush to the browser before closing the listener.
 		time.Sleep(250 * time.Millisecond)
+	}
+
+	cancelTray()
+	select {
+	case <-trayDone:
+	case <-time.After(500 * time.Millisecond):
 	}
 
 	logger.Info("Shutting down Printer Console...")
@@ -148,6 +209,20 @@ func probeExistingInstance(listenAddr string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func openLogWriter(dataDir string) (io.Writer, func()) {
+	if dataDir == "" {
+		return os.Stderr, func() {}
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return os.Stderr, func() {}
+	}
+	f, err := os.OpenFile(filepath.Join(dataDir, "printer-console.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return os.Stderr, func() {}
+	}
+	return io.MultiWriter(os.Stderr, f), func() { _ = f.Close() }
 }
 
 func openBrowser(url string) {

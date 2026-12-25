@@ -20,7 +20,7 @@ cmd/printer-console/rsrc_windows_amd64.syso: web/public/favicon.ico
 
 build-windows: web icon
 	mkdir -p dist
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/PrinterConsole-windows-amd64.exe ./cmd/printer-console
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/PrinterConsole-windows-amd64.exe ./cmd/printer-console
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/printer-console-mcp-adapter-windows-amd64.exe ./cmd/mcp-adapter
 
 build-linux: web
