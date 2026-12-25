@@ -478,6 +478,8 @@ export const useConsoleStore = defineStore('console', () => {
           for (const st of Object.values(msg.statuses) as DeviceStatus[]) {
             applyStatus(st)
           }
+        } else if (msg.type === 'firmware.progress' && msg.payload) {
+          window.dispatchEvent(new CustomEvent('firmware-progress', { detail: msg.payload }))
         } else if (msg.type === 'device.status' && msg.payload) {
           applyStatus(msg.payload as DeviceStatus)
         } else if (msg.type === 'device.deleted' && msg.device_id) {

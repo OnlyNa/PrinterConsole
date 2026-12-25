@@ -20,6 +20,7 @@ import (
 	"printer-console/internal/control"
 	"printer-console/internal/device"
 	"printer-console/internal/discovery"
+	"printer-console/internal/firmware"
 	"printer-console/internal/monitor"
 	"printer-console/internal/proxy"
 	"printer-console/internal/rfb"
@@ -65,6 +66,7 @@ func (e *DeviceConflictError) Error() string {
 // 应用服务层：统一承载设备管理、SSH/VNC 生命周期、控制权协调、服务端截图与输入，
 // 保证 Web 与 MCP 行为和权限完全一致。
 type Service struct {
+	Firmware  *firmware.Manager
 	cfg       config.Config
 	store     *storage.Store
 	secrets   *security.SecretStore
@@ -242,6 +244,8 @@ func NewService(
 		}
 	}
 
+	s.Firmware = firmware.New(rootCtx, cfg.DataDir, store, secrets, hub, auditLogger, sshMgr, func(id string) { s.RevokeControl(id, "firmware", "固件升级") })
+	s.Firmware.Recover()
 	s.moonraker.Start(rootCtx)
 	go s.runPrintJobPoller(rootCtx)
 	return s
@@ -316,6 +320,9 @@ func (s *Service) pollPrintJobsOnce(ctx context.Context) {
 
 func (s *Service) Close() {
 	s.rootCancel()
+	if s.Firmware != nil {
+		s.Firmware.Wait()
+	}
 	s.moonraker.Close()
 	s.discovery.Close()
 	s.control.Close()
@@ -566,6 +573,9 @@ func (s *Service) createDeviceLocked(ctx context.Context, in device.DeviceInput)
 }
 
 func (s *Service) UpdateDevice(ctx context.Context, id string, in device.DeviceInput) (*DeviceView, error) {
+	if s.Firmware.Busy(id) {
+		return nil, errors.New("固件任务尚未完成")
+	}
 	existing, err := s.store.GetDevice(ctx, id)
 	if err != nil {
 		return nil, err
@@ -646,6 +656,9 @@ func (s *Service) UpdateDevice(ctx context.Context, id string, in device.DeviceI
 }
 
 func (s *Service) DeleteDevice(ctx context.Context, id string) error {
+	if s.Firmware.Busy(id) {
+		return errors.New("固件任务尚未完成")
+	}
 	existing, err := s.store.GetDevice(ctx, id)
 	if err != nil {
 		return err
@@ -1547,6 +1560,9 @@ func (s *Service) countWebStreamsLocked(deviceID string) int {
 }
 
 func (s *Service) AcquireControl(ctx context.Context, deviceID string, ownerType control.OwnerType, sessionID, clientID string, takeover bool) (*control.Lease, error) {
+	if s.Firmware.Busy(deviceID) {
+		return nil, errors.New("固件任务尚未完成")
+	}
 	dev, err := s.store.GetDevice(ctx, deviceID)
 	if err != nil {
 		return nil, err

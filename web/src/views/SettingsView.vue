@@ -15,6 +15,7 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
+import FirmwareCredential from '../components/FirmwareCredential.vue'
 import AuthMethodSelector from '../components/AuthMethodSelector.vue'
 import { api } from '../api/client'
 import { useConsoleStore } from '../stores/console'
@@ -712,6 +713,10 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
     </section>
 
     <!-- Section 2: Global Default Credentials -->
+    <section v-if="showSection('credentials')" class="setting-section">
+      <div class="section-head"><span class="section-heading">固件安装密码</span></div>
+      <FirmwareCredential />
+    </section>
     <section v-if="showSection('credentials')" class="setting-section">
       <div class="section-head">
         <span class="section-heading">全局默认账户与凭据</span>

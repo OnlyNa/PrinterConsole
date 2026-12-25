@@ -2,6 +2,7 @@
 import { computed, h, ref, watch } from 'vue'
 import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
+import FirmwareModal from '../components/FirmwareModal.vue'
 import GroupMoveModal from '../components/GroupMoveModal.vue'
 import { useConsoleStore } from '../stores/console'
 import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
@@ -18,6 +19,7 @@ const testingId = ref<string | null>(null)
 const deleteConfirmTarget = ref<DeviceView | null>(null)
 const deletingDevice = ref(false)
 const checkedRowKeys = ref<DataTableRowKey[]>([])
+const firmwareMode = ref<'new' | 'history' | null>(null)
 const groupMoveOpen = ref(false)
 const groupMoveIds = ref<string[]>([])
 const batchRenameOpen = ref(false)
@@ -311,12 +313,15 @@ const columns: DataTableColumns<DeviceView> = [
 
 <template>
   <div class="devices-view">
+    <FirmwareModal v-if="firmwareMode" :mode="firmwareMode" :ids="checkedRowKeys.map(String)" @close="firmwareMode = null" />
     <div class="view-head">
       <div class="view-head-left">
         <h3>设备与日志管理</h3>
         <span class="scope-count">显示 {{ store.filteredDevices.length }} 台，共 {{ store.devices.length }} 台</span>
       </div>
       <NSpace size="small">
+        <NButton size="small" secondary @click="firmwareMode = 'history'">升级记录</NButton>
+        <NButton size="small" type="primary" :disabled="!checkedRowKeys.length" @click="firmwareMode = 'new'">批量升级固件 ({{ checkedRowKeys.length }})</NButton>
         <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchMoveGroup">
           批量移动分组 ({{ checkedRowKeys.length }})
         </NButton>

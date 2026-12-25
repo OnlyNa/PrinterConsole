@@ -84,6 +84,7 @@ func (s *Store) Close() error {
 
 func (s *Store) migrate(ctx context.Context) error {
 	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS firmware_tasks (task_id TEXT NOT NULL, device_id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(task_id,device_id));`,
 		`CREATE TABLE IF NOT EXISTS devices (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,

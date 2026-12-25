@@ -34,6 +34,9 @@ func (s *Service) OpenTerminalPTY(
 	deviceID, clientID string,
 	cols, rows int,
 ) (*TerminalPTYSession, error) {
+	if s.Firmware.Busy(deviceID) {
+		return nil, errors.New("固件任务尚未完成")
+	}
 	dev, err := s.store.GetDevice(ctx, deviceID)
 	if err != nil {
 		return nil, err
@@ -86,6 +89,9 @@ func (t *TerminalPTYSession) Output() io.Reader {
 
 // Write forwards raw input bytes to the remote shell stdin.
 func (t *TerminalPTYSession) Write(p []byte) (int, error) {
+	if t.svc.Firmware.Busy(t.DeviceID) {
+		return 0, errors.New("固件任务尚未完成")
+	}
 	return t.shell.Write(p)
 }
 

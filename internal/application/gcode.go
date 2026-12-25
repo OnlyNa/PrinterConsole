@@ -170,6 +170,9 @@ func (s *Service) GetGcodeStore(ctx context.Context, deviceID string, count int)
 }
 
 func (s *Service) ExecuteGcode(ctx context.Context, deviceID, clientID, rawScript string) (GcodeExecResult, error) {
+	if s.Firmware.Busy(deviceID) {
+		return GcodeExecResult{}, errors.New("固件任务尚未完成")
+	}
 	dev, err := s.store.GetDevice(ctx, deviceID)
 	if err != nil {
 		return GcodeExecResult{}, err

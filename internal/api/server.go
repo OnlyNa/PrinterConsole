@@ -81,6 +81,7 @@ func NewServer(cfg config.Config, svc *application.Service, mcpHandler http.Hand
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.registerFirmware(mux)
 
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 

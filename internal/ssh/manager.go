@@ -777,3 +777,41 @@ func (m *Manager) CloseAll() {
 		}
 	}
 }
+
+// RunWithInput transfers a bounded-memory stream on its own SSH channel.
+// Never retry a command after it may have started.
+func (m *Manager) RunWithInput(ctx context.Context, dev *device.Device, cmd string, src io.Reader) ([]byte, error) {
+	client, err := m.EnsureConnected(ctx, dev)
+	if err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A stalled SSH channel open has no per-channel cancellation API.
+	stopOpen := context.AfterFunc(ctx, func() { _ = client.Close() })
+	sess, err := client.NewSession()
+	stopOpen()
+	if err != nil {
+		m.CloseDevice(dev.ID)
+		return nil, err
+	}
+	defer sess.Close()
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	var stdout bytes.Buffer
+	sess.Stdout = &stdout
+	sess.Stdin = src
+	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
+	defer stop()
+	// Wait for the stdin pump to stop before returning ownership to the caller.
+	err = sess.Run(cmd)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return stdout.Bytes(), nil
+}
