@@ -137,5 +137,46 @@ echo "$3 $4" > "$2/observed"
         self.run.assert_not_called()
 
 
+class IdentityTests(unittest.TestCase):
+    def test_identity_distinguishes_cloned_machine_id_by_hardware_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mid = root / "machine-id"
+            mid.write_text("same-cloned-machine-id\n")
+            orig_path = device.Path
+
+            def fake_path(p):
+                if p == "/etc/machine-id":
+                    return mid
+                return orig_path(p)
+
+            with patch.object(device, "Path", side_effect=fake_path), \
+                 patch.object(device.os, "getuid", return_value=1000, create=True):
+                with patch.object(device, "_hardware_id", return_value="b8b9650fbd9015a1"):
+                    id_a = device.identity()
+                with patch.object(device, "_hardware_id", return_value="eb01b9e1ec47a3d7"):
+                    id_b = device.identity()
+                self.assertNotEqual(id_a, id_b)
+                with patch.object(device, "_hardware_id", return_value="b8b9650fbd9015a1"):
+                    self.assertEqual(id_a, device.identity())
+
+    def test_hardware_id_reads_cpuinfo_serial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cpuinfo = root / "cpuinfo"
+            cpuinfo.write_text("processor\t: 0\nSerial\t\t: b8b9650fbd9015a1\n")
+            orig_path = device.Path
+
+            def fake_path(p):
+                if p == "/proc/cpuinfo":
+                    return cpuinfo
+                if p in ("/sys/firmware/devicetree/base/serial-number", "/proc/device-tree/serial-number"):
+                    return root / "missing"
+                return orig_path(p)
+
+            with patch.object(device, "Path", side_effect=fake_path):
+                self.assertEqual(device._hardware_id(), "b8b9650fbd9015a1")
+
+
 if __name__ == "__main__":
     unittest.main()

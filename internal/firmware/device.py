@@ -66,9 +66,45 @@ def session():
             "FIBRESEEK_INSTALLER_SCOPED": "1"}
 
 
+def _hardware_id():
+    for path in ("/sys/firmware/devicetree/base/serial-number", "/proc/device-tree/serial-number"):
+        try:
+            val = Path(path).read_text(errors="ignore").replace("\x00", "").strip()
+            if val and set(val) != {"0"}:
+                return val
+        except OSError:
+            pass
+    try:
+        for line in Path("/proc/cpuinfo").read_text(errors="ignore").splitlines():
+            k, sep, v = line.partition(":")
+            if sep and k.strip().lower() == "serial":
+                val = v.strip()
+                if val and set(val) != {"0"}:
+                    return val
+    except OSError:
+        pass
+    macs = []
+    try:
+        for iface in sorted(Path("/sys/class/net").iterdir()):
+            if not (iface / "device").exists():
+                continue
+            try:
+                mac = (iface / "address").read_text(errors="ignore").strip().lower()
+                if mac and mac != "00:00:00:00:00:00":
+                    macs.append(mac)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return ",".join(macs)
+
+
 def identity():
-    return hashlib.sha256((Path("/etc/machine-id").read_text().strip() + ":" +
-                           str(os.getuid())).encode()).hexdigest()
+    parts = [Path("/etc/machine-id").read_text().strip(), str(os.getuid())]
+    hw = _hardware_id()
+    if hw:
+        parts.append(hw)
+    return hashlib.sha256(":".join(parts).encode()).hexdigest()
 
 
 def check():
