@@ -269,6 +269,27 @@ onBeforeUnmount(() => {
 
 const printJobMeta = computed(() => formatPrintJobSummary(props.view.status.print_job))
 
+const firmwareBadge = computed(() => {
+  const entry = store.activeFirmwareDeviceMap[props.view.device.id]
+  if (!entry) return null
+  const { row, taskId } = entry
+  if (row.state === 'waiting') {
+    return { taskId, label: '待确认重启', detail: row.message || '等待确认重启', tone: 'warning' as const }
+  }
+  if (row.state === 'unknown') {
+    return { taskId, label: '升级待核实', detail: row.message || '升级状态待核实', tone: 'warning' as const }
+  }
+  if (row.state === 'queued') {
+    return { taskId, label: '排队升级', detail: row.message || '等待开始升级', tone: 'info' as const }
+  }
+  return {
+    taskId,
+    label: cardCols.value <= 2 ? `升级中 ${row.progress}%` : `${row.progress}%`,
+    detail: `${row.message || '正在升级'} (${row.progress}%)`,
+    tone: 'info' as const,
+  }
+})
+
 const moreMenuOptions = computed<DropdownOption[]>(() => {
   const opts: DropdownOption[] = []
   if (props.view.status.control_mode === 'AI_CONTROL') {
@@ -362,6 +383,19 @@ function handleMoreAction(key: string) {
       </div>
 
       <div class="card-actions">
+        <NTooltip v-if="firmwareBadge" trigger="hover">
+          <template #trigger>
+            <button
+              type="button"
+              class="hdr-pill fw-card-pill"
+              :class="firmwareBadge.tone === 'warning' ? 'fw-card-warn' : 'fw-card-run'"
+              @click.stop="store.openFirmwareHistory(firmwareBadge.taskId)"
+            >
+              {{ firmwareBadge.label }}
+            </button>
+          </template>
+          {{ firmwareBadge.detail }} · 点击查看升级详情
+        </NTooltip>
         <NTag v-if="view.status.identity_conflict" size="tiny" type="error" :bordered="false">冲突</NTag>
         <NTag v-if="view.status.control_mode === 'AI_CONTROL'" size="tiny" type="warning" :bordered="false">
           {{ cardCols <= 2 ? 'AI 控制中' : 'AI' }}
@@ -913,5 +947,16 @@ function handleMoreAction(key: string) {
 }
 .screen-overlay.is-translucent {
   background: rgba(11, 14, 20, 0.58);
+}
+.fw-card-pill {
+  font-weight: 500;
+}
+.fw-card-run {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #38bdf8;
+}
+.fw-card-warn {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fbbf24;
 }
 </style>

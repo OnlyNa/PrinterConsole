@@ -2,7 +2,6 @@
 import { computed, h, ref, watch } from 'vue'
 import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
-import FirmwareModal from '../components/FirmwareModal.vue'
 import GroupMoveModal from '../components/GroupMoveModal.vue'
 import { useConsoleStore } from '../stores/console'
 import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
@@ -19,7 +18,6 @@ const testingId = ref<string | null>(null)
 const deleteConfirmTarget = ref<DeviceView | null>(null)
 const deletingDevice = ref(false)
 const checkedRowKeys = ref<DataTableRowKey[]>([])
-const firmwareMode = ref<'new' | 'history' | null>(null)
 const groupMoveOpen = ref(false)
 const groupMoveIds = ref<string[]>([])
 const batchRenameOpen = ref(false)
@@ -258,11 +256,32 @@ const columns: DataTableColumns<DeviceView> = [
     minWidth: 200,
     render: (r) => {
       const meta = getDeviceStatusMeta(r.status.summary_status)
+      const fw = store.activeFirmwareDeviceMap[r.device.id]
       const detail = r.status.conflict_reason || r.status.last_error || ''
       return h('div', { class: 'cell-stack' }, [
         h(NSpace, { size: 6, align: 'center', wrap: false }, () => [
           h(NTag, { size: 'small', bordered: false }, () => r.device.group_name),
           h(NTag, { size: 'small', type: meta.tagType, bordered: false }, () => meta.label),
+          fw
+            ? h(
+                NTag,
+                {
+                  size: 'small',
+                  type: fw.row.state === 'waiting' || fw.row.state === 'unknown' ? 'warning' : 'info',
+                  bordered: false,
+                  style: 'cursor: pointer',
+                  onClick: () => store.openFirmwareHistory(fw.taskId),
+                },
+                () =>
+                  fw.row.state === 'waiting'
+                    ? '待确认重启'
+                    : fw.row.state === 'unknown'
+                      ? '升级待核实'
+                      : fw.row.state === 'queued'
+                        ? '排队升级'
+                        : `升级中 ${fw.row.progress}%`,
+              )
+            : null,
         ]),
         detail ? h('div', { class: 'cell-reason', title: detail }, detail) : null,
       ])
@@ -313,15 +332,14 @@ const columns: DataTableColumns<DeviceView> = [
 
 <template>
   <div class="devices-view">
-    <FirmwareModal v-if="firmwareMode" :mode="firmwareMode" :ids="checkedRowKeys.map(String)" @close="firmwareMode = null" />
     <div class="view-head">
       <div class="view-head-left">
         <h3>设备与日志管理</h3>
         <span class="scope-count">显示 {{ store.filteredDevices.length }} 台，共 {{ store.devices.length }} 台</span>
       </div>
       <NSpace size="small">
-        <NButton size="small" secondary @click="firmwareMode = 'history'">升级记录</NButton>
-        <NButton size="small" type="primary" :disabled="!checkedRowKeys.length" @click="firmwareMode = 'new'">批量升级固件 ({{ checkedRowKeys.length }})</NButton>
+        <NButton size="small" secondary @click="store.openFirmwareHistory()">升级记录</NButton>
+        <NButton size="small" type="primary" :disabled="!checkedRowKeys.length" @click="store.openFirmwareUpgrade(checkedRowKeys.map(String))">批量升级固件 ({{ checkedRowKeys.length }})</NButton>
         <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchMoveGroup">
           批量移动分组 ({{ checkedRowKeys.length }})
         </NButton>

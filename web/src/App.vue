@@ -6,6 +6,7 @@ import DiscoveryDrawer from './components/DiscoveryDrawer.vue'
 import DiscoveryModal from './components/DiscoveryModal.vue'
 import DeviceFormModal from './components/DeviceFormModal.vue'
 import CredentialSetupModal from './components/CredentialSetupModal.vue'
+import FirmwareModal from './components/FirmwareModal.vue'
 import HostKeyModal from './components/HostKeyModal.vue'
 import LogExportDrawer from './components/LogExportDrawer.vue'
 import { useConsoleStore, type NavSection } from './stores/console'
@@ -133,6 +134,7 @@ onMounted(async () => {
     setupDefaults.value = store.defaultCredentials
   }
   store.startEvents()
+  void store.refreshFirmwareTasks()
 })
 
 onBeforeUnmount(() => {
@@ -198,6 +200,18 @@ function selectGroupFromSidebar(groupName: string) {
           </div>
 
           <div class="topbar-right">
+            <button
+              v-if="store.firmwareSummary"
+              type="button"
+              class="disc-pill-btn fw-pill-btn"
+              :class="`fw-tone-${store.firmwareSummary.tone}`"
+              :title="store.firmwareSummary.detail"
+              @click="store.openFirmwareHistory(store.firmwareSummary.taskId)"
+            >
+              <span class="dot" :class="`dot-${store.firmwareSummary.tone}`" />
+              <span>{{ store.firmwareSummary.label }}</span>
+            </button>
+
             <!-- Single discovery entry point in entire UI -->
             <button
               type="button"
@@ -394,6 +408,13 @@ function selectGroupFromSidebar(groupName: string) {
         <LogExportDrawer />
         <DeviceFormModal v-model:show="showDeviceModal" :editing="editingDevice" />
         <DiscoveryModal v-model:show="showDiscoveryModal" />
+        <FirmwareModal
+          v-if="store.firmwareModalState"
+          :mode="store.firmwareModalState.mode"
+          :ids="store.firmwareModalState.ids"
+          :task-id="store.firmwareModalState.taskId"
+          @close="store.closeFirmwareModal()"
+        />
         <HostKeyModal
           :prompt="store.hostKeyPrompt"
           @close="store.closeHostKeyModal()"
@@ -708,6 +729,40 @@ function selectGroupFromSidebar(groupName: string) {
 }
 .conn-sync-time {
   color: var(--pc-muted);
+}
+.fw-pill-btn {
+  font-weight: 500;
+}
+.fw-tone-running {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.fw-tone-warning {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+.fw-tone-error {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+.fw-tone-success {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.dot-running {
+  background: #38bdf8;
+  box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.65);
+  animation: fw-pulse 1.6s infinite;
+}
+.dot-warning {
+  background: #fbbf24;
+}
+.dot-error {
+  background: #f87171;
+}
+.dot-success {
+  background: #34d399;
+}
+@keyframes fw-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.6); }
+  70% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
 }
 .conn-retry-btn {
   flex-shrink: 0;

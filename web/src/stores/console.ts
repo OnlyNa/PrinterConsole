@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ApiError, api, eventsWsUrl, getTabSessionId } from '../api/client'
+import { firmware, type FirmwareRow, type FirmwareTask } from '../api/firmware'
 import type {
   AttentionCategory,
   DefaultCredentialsConfig,
@@ -83,6 +84,145 @@ export const useConsoleStore = defineStore('console', () => {
   const vncInstallPrompt = ref<{ deviceId: string; deviceName: string } | null>(null)
   const defaultCredentials = ref<DefaultCredentialsConfig | null>(null)
   const latestScanTask = ref<ScanTask | null>(null)
+  const firmwareTasks = ref<FirmwareTask[]>([])
+  const firmwareModalState = ref<{ mode: 'new' | 'history'; ids: string[]; taskId?: string } | null>(null)
+  const firmwareNotice = ref<{ taskId: string; tone: 'success' | 'warning' | 'error'; label: string } | null>(null)
+
+  const isFirmwareRowActive = (r: FirmwareRow) => ['queued', 'upload', 'verify', 'install', 'reboot'].includes(r.state)
+  const isFirmwareRowAttention = (r: FirmwareRow) => ['waiting', 'unknown'].includes(r.state)
+
+  async function refreshFirmwareTasks() {
+    try {
+      const list = await firmware.list()
+      if (Array.isArray(list)) {
+        firmwareTasks.value = list
+      }
+    } catch {
+      // Ignore transient errors during background polling.
+    }
+  }
+
+  function upsertFirmwareTask(task: FirmwareTask) {
+    const idx = firmwareTasks.value.findIndex((t) => t.id === task.id)
+    if (idx >= 0) {
+      firmwareTasks.value[idx] = task
+    } else {
+      firmwareTasks.value.unshift(task)
+    }
+  }
+
+  function applyFirmwareProgress(taskId: string, row: FirmwareRow) {
+    const task = firmwareTasks.value.find((t) => t.id === taskId)
+    if (!task) {
+      void refreshFirmwareTasks()
+      return
+    }
+    const wasActive = task.rows.some(isFirmwareRowActive)
+    const idx = task.rows.findIndex((r) => (row.job ? r.job === row.job : r.device_id === row.device_id))
+    if (idx >= 0) {
+      Object.assign(task.rows[idx], row)
+    }
+    const nowActive = task.rows.some(isFirmwareRowActive)
+    if (wasActive && !nowActive && !firmwareModalState.value) {
+      const hasAttention = task.rows.some(isFirmwareRowAttention)
+      const hasFailed = task.rows.some((r) => r.state === 'failed' || r.state === 'interrupted')
+      if (hasAttention) {
+        firmwareNotice.value = { taskId, tone: 'warning', label: '固件升级待确认' }
+      } else if (hasFailed) {
+        firmwareNotice.value = { taskId, tone: 'error', label: '固件升级有失败' }
+      } else {
+        firmwareNotice.value = { taskId, tone: 'success', label: '固件升级已完成' }
+      }
+    }
+  }
+
+  function openFirmwareHistory(taskId?: string) {
+    firmwareNotice.value = null
+    firmwareModalState.value = { mode: 'history', ids: [], taskId }
+  }
+
+  function openFirmwareUpgrade(ids: string[]) {
+    firmwareNotice.value = null
+    firmwareModalState.value = { mode: 'new', ids }
+  }
+
+  function closeFirmwareModal() {
+    firmwareModalState.value = null
+    void refreshFirmwareTasks()
+  }
+
+  function dismissFirmwareNotice() {
+    firmwareNotice.value = null
+  }
+
+  const activeFirmwareDeviceMap = computed<Record<string, { taskId: string; row: FirmwareRow }>>(() => {
+    const map: Record<string, { taskId: string; row: FirmwareRow }> = {}
+    for (const task of firmwareTasks.value) {
+      for (const row of task.rows) {
+        if (!isFirmwareRowActive(row) && !isFirmwareRowAttention(row)) continue
+        const existing = map[row.device_id]
+        if (!existing || (!isFirmwareRowActive(existing.row) && isFirmwareRowActive(row))) {
+          map[row.device_id] = { taskId: task.id, row }
+        }
+      }
+    }
+    return map
+  })
+
+  const firmwareSummary = computed<{
+    taskId: string
+    tone: 'running' | 'warning' | 'error' | 'success'
+    label: string
+    detail: string
+    activeCount: number
+    totalCount: number
+    progress: number
+  } | null>(() => {
+    const runningTask = firmwareTasks.value.find((t) => t.rows.some(isFirmwareRowActive))
+    if (runningTask) {
+      const activeRows = runningTask.rows.filter(isFirmwareRowActive)
+      const finishedRows = runningTask.rows.filter((r) => !isFirmwareRowActive(r) && r.state !== 'skipped')
+      const total = Math.max(activeRows.length + finishedRows.length, 1)
+      const avg = Math.round(
+        activeRows.reduce((sum, r) => sum + (r.progress || 0), 0) / Math.max(activeRows.length, 1),
+      )
+      const firstMsg = activeRows.find((r) => r.message)?.message || '正在升级'
+      return {
+        taskId: runningTask.id,
+        tone: 'running',
+        label: `固件升级 · ${activeRows.length}/${total} 台 · ${avg}%`,
+        detail: `${runningTask.package.name}：${firstMsg}`,
+        activeCount: activeRows.length,
+        totalCount: total,
+        progress: avg,
+      }
+    }
+    const attentionTask = firmwareTasks.value.find((t) => t.rows.some(isFirmwareRowAttention))
+    if (attentionTask) {
+      const count = attentionTask.rows.filter(isFirmwareRowAttention).length
+      return {
+        taskId: attentionTask.id,
+        tone: 'warning',
+        label: `固件升级待确认 (${count})`,
+        detail: `${attentionTask.package.name}：有 ${count} 台设备等待确认或核实`,
+        activeCount: 0,
+        totalCount: attentionTask.rows.length,
+        progress: 95,
+      }
+    }
+    if (firmwareNotice.value) {
+      return {
+        taskId: firmwareNotice.value.taskId,
+        tone: firmwareNotice.value.tone,
+        label: firmwareNotice.value.label,
+        detail: '点击查看升级详情',
+        activeCount: 0,
+        totalCount: 0,
+        progress: 100,
+      }
+    }
+    return null
+  })
 
   let eventsWs: WebSocket | null = null
   let eventsTimer: number | null = null
@@ -501,6 +641,7 @@ export const useConsoleStore = defineStore('console', () => {
             applyStatus(st)
           }
         } else if (msg.type === 'firmware.progress' && msg.payload) {
+          applyFirmwareProgress(msg.payload.task_id, msg.payload.row)
           window.dispatchEvent(new CustomEvent('firmware-progress', { detail: msg.payload }))
         } else if (msg.type === 'device.status' && msg.payload) {
           applyStatus(msg.payload as DeviceStatus)
@@ -1140,6 +1281,18 @@ export const useConsoleStore = defineStore('console', () => {
     vncInstallPrompt,
     defaultCredentials,
     latestScanTask,
+    firmwareTasks,
+    firmwareModalState,
+    firmwareNotice,
+    activeFirmwareDeviceMap,
+    firmwareSummary,
+    refreshFirmwareTasks,
+    upsertFirmwareTask,
+    applyFirmwareProgress,
+    openFirmwareHistory,
+    openFirmwareUpgrade,
+    closeFirmwareModal,
+    dismissFirmwareNotice,
     groups,
     groupDevices,
     filteredDevices,
