@@ -62,6 +62,15 @@ class AgentTests(unittest.TestCase):
                 with self.assertRaises(device.Refused):
                     device.check()
 
+    def test_allows_missing_serial(self):
+        data = {"machine_type": "FibreSeeker 3 PRO", "firmware_version": "3.1.7.1224", "motherboard_hardware": "2.2"}
+        with patch.object(device, "info", side_effect=lambda k: data[k]):
+            checked = device.check()
+            self.assertEqual(checked["serial"], "")
+            device.req["expected"]["serial"] = ""
+            device.BOOT.write_text("new")
+            self.assertTrue(device.status()["ready"])
+
     @unittest.skipUnless(ZIP, "requires zip for an encrypted test fixture")
     def test_stage_and_handoff(self):
         # A throwaway fixture with a script that only records its non-secret arguments.

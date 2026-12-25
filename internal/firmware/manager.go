@@ -241,7 +241,7 @@ func model(name string) string {
 }
 
 func classify(r *Row, p Package, o Options) error {
-	if r.Identity == "" || r.Boot == "" || r.Serial == "" {
+	if r.Identity == "" || r.Boot == "" {
 		return errors.New("缺少设备身份")
 	}
 	if !slices.Contains(p.Models, model(r.Model)) {
@@ -335,12 +335,16 @@ func (m *Manager) Precheck(ctx context.Context, in Request) (*Task, error) {
 		if r.State != "ready" {
 			continue
 		}
-		if seen[r.Serial] {
+		key := "id:" + r.Identity
+		if r.Serial != "" {
+			key = "sn:" + r.Serial
+		}
+		if seen[key] {
 			r.State = "skipped"
 			r.Message = "重复设备"
 			continue
 		}
-		seen[r.Serial] = true
+		seen[key] = true
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -399,7 +403,7 @@ func (m *Manager) Start(preview string) (*Task, error) {
 	occupied := map[string]bool{}
 	for _, prev := range m.tasks {
 		for _, v := range prev.Rows {
-			if m.active[v.ID] != nil || v.State == "waiting" || v.State == "unknown" {
+			if v.Serial != "" && (m.active[v.ID] != nil || v.State == "waiting" || v.State == "unknown") {
 				occupied[v.Serial] = true
 			}
 		}
@@ -411,7 +415,7 @@ func (m *Manager) Start(preview string) (*Task, error) {
 		if m.busy(r.ID) {
 			return nil, errors.New("设备有其他升级任务，请重新检查")
 		}
-		if occupied[r.Serial] {
+		if r.Serial != "" && occupied[r.Serial] {
 			return nil, errors.New("同一序列号已有升级任务")
 		}
 		count++

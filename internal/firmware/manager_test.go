@@ -98,12 +98,17 @@ func TestPolicy(t *testing.T) {
 			t.Fatal(op, e)
 		}
 	}
-	for _, change := range []func(*Row){func(x *Row) { x.HW = 1.9 }, func(x *Row) { x.Free = 0 }, func(x *Row) { x.Model = "FS2" }, func(x *Row) { x.Serial = "" }} {
+	for _, change := range []func(*Row){func(x *Row) { x.HW = 1.9 }, func(x *Row) { x.Free = 0 }, func(x *Row) { x.Model = "FS2" }, func(x *Row) { x.Identity = "" }, func(x *Row) { x.Boot = "" }} {
 		x := r
 		change(&x)
 		if classify(&x, p, o) == nil {
 			t.Fatal(x)
 		}
+	}
+	noSN := r
+	noSN.Serial = ""
+	if e := classify(&noSN, p, o); e != nil {
+		t.Fatal(e)
 	}
 }
 
@@ -409,4 +414,54 @@ func TestPrepareProgressStreaming(t *testing.T) {
 	if err := json.Unmarshal(lastNonEmptyLine(raw), &rep); err != nil || !rep.Validated {
 		t.Fatalf("unexpected lastNonEmptyLine result: %+v err=%v", rep, err)
 	}
+}
+
+type noSerialRemote struct {
+	*simulated
+}
+
+func (n *noSerialRemote) call(ctx context.Context, d *device.Device, mode string, row Row, p Package, password string) (response, error) {
+	rep, err := n.simulated.call(ctx, d, mode, row, p, password)
+	if mode == "check" {
+		rep.Serial = ""
+	}
+	return rep, err
+}
+
+func (n *noSerialRemote) callWithProgress(ctx context.Context, d *device.Device, mode string, row Row, p Package, password string, onProgress func(int, string)) (response, error) {
+	return n.call(ctx, d, mode, row, p, password)
+}
+
+func TestMultipleDevicesWithoutSerial(t *testing.T) {
+	m, f, in := setup(t, 2)
+	m.remote = &noSerialRemote{simulated: f}
+	in.Reboot = false
+
+	preview, err := m.Precheck(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range preview.Rows {
+		if r.State != "ready" {
+			t.Fatalf("expected ready for device %s without serial, got %s (%s)", r.ID, r.State, r.Message)
+		}
+	}
+	task, err := m.Start(preview.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	for _, r := range m.Tasks(task.ID)[0].Rows {
+		if r.State != "waiting" {
+			t.Fatalf("expected waiting for device %s, got %s (%s)", r.ID, r.State, r.Message)
+		}
+	}
+
+	// Starting another task for a third device without serial while the first two are waiting must succeed.
+	if err := m.db.CreateDevice(context.Background(), &device.Device{ID: "2", Name: "2", Host: "sim-2"}); err != nil {
+		t.Fatal(err)
+	}
+	in.Devices = []string{"2"}
+	start(t, m, in)
+	m.Wait()
 }

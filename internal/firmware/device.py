@@ -43,6 +43,13 @@ def info(key):
     return str(get("/server/database/item?namespace=fibretouch&key=" + key)["value"] or "")
 
 
+def optional_info(key, default=""):
+    try:
+        return info(key) or default
+    except Exception:
+        return default
+
+
 def session():
     pid = run("pgrep", "-u", str(os.getuid()), "-xo", "anisotouch").stdout.strip()
     require(pid.isdigit(), "未找到运行中的 SK3 上位机")
@@ -84,8 +91,7 @@ def check():
     current = info("firmware_version")
     require(current and json.loads((OTA / "release_info.json").read_text())["version"].lstrip("v") == current.lstrip("v"),
             "当前固件版本与发布信息不一致")
-    sn = info("serial_num")
-    require(sn, "无法确认设备序列号")
+    sn = optional_info("serial_num")
     return dict(current=current, model=info("machine_type"), hw=float(info("motherboard_hardware")),
                 serial=sn, boot=BOOT.read_text().strip(), identity=identity(), free=shutil.disk_usage(HOME).free)
 
@@ -226,7 +232,7 @@ def status():
     boot = BOOT.read_text().strip()
     require(req["expected"]["identity"] == identity(), "设备身份变化")
     if boot != req["expected"]["boot"]:
-        require(info("serial_num") == req["expected"]["serial"], "设备序列号发生变化")
+        require(optional_info("serial_num") == req["expected"]["serial"], "设备序列号发生变化")
         return dict(boot=boot, ready=get("/server/info")["klippy_state"] == "ready", current=info("firmware_version"))
     inode, offset = json.loads((job / "cursor").read_text())
     data = b""
