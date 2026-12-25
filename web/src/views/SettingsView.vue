@@ -20,6 +20,7 @@ import FirmwareCredential from '../components/FirmwareCredential.vue'
 import AuthMethodSelector from '../components/AuthMethodSelector.vue'
 import { api } from '../api/client'
 import { useConsoleStore } from '../stores/console'
+import { renderMarkdown } from '../utils/markdown'
 import type { SettingsTab } from '../stores/console'
 import type {
   DefaultCredentialsConfig,
@@ -64,6 +65,7 @@ const startedFromDownloads = computed(() => /[\\/](Downloads|下载)[\\/]/i.test
 const updateBusy = ref(false)
 const updateStatus = ref('')
 const updateRestarting = ref(false)
+const renderedReleaseNotes = computed(() => renderMarkdown(update.value?.notes || ''))
 const pendingLeaveTab = ref<SettingsTab | null>(null)
 const updateConfirmOpen = ref(false)
 const progress = ref<Awaited<ReturnType<typeof api.updateProgress>> | null>(null)
@@ -610,34 +612,87 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
         <span class="section-sub">检查并安装正式发布版本</span>
       </div>
       <div class="setting-group">
-        <div class="setting-row">
-          <NSpace align="center">
-            <NButton size="small" :loading="updateBusy && !update?.available" :disabled="updateBusy || updateRestarting" @click="checkUpdate">
+        <div class="version-banner">
+          <div class="version-summary">
+            <div class="status-line">
+              <span
+                class="status-chip"
+                :class="update?.available ? 'available' : update ? 'latest' : 'idle'"
+              >
+                <span class="status-dot" />
+                <span>
+                  {{
+                    updateRestarting
+                      ? '正在重启'
+                      : updateBusy && update?.available
+                        ? '正在更新'
+                        : update?.available
+                          ? '发现新版本'
+                          : update
+                            ? '已是最新版本'
+                            : '待检查'
+                  }}
+                </span>
+              </span>
+              <span v-if="update" class="version-flow mono">
+                <template v-if="update.available">
+                  <span class="ver-current">{{ update.current }}</span>
+                  <span class="ver-arrow">→</span>
+                  <span class="ver-target">{{ update.latest }}</span>
+                </template>
+                <span v-else class="ver-target">{{ update.current }}</span>
+              </span>
+            </div>
+            <div class="meta-line">
+              <span v-if="update?.available && update.size > 0">安装包大小：{{ formatSize(update.size) }}</span>
+              <span>更新通道：GitHub Releases (正式版)</span>
+              <span>SHA-256 自动校验并重启</span>
+            </div>
+            <div v-if="updateStatus" role="status" class="status-note">{{ updateStatus }}</div>
+          </div>
+
+          <div class="banner-actions">
+            <NButton
+              size="small"
+              :loading="updateBusy && !update?.available"
+              :disabled="updateBusy || updateRestarting"
+              @click="checkUpdate"
+            >
               检查更新
             </NButton>
-            <span v-if="update" style="font-size: 12px; color: var(--pc-muted)">当前版本 {{ update.current }}</span>
-            <NButton v-if="update?.available && !updateRestarting" size="small" type="primary" :loading="updateBusy" @click="requestInstallUpdate">
+            <NButton
+              v-if="update?.available && !updateRestarting"
+              size="small"
+              type="primary"
+              :loading="updateBusy"
+              @click="requestInstallUpdate"
+            >
               安装 {{ update.latest }}
             </NButton>
-            <span v-if="updateStatus" role="status" style="font-size: 12px; color: var(--pc-muted)">{{ updateStatus }}</span>
-          </NSpace>
-        </div>
-        <div v-if="updateExecutable" class="setting-block">
-          <div class="row-title">更新位置</div>
-          <div class="update-path mono">{{ updateExecutable }}</div>
-          <div v-if="startedFromDownloads" class="row-desc update-location-hint">
-            当前程序从下载目录启动。要更新其他目录中的程序，请先退出当前实例，再从目标目录启动。
           </div>
-          <div v-else class="row-desc">新版将下载到此程序所在目录，校验后自动替换并重启。</div>
         </div>
-        <div v-if="update?.available" class="setting-block">
-          <div class="row-title">
-            {{ update.latest }} 更新内容
-            <span v-if="update.size > 0" class="row-desc"> · {{ formatSize(update.size) }}</span>
+
+        <NAlert v-if="startedFromDownloads" type="warning" size="small" :bordered="false" style="margin: 0 16px 14px">
+          当前程序从下载目录启动。要更新其他目录中的程序，请先退出当前实例，再从目标目录启动。
+        </NAlert>
+
+        <div v-if="update?.available" class="notes-section">
+          <div class="notes-header">
+            <div class="notes-title">
+              <span>发布说明</span>
+              <span class="section-sub mono">{{ update.latest }}</span>
+            </div>
+            <a
+              class="release-link"
+              :href="'https://github.com/OnlyNa/PrinterConsole/releases/tag/' + update.latest"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              在 GitHub 查看完整 Release ↗
+            </a>
           </div>
-          <div class="release-notes">{{ update.notes || '此版本未提供更新说明。' }}</div>
-          <a class="release-link" :href="'https://github.com/OnlyNa/PrinterConsole/releases/tag/' + update.latest"
-            target="_blank" rel="noopener noreferrer">查看完整发布说明 ↗</a>
+          <div v-if="renderedReleaseNotes" class="md-body" v-html="renderedReleaseNotes" />
+          <div v-else class="row-desc">此版本未提供更新说明。</div>
         </div>
       </div>
     </section>
@@ -1316,24 +1371,250 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
   overflow-wrap: anywhere;
   user-select: text;
 }
-.update-location-hint {
-  color: var(--pc-amber);
+.version-banner {
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
 }
-.release-notes {
-  max-height: 28vh;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.version-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 240px;
+}
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.status-chip.available {
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--pc-blue);
+}
+.status-chip.latest {
+  background: rgba(52, 211, 153, 0.12);
+  color: var(--pc-green);
+}
+.status-chip.idle {
+  background: var(--pc-hover);
+  color: var(--pc-muted);
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.version-flow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.ver-current {
+  color: var(--pc-muted);
+  font-weight: 500;
+}
+.ver-arrow {
+  color: var(--pc-muted);
   font-size: 13px;
-  line-height: 1.65;
-  user-select: text;
-  scrollbar-width: thin;
-  scrollbar-color: var(--pc-muted) transparent;
+}
+.ver-target {
+  color: var(--pc-text);
+}
+.meta-line {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--pc-muted);
+  flex-wrap: wrap;
+}
+.status-note {
+  font-size: 12px;
+  color: var(--pc-text-secondary);
+}
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.notes-section {
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.notes-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pc-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .release-link {
-  align-self: flex-start;
   font-size: 12px;
   color: var(--pc-green);
+  text-decoration: none;
+  font-weight: 500;
+}
+.release-link:hover {
+  text-decoration: underline;
+}
+.md-body {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--pc-text-secondary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.md-body :deep(> *:first-child) {
+  margin-top: 0;
+}
+.md-body :deep(> *:last-child) {
+  margin-bottom: 0;
+}
+.md-body :deep(h1),
+.md-body :deep(h2),
+.md-body :deep(h3),
+.md-body :deep(h4) {
+  color: var(--pc-text);
+  font-weight: 600;
+  margin: 16px 0 8px;
+  line-height: 1.35;
+}
+.md-body :deep(h1) {
+  font-size: 17px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--pc-border);
+}
+.md-body :deep(h2) {
+  font-size: 15px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--pc-border);
+}
+.md-body :deep(h3) {
+  font-size: 14px;
+}
+.md-body :deep(p) {
+  margin: 8px 0;
+}
+.md-body :deep(ul),
+.md-body :deep(ol) {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+.md-body :deep(li) {
+  margin: 4px 0;
+}
+.md-body :deep(li::marker) {
+  color: var(--pc-muted);
+}
+.md-body :deep(strong) {
+  color: var(--pc-text);
+  font-weight: 600;
+}
+.md-body :deep(a) {
+  color: var(--pc-blue);
+  text-decoration: none;
+}
+.md-body :deep(a:hover) {
+  text-decoration: underline;
+}
+.md-body :deep(code:not(pre code)) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--pc-surface-alt);
+  border: 1px solid var(--pc-border);
+  color: var(--pc-text);
+}
+.md-body :deep(.code-block-wrap) {
+  margin: 10px 0;
+  border-radius: 8px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  overflow: hidden;
+}
+.md-body :deep(.code-block-head) {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--pc-border);
+  font-size: 11px;
+  color: var(--pc-muted);
+}
+.md-body :deep(pre) {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--pc-text);
+}
+.md-body :deep(blockquote) {
+  margin: 10px 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--pc-blue);
+  background: rgba(59, 130, 246, 0.1);
+  border-radius: 0 6px 6px 0;
+  color: var(--pc-text-secondary);
+}
+.md-body :deep(.table-wrap) {
+  margin: 10px 0;
+  overflow-x: auto;
+  border: 1px solid var(--pc-border);
+  border-radius: 8px;
+}
+.md-body :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  text-align: left;
+}
+.md-body :deep(th) {
+  background: var(--pc-surface-alt);
+  color: var(--pc-text);
+  font-weight: 600;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--pc-border);
+  white-space: nowrap;
+}
+.md-body :deep(td) {
+  padding: 8px 12px;
+  border-top: 1px solid var(--pc-border);
+  color: var(--pc-text-secondary);
+}
+.md-body :deep(tr:hover td) {
+  background: var(--pc-hover);
+}
+.md-body :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--pc-border);
+  margin: 16px 0;
 }
 .update-progress {
   display: grid;

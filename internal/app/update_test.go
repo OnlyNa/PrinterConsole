@@ -65,9 +65,16 @@ func TestLatestUpdateMergesMultiVersionNotes(t *testing.T) {
 	if err != nil || !info.Available || info.Latest != "v0.2.4" {
 		t.Fatalf("unexpected release %+v: %v", info, err)
 	}
-	want := "v0.2.4\n新增固件进度\n\nv0.2.3\n修复发现连接"
+	want := "## v0.2.4\n\n新增固件进度\n\n## v0.2.3\n\n修复发现连接"
 	if info.Notes != want {
 		t.Fatalf("unexpected merged notes:\ngot:  %q\nwant: %q", info.Notes, want)
+	}
+}
+
+func TestCleanReleaseBodyStripsDownloadSections(t *testing.T) {
+	raw := "- 新增功能 A\n\n## 下载\n\n| 平台 | 文件 |\n| --- | --- |\n| Win | exe |\n\n**Full Changelog**: https://example.org"
+	if got := cleanReleaseBody(raw); got != "- 新增功能 A" {
+		t.Fatalf("unexpected cleaned body: %q", got)
 	}
 }
 

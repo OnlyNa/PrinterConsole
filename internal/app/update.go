@@ -87,11 +87,52 @@ func cleanReleaseBody(body string) string {
 	if before, _, found := strings.Cut(body, "**Full Changelog**:"); found {
 		body = before
 	}
+	body = stripDownloadSections(body)
 	body = strings.TrimSpace(body)
 	if body == "" || body == "## What's Changed" {
 		return ""
 	}
 	return body
+}
+
+// stripDownloadSections removes "## 下载" / "### Downloads" sections intended for GitHub Release web visitors.
+func stripDownloadSections(body string) string {
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	skipLevel := 0
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if level, title, ok := parseMarkdownHeading(trimmed); ok {
+			if skipLevel > 0 {
+				if level <= skipLevel {
+					skipLevel = 0
+				} else {
+					continue
+				}
+			}
+			lower := strings.ToLower(strings.TrimSpace(title))
+			if lower == "下载" || lower == "download" || lower == "downloads" {
+				skipLevel = level
+				continue
+			}
+		}
+		if skipLevel > 0 {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.TrimRight(strings.Join(out, "\n"), " \t\n-")
+}
+
+func parseMarkdownHeading(trimmed string) (int, string, bool) {
+	level := 0
+	for level < len(trimmed) && trimmed[level] == '#' {
+		level++
+	}
+	if level == 0 || level > 6 || level >= len(trimmed) || trimmed[level] != ' ' {
+		return 0, "", false
+	}
+	return level, strings.TrimSpace(trimmed[level+1:]), true
 }
 
 func mergeReleaseNotes(releases []githubRelease) string {
@@ -109,7 +150,7 @@ func mergeReleaseNotes(releases []githubRelease) string {
 		if len(releases) == 1 {
 			sections = append(sections, body)
 		} else {
-			sections = append(sections, rel.Tag+"\n"+body)
+			sections = append(sections, "## "+rel.Tag+"\n\n"+body)
 		}
 	}
 	if omitted > 0 {
