@@ -78,6 +78,17 @@ func TestCleanReleaseBodyStripsDownloadSections(t *testing.T) {
 	}
 }
 
+func TestStripLeadingVersionHeading(t *testing.T) {
+	raw := "## 0.2.9 (2026-12-25)\n\n### 🐛 问题修复\n\n- 修复固件升级"
+	if got := stripLeadingVersionHeading(raw, "v0.2.9"); got != "### 🐛 问题修复\n\n- 修复固件升级" {
+		t.Fatalf("unexpected stripped body: %q", got)
+	}
+	other := "### ✨ 新功能\n\n- 新增设备发现"
+	if got := stripLeadingVersionHeading(other, "v0.2.9"); got != other {
+		t.Fatalf("expected non-version heading untouched, got %q", got)
+	}
+}
+
 func TestPreviewNotes(t *testing.T) {
 	info := updateInfo{Current: "v0.2.1", Latest: "v0.2.3", Notes: "改进控制页\n\n**Full Changelog**: https://example.org/"}
 	if got := previewNotes(info); got != "改进控制页" {

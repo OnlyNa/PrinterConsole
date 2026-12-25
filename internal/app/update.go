@@ -95,6 +95,24 @@ func cleanReleaseBody(body string) string {
 	return body
 }
 
+// stripLeadingVersionHeading removes a redundant "## 0.2.9 (2026-12-25)" line
+// at the start of a release body when mergeReleaseNotes already adds "## v0.2.9".
+func stripLeadingVersionHeading(body, tag string) string {
+	ver := strings.TrimPrefix(tag, "v")
+	lines := strings.SplitN(body, "\n", 2)
+	if len(lines) == 0 {
+		return body
+	}
+	first := strings.TrimSpace(lines[0])
+	if strings.HasPrefix(first, "## ") && (strings.HasPrefix(first[3:], ver) || strings.HasPrefix(first[3:], tag)) {
+		if len(lines) == 1 {
+			return ""
+		}
+		return strings.TrimSpace(lines[1])
+	}
+	return body
+}
+
 // stripDownloadSections removes "## 下载" / "### Downloads" sections intended for GitHub Release web visitors.
 func stripDownloadSections(body string) string {
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
@@ -150,7 +168,11 @@ func mergeReleaseNotes(releases []githubRelease) string {
 		if len(releases) == 1 {
 			sections = append(sections, body)
 		} else {
-			sections = append(sections, "## "+rel.Tag+"\n\n"+body)
+			trimmed := stripLeadingVersionHeading(body, rel.Tag)
+			if trimmed == "" {
+				continue
+			}
+			sections = append(sections, "## "+rel.Tag+"\n\n"+trimmed)
 		}
 	}
 	if omitted > 0 {

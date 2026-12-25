@@ -1,15 +1,10 @@
 [changelog]
 header = ""
 body = """
-{%- if version %}
-## {{ version | trim_start_matches(pat="v") }} ({{ timestamp | date(format="%Y-%m-%d") }})
-{%- else %}
-## 未发布
-{%- endif %}
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | striptags | trim }}
 {% for commit in commits %}
-- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}{{ commit.message | upper_first }}
+- {% if commit.scope == "firmware" or commit.scope == "firmware-ui" %}**固件升级**：{% elif commit.scope == "update" or commit.scope == "update-ui" %}**软件更新**：{% elif commit.scope == "discovery" %}**设备发现**：{% elif commit.scope == "control" %}**设备控制**：{% elif commit.scope == "gcode" %}**G-code 控制台**：{% elif commit.scope == "settings" %}**系统设置**：{% elif commit.scope == "security" %}**安全**：{% elif commit.scope == "mcp" %}**AI 访问**：{% elif commit.scope == "ui" %}**界面优化**：{% endif %}{{ commit.message | upper_first }}
 {%- endfor %}
 {% endfor %}
 """
@@ -26,6 +21,7 @@ tag_pattern = "v[0-9].*"
 sort_commits = "oldest"
 
 commit_parsers = [
+  { scope = "release", skip = true },
   { message = "^feat", group = "<!-- 0 -->✨ 新功能" },
   { message = "^fix", group = "<!-- 1 -->🐛 问题修复" },
   { message = "^perf", group = "<!-- 2 -->⚡ 性能优化" },

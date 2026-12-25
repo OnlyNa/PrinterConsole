@@ -44,11 +44,21 @@ jobs:
           GOOS=linux go build -trimpath -ldflags="-s -w -X printer-console/internal/app.Version=$version" -o dist/printer-console-linux-amd64 ./cmd/printer-console
           cd dist
           sha256sum PrinterConsole-windows-amd64.exe printer-console-linux-amd64 > SHA256SUMS.txt
+      - name: Check custom release notes
+        id: notes
+        run: |
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            cp "docs/releases/${GITHUB_REF_NAME}.md" RELEASE_NOTES.md
+            echo "custom=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "custom=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Generate release notes
+        if: steps.notes.outputs.custom != 'true'
         uses: orhun/git-cliff-action@v4
         with:
           config: cliff.toml
-          args: --tag "${{ github.ref_name }}" --strip header --output RELEASE_NOTES.md
+          args: --latest --tag "${{ github.ref_name }}" --strip header --output RELEASE_NOTES.md
         env:
           GITHUB_REPO: ${{ github.repository }}
       - name: Publish GitHub Release
