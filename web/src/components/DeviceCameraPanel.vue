@@ -48,6 +48,9 @@ let probeSeq = 0
 let localProbeAbort: AbortController | null = null
 let localMediaStop: (() => void) | null = null
 let pendingRevokeUrl: string | null = null
+let decodingFrame = false
+let pendingBlob: Blob | null = null
+let pausedByVisibility = false
 
 const cameras = computed<DeviceCamera[]>(() => cameraState.value?.cameras ?? [])
 
@@ -143,6 +146,8 @@ function revokePendingUrl() {
 }
 
 function clearFrameUrl() {
+  decodingFrame = false
+  pendingBlob = null
   revokePendingUrl()
   if (frameObjectUrl.value) {
     URL.revokeObjectURL(frameObjectUrl.value)
@@ -152,6 +157,13 @@ function clearFrameUrl() {
 
 function presentFrameBlob(blob: Blob) {
   if (unmounted) return
+  // Coalesce incoming frames while the <img> element is still decoding the current one
+  // so fast MJPEG streams do not churn ObjectURLs or queue abandoned JPEG decodes.
+  if (decodingFrame) {
+    pendingBlob = blob
+    return
+  }
+  decodingFrame = true
   const nextUrl = URL.createObjectURL(blob)
   revokePendingUrl()
   if (frameObjectUrl.value) {
@@ -160,6 +172,17 @@ function presentFrameBlob(blob: Blob) {
   frameObjectUrl.value = nextUrl
   imgError.value = false
   imgErrorText.value = ''
+}
+
+function flushPendingFrame() {
+  decodingFrame = false
+  if (pendingBlob && !unmounted && !paused.value) {
+    const next = pendingBlob
+    pendingBlob = null
+    presentFrameBlob(next)
+  } else {
+    pendingBlob = null
+  }
 }
 
 function abortProbe() {
@@ -172,6 +195,8 @@ function abortProbe() {
 }
 
 function stopMedia(clearImage = false) {
+  decodingFrame = false
+  pendingBlob = null
   if (localMediaStop) {
     const stop = localMediaStop
     localMediaStop = null
@@ -349,7 +374,11 @@ function reconnectMedia() {
 
   const mode = effectiveMediaMode.value
   const url = activeMediaUrl.value
-  if (!mode || !url || paused.value || unmounted) return
+  if (!mode || !url || paused.value || unmounted || (typeof document !== 'undefined' && document.hidden)) {
+    pausedByVisibility = typeof document !== 'undefined' && document.hidden && !paused.value && Boolean(mode && url)
+    return
+  }
+  pausedByVisibility = false
 
   if (mode === 'stream') {
     const sep = url.includes('?') ? '&' : '?'
@@ -385,15 +414,21 @@ function handleImgLoad(ev: Event) {
   if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
     naturalDims.value = { w: img.naturalWidth, h: img.naturalHeight }
   }
+  flushPendingFrame()
 }
 
 function handleImgError() {
   revokePendingUrl()
-  if (paused.value || !frameObjectUrl.value) return
+  if (paused.value || !frameObjectUrl.value) {
+    decodingFrame = false
+    pendingBlob = null
+    return
+  }
   imgLoaded.value = false
   imgError.value = true
   imgErrorText.value =
     viewMode.value === 'stream' ? '无法解码摄像头实时画面，请尝试抓拍模式' : '无法解码摄像头抓拍画面'
+  flushPendingFrame()
 }
 
 function switchViewMode(mode: 'stream' | 'snapshot') {
@@ -455,13 +490,28 @@ watch(
   },
 )
 
+function handleVisibilityChange() {
+  if (unmounted || paused.value) return
+  if (document.hidden) {
+    if (localMediaStop) {
+      pausedByVisibility = true
+      stopMedia(false)
+    }
+  } else if (pausedByVisibility) {
+    pausedByVisibility = false
+    reconnectMedia()
+  }
+}
+
 onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   loadCameras(false)
 })
 
 onBeforeUnmount(() => {
   unmounted = true
   paused.value = true
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   abortProbe()
   stopMedia(true)
 })

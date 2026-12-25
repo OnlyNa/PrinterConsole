@@ -3,10 +3,9 @@ package rfb
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -14,6 +13,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	vnc "github.com/kward/go-vnc"
@@ -79,18 +79,37 @@ type DeviceClient struct {
 	deviceID string
 	mu       sync.Mutex // serializes RFB operations and protects framebuffer state
 
-	conn        *vnc.ClientConn
-	cfg         *vnc.ClientConfig
-	fb          *image.RGBA
-	fbHash      string
-	frameSeq    uint64
-	lastFrameID string
-	lastFrameAt time.Time
-	hasFullSync bool
-	lastUsed    time.Time
-	closedErr   error
-	doneCh      chan struct{}
-	updateSig   chan struct{}
+	conn             *vnc.ClientConn
+	cfg              *vnc.ClientConfig
+	fb               *image.RGBA
+	fbSeq            uint64
+	hashedSeq        uint64
+	hashSeed         maphash.Seed
+	fbHash           uint64
+	frameSeq         uint64
+	lastFrameID      string
+	lastFrameAt      time.Time
+	hasFullSync      bool
+	cachedPNGFrameID string
+	cachedPNG        []byte
+	cachedJPGFrameID string
+	cachedJPG        []byte
+	lastUsedUnixNano atomic.Int64
+	closedErr        error
+	doneCh           chan struct{}
+	updateSig        chan struct{}
+}
+
+func (dc *DeviceClient) touch() {
+	dc.lastUsedUnixNano.Store(time.Now().UnixNano())
+}
+
+func (dc *DeviceClient) idleDuration(now time.Time) time.Duration {
+	ts := dc.lastUsedUnixNano.Load()
+	if ts == 0 {
+		return 0
+	}
+	return now.Sub(time.Unix(0, ts))
 }
 
 // Manager pools on-demand server-side RFB clients for MCP / backend inspection
@@ -100,6 +119,7 @@ type DeviceClient struct {
 type Manager struct {
 	mu          sync.Mutex
 	clients     map[string]*DeviceClient
+	dialLocks   map[string]*sync.Mutex
 	dialer      DialFunc
 	idleTimeout time.Duration
 	maxFrameAge time.Duration
@@ -113,6 +133,7 @@ func NewManager(dialer DialFunc, idleTimeout time.Duration) *Manager {
 	}
 	m := &Manager{
 		clients:     make(map[string]*DeviceClient),
+		dialLocks:   make(map[string]*sync.Mutex),
 		dialer:      dialer,
 		idleTimeout: idleTimeout,
 		maxFrameAge: 30 * time.Second,
@@ -120,6 +141,17 @@ func NewManager(dialer DialFunc, idleTimeout time.Duration) *Manager {
 	}
 	go m.reapIdleLoop()
 	return m
+}
+
+func (m *Manager) dialLock(deviceID string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lk, ok := m.dialLocks[deviceID]
+	if !ok {
+		lk = &sync.Mutex{}
+		m.dialLocks[deviceID] = lk
+	}
+	return lk
 }
 
 func (m *Manager) Close() {
@@ -150,10 +182,7 @@ func (m *Manager) reapIdleLoop() {
 			m.mu.Lock()
 			var stale []*DeviceClient
 			for id, c := range m.clients {
-				c.mu.Lock()
-				idle := now.Sub(c.lastUsed) > m.idleTimeout
-				c.mu.Unlock()
-				if idle {
+				if c.idleDuration(now) > m.idleTimeout {
 					stale = append(stale, c)
 					delete(m.clients, id)
 				}
@@ -201,9 +230,24 @@ func (m *Manager) EnsureConnected(ctx context.Context, deviceID string) (*Device
 		case <-existing.doneCh:
 			m.Disconnect(deviceID)
 		default:
-			existing.mu.Lock()
-			existing.lastUsed = time.Now()
-			existing.mu.Unlock()
+			existing.touch()
+			return existing, nil
+		}
+	}
+
+	lk := m.dialLock(deviceID)
+	lk.Lock()
+	defer lk.Unlock()
+
+	m.mu.Lock()
+	existing = m.clients[deviceID]
+	m.mu.Unlock()
+	if existing != nil {
+		select {
+		case <-existing.doneCh:
+			m.Disconnect(deviceID)
+		default:
+			existing.touch()
 			return existing, nil
 		}
 	}
@@ -213,20 +257,26 @@ func (m *Manager) EnsureConnected(ctx context.Context, deviceID string) (*Device
 		return nil, err
 	}
 
+	compatConn := newRFB38CompatConn(netConn)
 	cfg := vnc.NewClientConfig(vncPass)
 	cfg.ServerMessageCh = make(chan vnc.ServerMessage, 16)
-	conn, err := vnc.Connect(ctx, newRFB38CompatConn(netConn), cfg)
+	conn, err := vnc.Connect(ctx, compatConn, cfg)
 	if err != nil {
 		_ = netConn.Close()
 		return nil, fmt.Errorf("rfb handshake failed: %w", err)
 	}
-	if err := conn.SetEncodings(vnc.Encodings{&vnc.RawEncoding{}, &vnc.DesktopSizePseudoEncoding{}}); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("rfb SetEncodings failed: %w", err)
-	}
 	if err := conn.SetPixelFormat(standardPixelFormat); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("rfb SetPixelFormat failed: %w", err)
+	}
+	if err := conn.SetEncodings(vnc.Encodings{
+		newZlibPixelsEncoding(compatConn),
+		newCopyRectEncoding(compatConn),
+		newRawPixelsEncoding(compatConn),
+		&vnc.DesktopSizePseudoEncoding{},
+	}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("rfb SetEncodings failed: %w", err)
 	}
 
 	w := int(conn.FramebufferWidth())
@@ -236,14 +286,14 @@ func (m *Manager) EnsureConnected(ctx context.Context, deviceID string) (*Device
 		conn:      conn,
 		cfg:       cfg,
 		fb:        image.NewRGBA(image.Rect(0, 0, w, h)),
-		lastUsed:  time.Now(),
+		hashSeed:  maphash.MakeSeed(),
 		doneCh:    make(chan struct{}),
 		updateSig: make(chan struct{}, 8),
 	}
+	dc.touch()
 	go dc.readLoop()
 
 	m.mu.Lock()
-	// If another caller raced to connect, keep ours and close the older one.
 	if prev := m.clients[deviceID]; prev != nil {
 		prev.close()
 	}
@@ -295,6 +345,7 @@ func (dc *DeviceClient) applyUpdate(fbu *vnc.FramebufferUpdate) {
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
 
+	modified := false
 	for _, rect := range fbu.Rects {
 		switch enc := rect.Enc.(type) {
 		case *vnc.DesktopSizePseudoEncoding:
@@ -302,27 +353,111 @@ func (dc *DeviceClient) applyUpdate(fbu *vnc.FramebufferUpdate) {
 			if w > 0 && h > 0 {
 				dc.fb = image.NewRGBA(image.Rect(0, 0, w, h))
 				dc.hasFullSync = false
+				modified = true
 			}
-		case *vnc.RawEncoding:
-			w := dc.fb.Bounds().Dx()
-			h := dc.fb.Bounds().Dy()
-			idx := 0
-			for ry := 0; ry < int(rect.Height); ry++ {
-				py := int(rect.Y) + ry
-				for rx := 0; rx < int(rect.Width); rx++ {
-					px := int(rect.X) + rx
-					if idx < len(enc.Colors) && px >= 0 && px < w && py >= 0 && py < h {
-						c := enc.Colors[idx]
-						off := dc.fb.PixOffset(px, py)
-						dc.fb.Pix[off+0] = uint8(c.R)
-						dc.fb.Pix[off+1] = uint8(c.G)
-						dc.fb.Pix[off+2] = uint8(c.B)
-						dc.fb.Pix[off+3] = 255
-					}
-					idx++
+		case *rawPixelsEncoding:
+			fbW := dc.fb.Bounds().Dx()
+			fbH := dc.fb.Bounds().Dy()
+			rectX, rectY := int(rect.X), int(rect.Y)
+			rectW, rectH := int(rect.Width), int(rect.Height)
+			if rectX >= fbW || rectY >= fbH || rectW <= 0 || rectH <= 0 {
+				continue
+			}
+			copyW := rectW
+			if rectX+copyW > fbW {
+				copyW = fbW - rectX
+			}
+			copyH := rectH
+			if rectY+copyH > fbH {
+				copyH = fbH - rectY
+			}
+			srcStride := rectW * 4
+			dstStride := dc.fb.Stride
+			rowBytes := copyW * 4
+			for ry := 0; ry < copyH; ry++ {
+				srcOff := ry * srcStride
+				if srcOff+rowBytes > len(enc.pix) {
+					break
+				}
+				dstOff := (rectY+ry)*dstStride + rectX*4
+				dstRow := dc.fb.Pix[dstOff : dstOff+rowBytes]
+				copy(dstRow, enc.pix[srcOff:srcOff+rowBytes])
+				for i := 3; i < rowBytes; i += 4 {
+					dstRow[i] = 255
 				}
 			}
+			modified = true
+		case *copyRectEncoding:
+			fbW := dc.fb.Bounds().Dx()
+			fbH := dc.fb.Bounds().Dy()
+			dstX, dstY := int(rect.X), int(rect.Y)
+			srcX, srcY := int(enc.srcX), int(enc.srcY)
+			copyW, copyH := int(rect.Width), int(rect.Height)
+			if dstX >= fbW || dstY >= fbH || srcX >= fbW || srcY >= fbH || copyW <= 0 || copyH <= 0 {
+				continue
+			}
+			if dstX+copyW > fbW {
+				copyW = fbW - dstX
+			}
+			if srcX+copyW > fbW {
+				copyW = fbW - srcX
+			}
+			if dstY+copyH > fbH {
+				copyH = fbH - dstY
+			}
+			if srcY+copyH > fbH {
+				copyH = fbH - srcY
+			}
+			rowBytes := copyW * 4
+			stride := dc.fb.Stride
+			if dstY > srcY {
+				for ry := copyH - 1; ry >= 0; ry-- {
+					sOff := (srcY+ry)*stride + srcX*4
+					dOff := (dstY+ry)*stride + dstX*4
+					copy(dc.fb.Pix[dOff:dOff+rowBytes], dc.fb.Pix[sOff:sOff+rowBytes])
+				}
+			} else {
+				for ry := 0; ry < copyH; ry++ {
+					sOff := (srcY+ry)*stride + srcX*4
+					dOff := (dstY+ry)*stride + dstX*4
+					copy(dc.fb.Pix[dOff:dOff+rowBytes], dc.fb.Pix[sOff:sOff+rowBytes])
+				}
+			}
+			modified = true
+		case *vnc.RawEncoding:
+			fbW := dc.fb.Bounds().Dx()
+			fbH := dc.fb.Bounds().Dy()
+			rectX, rectY := int(rect.X), int(rect.Y)
+			rectW, rectH := int(rect.Width), int(rect.Height)
+			copyW := rectW
+			if rectX+copyW > fbW {
+				copyW = fbW - rectX
+			}
+			copyH := rectH
+			if rectY+copyH > fbH {
+				copyH = fbH - rectY
+			}
+			for ry := 0; ry < copyH; ry++ {
+				srcRow := ry * rectW
+				dstOff := (rectY+ry)*dc.fb.Stride + rectX*4
+				for rx := 0; rx < copyW; rx++ {
+					idx := srcRow + rx
+					if idx >= len(enc.Colors) {
+						break
+					}
+					c := enc.Colors[idx]
+					off := dstOff + rx*4
+					dc.fb.Pix[off+0] = uint8(c.R)
+					dc.fb.Pix[off+1] = uint8(c.G)
+					dc.fb.Pix[off+2] = uint8(c.B)
+					dc.fb.Pix[off+3] = 255
+				}
+			}
+			modified = true
 		}
+	}
+	if modified {
+		dc.fbSeq++
 	}
 }
 
@@ -345,8 +480,8 @@ drained:
 	dc.mu.Lock()
 	w := uint16(dc.fb.Bounds().Dx())
 	h := uint16(dc.fb.Bounds().Dy())
-	dc.lastUsed = time.Now()
 	dc.mu.Unlock()
+	dc.touch()
 
 	if w == 0 || h == 0 {
 		w = dc.conn.FramebufferWidth()
@@ -378,7 +513,7 @@ func (m *Manager) GetScreenInfo(ctx context.Context, deviceID string) (ScreenInf
 	}
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
-	dc.lastUsed = time.Now()
+	dc.touch()
 	return ScreenInfo{
 		DeviceID:    deviceID,
 		Connected:   true,
@@ -387,6 +522,137 @@ func (m *Manager) GetScreenInfo(ctx context.Context, deviceID string) (ScreenInf
 		Height:      dc.fb.Bounds().Dy(),
 		LastFrameID: dc.lastFrameID,
 		LastFrameAt: dc.lastFrameAt,
+	}, nil
+}
+
+// syncFramebuffer fetches a full or incremental RFB update and refreshes the
+// device's frame_id without performing image compression.
+func (dc *DeviceClient) syncFramebuffer(ctx context.Context) (frameID string, ts time.Time, err error) {
+	dc.mu.Lock()
+	needFull := !dc.hasFullSync
+	dc.mu.Unlock()
+
+	if needFull {
+		updated, reqErr := dc.requestAndWaitFrame(ctx, false, 5*time.Second)
+		if reqErr != nil {
+			return "", time.Time{}, reqErr
+		}
+		if !updated {
+			return "", time.Time{}, fmt.Errorf("timed out waiting for initial framebuffer from device")
+		}
+		dc.mu.Lock()
+		dc.hasFullSync = true
+		dc.mu.Unlock()
+	} else {
+		// Request incremental delta; if no pixel changed within 250ms, framebuffer is current.
+		if _, reqErr := dc.requestAndWaitFrame(ctx, true, 250*time.Millisecond); reqErr != nil {
+			return "", time.Time{}, reqErr
+		}
+	}
+
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+
+	now := time.Now().UTC()
+	if dc.lastFrameID == "" || dc.fbSeq != dc.hashedSeq {
+		h := maphash.Bytes(dc.hashSeed, dc.fb.Pix)
+		dc.hashedSeq = dc.fbSeq
+		if h != dc.fbHash || dc.lastFrameID == "" {
+			dc.frameSeq++
+			dc.fbHash = h
+			dc.lastFrameID = fmt.Sprintf("frame-%d", dc.frameSeq)
+			dc.cachedPNGFrameID = ""
+			dc.cachedPNG = nil
+			dc.cachedJPGFrameID = ""
+			dc.cachedJPG = nil
+		}
+	}
+	dc.lastFrameAt = now
+	dc.touch()
+	return dc.lastFrameID, now, nil
+}
+
+// encodeCurrentFrame encodes the current framebuffer to PNG or JPEG, reusing a
+// cached image for identical frame_ids and performing compression outside dc.mu.
+func (dc *DeviceClient) encodeCurrentFrame(format string, ts time.Time) (*Screenshot, error) {
+	if format == "jpg" {
+		format = "jpeg"
+	}
+
+	dc.mu.Lock()
+	frameID := dc.lastFrameID
+	w := dc.fb.Bounds().Dx()
+	h := dc.fb.Bounds().Dy()
+	if format == "png" && dc.cachedPNGFrameID == frameID && len(dc.cachedPNG) > 0 {
+		out := append([]byte(nil), dc.cachedPNG...)
+		dc.mu.Unlock()
+		return &Screenshot{
+			DeviceID:  dc.deviceID,
+			Width:     w,
+			Height:    h,
+			FrameID:   frameID,
+			Timestamp: ts,
+			Format:    format,
+			Data:      out,
+		}, nil
+	}
+	if format == "jpeg" && dc.cachedJPGFrameID == frameID && len(dc.cachedJPG) > 0 {
+		out := append([]byte(nil), dc.cachedJPG...)
+		dc.mu.Unlock()
+		return &Screenshot{
+			DeviceID:  dc.deviceID,
+			Width:     w,
+			Height:    h,
+			FrameID:   frameID,
+			Timestamp: ts,
+			Format:    format,
+			Data:      out,
+		}, nil
+	}
+
+	// Copy framebuffer bytes under lock, then run CPU-heavy image encoding unlocked
+	// so incoming RFB updates and input events are not stalled.
+	pixCopy := make([]byte, len(dc.fb.Pix))
+	copy(pixCopy, dc.fb.Pix)
+	snap := &image.RGBA{
+		Pix:    pixCopy,
+		Stride: dc.fb.Stride,
+		Rect:   dc.fb.Rect,
+	}
+	dc.mu.Unlock()
+
+	var buf bytes.Buffer
+	if format == "png" {
+		if err := png.Encode(&buf, snap); err != nil {
+			return nil, fmt.Errorf("encode png: %w", err)
+		}
+	} else {
+		if err := jpeg.Encode(&buf, snap, &jpeg.Options{Quality: 85}); err != nil {
+			return nil, fmt.Errorf("encode jpeg: %w", err)
+		}
+	}
+	encoded := buf.Bytes()
+
+	dc.mu.Lock()
+	if dc.lastFrameID == frameID {
+		if format == "png" {
+			dc.cachedPNGFrameID = frameID
+			dc.cachedPNG = append([]byte(nil), encoded...)
+		} else {
+			dc.cachedJPGFrameID = frameID
+			dc.cachedJPG = append([]byte(nil), encoded...)
+		}
+	}
+	dc.mu.Unlock()
+
+	return &Screenshot{
+		DeviceID:  dc.deviceID,
+		Width:     w,
+		Height:    h,
+		FrameID:   frameID,
+		Timestamp: ts,
+		Format:    format,
+		Data:      encoded,
 	}, nil
 }
 
@@ -405,82 +671,41 @@ func (m *Manager) CaptureScreenshot(ctx context.Context, deviceID string, format
 	if err != nil {
 		return nil, err
 	}
-
-	dc.mu.Lock()
-	needFull := !dc.hasFullSync
-	dc.mu.Unlock()
-
-	if needFull {
-		updated, err := dc.requestAndWaitFrame(ctx, false, 5*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		if !updated {
-			return nil, fmt.Errorf("timed out waiting for initial framebuffer from device")
-		}
-		dc.mu.Lock()
-		dc.hasFullSync = true
-		dc.mu.Unlock()
-	} else {
-		// Request incremental delta; if no pixel changed within 250ms, framebuffer is current.
-		if _, err := dc.requestAndWaitFrame(ctx, true, 250*time.Millisecond); err != nil {
-			return nil, err
-		}
+	_, ts, err := dc.syncFramebuffer(ctx)
+	if err != nil {
+		return nil, err
 	}
-
-	dc.mu.Lock()
-	defer dc.mu.Unlock()
-
-	now := time.Now().UTC()
-	sum := sha256.Sum256(dc.fb.Pix)
-	hashHex := hex.EncodeToString(sum[:8])
-	if hashHex != dc.fbHash || dc.lastFrameID == "" {
-		dc.frameSeq++
-		dc.fbHash = hashHex
-		dc.lastFrameID = fmt.Sprintf("frame-%d", dc.frameSeq)
-	}
-	dc.lastFrameAt = now
-	dc.lastUsed = time.Now()
-
-	var buf bytes.Buffer
-	if format == "png" {
-		if err := png.Encode(&buf, dc.fb); err != nil {
-			return nil, fmt.Errorf("encode png: %w", err)
-		}
-	} else {
-		if err := jpeg.Encode(&buf, dc.fb, &jpeg.Options{Quality: 85}); err != nil {
-			return nil, fmt.Errorf("encode jpeg: %w", err)
-		}
-		format = "jpeg"
-	}
-
-	return &Screenshot{
-		DeviceID:  deviceID,
-		Width:     dc.fb.Bounds().Dx(),
-		Height:    dc.fb.Bounds().Dy(),
-		FrameID:   dc.lastFrameID,
-		Timestamp: now,
-		Format:    format,
-		Data:      buf.Bytes(),
-	}, nil
+	return dc.encodeCurrentFrame(format, ts)
 }
 
 // WaitForScreenChange polls incremental updates until framebuffer content changes
-// relative to sinceFrameID or timeout elapses.
+// relative to sinceFrameID or timeout elapses, encoding PNG only once on return.
 func (m *Manager) WaitForScreenChange(ctx context.Context, deviceID, sinceFrameID string, timeout time.Duration) (*Screenshot, bool, error) {
 	if timeout <= 0 || timeout > 30*time.Second {
 		timeout = 5 * time.Second
 	}
+	dc, err := m.EnsureConnected(ctx, deviceID)
+	if err != nil {
+		return nil, false, err
+	}
 	deadline := time.Now().Add(timeout)
 	for {
-		shot, err := m.CaptureScreenshot(ctx, deviceID, "png")
+		frameID, ts, err := dc.syncFramebuffer(ctx)
 		if err != nil {
 			return nil, false, err
 		}
-		if sinceFrameID == "" || shot.FrameID != sinceFrameID {
+		if sinceFrameID == "" || frameID != sinceFrameID {
+			shot, encErr := dc.encodeCurrentFrame("png", ts)
+			if encErr != nil {
+				return nil, false, encErr
+			}
 			return shot, true, nil
 		}
 		if time.Now().After(deadline) {
+			shot, encErr := dc.encodeCurrentFrame("png", ts)
+			if encErr != nil {
+				return nil, false, encErr
+			}
 			return shot, false, nil
 		}
 		select {
@@ -510,7 +735,7 @@ func (dc *DeviceClient) validateFrameAndBounds(frameID string, coords ...[2]int)
 			return fmt.Errorf("%w: (%d, %d) outside %dx%d", ErrOutOfBounds, pt[0], pt[1], w, h)
 		}
 	}
-	dc.lastUsed = time.Now()
+	dc.touch()
 	return nil
 }
 
@@ -613,7 +838,7 @@ func (m *Manager) PressKey(ctx context.Context, deviceID, keyName string) error 
 	}
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
-	dc.lastUsed = time.Now()
+	dc.touch()
 	defer func() {
 		_ = dc.conn.KeyEvent(ks, false)
 	}()
@@ -645,7 +870,7 @@ func (m *Manager) TypeText(ctx context.Context, deviceID, text string) error {
 	}
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
-	dc.lastUsed = time.Now()
+	dc.touch()
 
 	for _, ks := range seq {
 		select {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NDataTable, NInput, NInputNumber, NModal, NProgress, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { h } from 'vue'
@@ -88,6 +88,10 @@ function stopPoll() {
     pollTimer = null
   }
 }
+
+onBeforeUnmount(() => {
+  stopPoll()
+})
 
 async function startScan() {
   if (!cidr.value.trim()) {

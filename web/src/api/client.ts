@@ -297,7 +297,7 @@ export const api = {
     opts?: { tailLines?: number; maxBytes?: number; signal?: AbortSignal },
   ) => {
     const params = new URLSearchParams({ path: relPath })
-    if (opts?.tailLines) params.set('tail', String(opts.tailLines))
+    if (opts?.tailLines) params.set('tail_lines', String(opts.tailLines))
     if (opts?.maxBytes) params.set('max_bytes', String(opts.maxBytes))
     return request<LogPreviewResult>(
       `/api/v1/devices/${encodeURIComponent(id)}/logs/preview?${params.toString()}`,

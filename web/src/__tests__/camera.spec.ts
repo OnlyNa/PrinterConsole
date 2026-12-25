@@ -110,6 +110,43 @@ describe('MjpegFrameExtractor', () => {
     expect(frames).toHaveLength(1)
     expect(Array.from(frames[0].data)).toEqual([0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9])
   })
+
+  it('extracts multi-chunk multipart and raw JPEG frames when markers split across tiny chunks', () => {
+    const enc = new TextEncoder()
+    const payloadA = new Uint8Array(120 * 1024).fill(0x5a)
+    const payloadB = new Uint8Array(90 * 1024).fill(0x3c)
+    const headA = enc.encode('--frame\r\nContent-Type: image/jpeg\r\n\r\n')
+    const headB = enc.encode('\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + payloadB.length + '\r\n\r\n')
+    const tail = enc.encode('\r\n--frame--')
+    const full = new Uint8Array(headA.length + payloadA.length + headB.length + payloadB.length + tail.length)
+    let off = 0
+    for (const part of [headA, payloadA, headB, payloadB, tail]) {
+      full.set(part, off)
+      off += part.length
+    }
+
+    const extractor = new MjpegFrameExtractor('frame')
+    const out: Uint8Array[] = []
+    // Feed in 1021-byte prime-sized chunks to split boundaries and headers across chunk borders.
+    for (let i = 0; i < full.length; i += 1021) {
+      const frames = extractor.push(full.subarray(i, Math.min(full.length, i + 1021)))
+      for (const f of frames) out.push(f.data)
+    }
+    expect(out).toHaveLength(2)
+    expect(out[0].length).toBe(payloadA.length)
+    expect(out[0][0]).toBe(0x5a)
+    expect(out[0][out[0].length - 1]).toBe(0x5a)
+    expect(out[1].length).toBe(payloadB.length)
+    expect(out[1][0]).toBe(0x3c)
+    expect(out[1][out[1].length - 1]).toBe(0x3c)
+
+    // Raw JPEG split right between 0xff and 0xd9
+    const rawExt = new MjpegFrameExtractor(null)
+    expect(rawExt.push(new Uint8Array([0xff, 0xd8, 0xaa, 0xbb, 0xff]))).toHaveLength(0)
+    const rawFrames = rawExt.push(new Uint8Array([0xd9]))
+    expect(rawFrames).toHaveLength(1)
+    expect(Array.from(rawFrames[0].data)).toEqual([0xff, 0xd8, 0xaa, 0xbb, 0xff, 0xd9])
+  })
 })
 
 describe('DeviceCameraPanel & ControlView camera integration', () => {

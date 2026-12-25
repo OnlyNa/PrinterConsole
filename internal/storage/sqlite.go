@@ -49,7 +49,7 @@ func Open(dbPath string) (*Store, error) {
 	}
 	dsn := dbPath
 	if dbPath != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)", filepath.ToSlash(dbPath))
+		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)&_pragma=foreign_keys(ON)", filepath.ToSlash(dbPath))
 	} else {
 		dsn = "file::memory:?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
 	}
@@ -515,9 +515,9 @@ func (s *Store) PruneAudit(ctx context.Context, maxRows int, maxAgeDays int) err
 	}
 	if maxRows > 0 {
 		if _, err := s.db.ExecContext(ctx, `
-			DELETE FROM audit_logs WHERE id NOT IN (
-				SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?
-			)`, maxRows); err != nil {
+			DELETE FROM audit_logs WHERE id < (
+				SELECT id FROM audit_logs ORDER BY id DESC LIMIT 1 OFFSET ?
+			)`, maxRows-1); err != nil {
 			return err
 		}
 	}

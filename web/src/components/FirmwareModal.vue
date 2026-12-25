@@ -294,11 +294,17 @@ function openTask(id: string) {
   refresh().catch((e) => message.error(e.message))
 }
 
+const hasActiveRows = computed(() =>
+  rows.value.some((r) => ['queued', 'upload', 'verify', 'install', 'reboot'].includes(r.state)),
+)
+
 let timer: ReturnType<typeof setInterval>
 onMounted(() => {
   window.addEventListener('firmware-progress', progress)
   timer = setInterval(() => {
-    if (!creating.value && !pending.value) refresh().catch(() => {})
+    if (!creating.value && !pending.value && hasActiveRows.value && !document.hidden) {
+      refresh().catch(() => {})
+    }
   }, 5000)
   if (!creating.value) {
     execute('读取记录', async () => {

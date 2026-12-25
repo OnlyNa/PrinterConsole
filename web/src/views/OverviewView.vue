@@ -28,9 +28,15 @@ let searchDebounceTimer: number | null = null
 
 const MAX_WARM_SESSIONS = 8
 const WARM_IDLE_TTL_MS = 45_000
-const warmLastSeen = ref<Record<string, number>>({})
+const OVERVIEW_AWAY_PAUSE_MS = 20_000
+const warmLastSeenAt: Record<string, number> = {}
+const warmHiddenIds = ref<string[]>([])
 const pageHidden = ref(typeof document !== 'undefined' ? document.hidden : false)
-const overviewStreamsAllowed = computed(() => !store.activeControlDeviceId && !pageHidden.value)
+const navAwayPaused = ref(false)
+let navAwayTimer: number | null = null
+const overviewStreamsAllowed = computed(
+  () => !store.activeControlDeviceId && !pageHidden.value && !navAwayPaused.value,
+)
 const NON_STREAMABLE_STATUSES = new Set([
   'OFFLINE',
   'AUTH_FAILED',
@@ -50,6 +56,29 @@ let warmGcTimer: number | null = null
 function handleVisibilityChange() {
   pageHidden.value = typeof document !== 'undefined' ? document.hidden : false
 }
+
+watch(
+  () => store.nav,
+  (nextNav) => {
+    if (navAwayTimer !== null) {
+      clearTimeout(navAwayTimer)
+      navAwayTimer = null
+    }
+    if (nextNav === 'overview') {
+      navAwayPaused.value = false
+    } else {
+      // Keep preview sessions warm briefly for quick tab switches, then pause
+      // hidden VNC streams when staying on Devices / Audit / Settings.
+      navAwayTimer = window.setTimeout(() => {
+        navAwayTimer = null
+        if (store.nav !== 'overview') {
+          navAwayPaused.value = true
+        }
+      }, OVERVIEW_AWAY_PAUSE_MS)
+    }
+  },
+  { immediate: true },
+)
 
 watch(
   () => store.searchQuery,
@@ -83,33 +112,48 @@ function syncWarmPool() {
     store.devices.filter((v) => !!store.desiredStreams[v.device.id]).map((v) => v.device.id),
   )
 
-  const next: Record<string, number> = {}
+  const nextTimestamps: Record<string, number> = {}
   for (const id of activePageIds) {
     if (desiredSet.has(id)) {
-      next[id] = now
+      nextTimestamps[id] = now
     }
   }
   const hiddenCandidates: Array<{ id: string; ts: number }> = []
-  for (const [id, ts] of Object.entries(warmLastSeen.value)) {
+  for (const [id, ts] of Object.entries(warmLastSeenAt)) {
     if (activePageIds.has(id) || !desiredSet.has(id)) continue
     if (now - ts < WARM_IDLE_TTL_MS) {
       hiddenCandidates.push({ id, ts })
     }
   }
   hiddenCandidates.sort((a, b) => b.ts - a.ts)
-  const room = Math.max(0, MAX_WARM_SESSIONS - Object.keys(next).length)
+  const room = Math.max(0, MAX_WARM_SESSIONS - Object.keys(nextTimestamps).length)
+  const nextHiddenIds: string[] = []
   for (const item of hiddenCandidates.slice(0, room)) {
-    next[item.id] = item.ts
+    nextTimestamps[item.id] = item.ts
+    nextHiddenIds.push(item.id)
   }
-  warmLastSeen.value = next
+
+  for (const key of Object.keys(warmLastSeenAt)) {
+    if (!(key in nextTimestamps)) delete warmLastSeenAt[key]
+  }
+  Object.assign(warmLastSeenAt, nextTimestamps)
+
+  // Only mutate the reactive list when the hidden warm set actually changes,
+  // avoiding unnecessary grid recomputations on every 5s GC tick.
+  const prev = warmHiddenIds.value
+  if (prev.length !== nextHiddenIds.length || prev.some((id, idx) => id !== nextHiddenIds[idx])) {
+    warmHiddenIds.value = nextHiddenIds
+  }
 }
 
 const warmHiddenDevices = computed(() => {
+  if (warmHiddenIds.value.length === 0) return []
+  const hiddenSet = new Set(warmHiddenIds.value)
   const pagedSet = new Set(pagedDevices.value.map((v) => v.device.id))
   return store.devices.filter(
     (v) =>
       !pagedSet.has(v.device.id) &&
-      Boolean(warmLastSeen.value[v.device.id]) &&
+      hiddenSet.has(v.device.id) &&
       Boolean(store.desiredStreams[v.device.id]),
   )
 })
@@ -237,6 +281,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer)
   if (warmGcTimer !== null) clearInterval(warmGcTimer)
+  if (navAwayTimer !== null) clearTimeout(navAwayTimer)
 })
 
 const groupOptions = computed(() => [

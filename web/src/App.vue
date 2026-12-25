@@ -1,21 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { darkTheme, type GlobalThemeOverrides, NButton, NConfigProvider, NMessageProvider, NModal, NSpace } from 'naive-ui'
 import logoUrl from './assets/logo.png'
-import DiscoveryDrawer from './components/DiscoveryDrawer.vue'
-import DiscoveryModal from './components/DiscoveryModal.vue'
-import DeviceFormModal from './components/DeviceFormModal.vue'
-import CredentialSetupModal from './components/CredentialSetupModal.vue'
-import FirmwareModal from './components/FirmwareModal.vue'
-import HostKeyModal from './components/HostKeyModal.vue'
-import LogExportDrawer from './components/LogExportDrawer.vue'
 import { useConsoleStore, type NavSection, type SettingsTab } from './stores/console'
 import type { DefaultCredentialsConfig, Device } from './types'
-import AuditView from './views/AuditView.vue'
 import ControlView from './views/ControlView.vue'
-import DevicesView from './views/DevicesView.vue'
 import OverviewView from './views/OverviewView.vue'
-import SettingsView from './views/SettingsView.vue'
+
+const DiscoveryDrawer = defineAsyncComponent(() => import('./components/DiscoveryDrawer.vue'))
+const DiscoveryModal = defineAsyncComponent(() => import('./components/DiscoveryModal.vue'))
+const DeviceFormModal = defineAsyncComponent(() => import('./components/DeviceFormModal.vue'))
+const CredentialSetupModal = defineAsyncComponent(() => import('./components/CredentialSetupModal.vue'))
+const FirmwareModal = defineAsyncComponent(() => import('./components/FirmwareModal.vue'))
+const HostKeyModal = defineAsyncComponent(() => import('./components/HostKeyModal.vue'))
+const LogExportDrawer = defineAsyncComponent(() => import('./components/LogExportDrawer.vue'))
+const AuditView = defineAsyncComponent(() => import('./views/AuditView.vue'))
+const DevicesView = defineAsyncComponent(() => import('./views/DevicesView.vue'))
+const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
 
 const store = useConsoleStore()
 
@@ -499,10 +500,10 @@ function selectGroupFromSidebar(groupName: string) {
         </div>
 
         <CredentialSetupModal v-if="setupDefaults" :defaults="setupDefaults" @close="setupDefaults = null" />
-        <DiscoveryDrawer @open-subnet-scan="showDiscoveryModal = true" />
-        <LogExportDrawer />
-        <DeviceFormModal v-model:show="showDeviceModal" :editing="editingDevice" />
-        <DiscoveryModal v-model:show="showDiscoveryModal" />
+        <DiscoveryDrawer v-if="store.discoveryDrawerOpen" @open-subnet-scan="showDiscoveryModal = true" />
+        <LogExportDrawer v-if="store.logDrawerDeviceId" />
+        <DeviceFormModal v-if="showDeviceModal" v-model:show="showDeviceModal" :editing="editingDevice" />
+        <DiscoveryModal v-if="showDiscoveryModal" v-model:show="showDiscoveryModal" />
         <FirmwareModal
           v-if="store.firmwareModalState"
           :mode="store.firmwareModalState.mode"
@@ -511,6 +512,7 @@ function selectGroupFromSidebar(groupName: string) {
           @close="store.closeFirmwareModal()"
         />
         <HostKeyModal
+          v-if="store.hostKeyPrompt"
           :prompt="store.hostKeyPrompt"
           @close="store.closeHostKeyModal()"
           @skip="store.skipCurrentHostKeyPrompt()"

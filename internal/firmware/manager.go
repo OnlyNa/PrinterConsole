@@ -72,23 +72,25 @@ type execution struct {
 }
 
 type Manager struct {
-	ctx      context.Context
-	db       *storage.Store
-	secrets  *security.SecretStore
-	hub      *monitor.Hub
-	audit    *audit.Logger
-	dir      string
-	remote   transport
-	revoke   func(string)
-	mu       sync.Mutex
-	packages map[string]Package
-	previews map[string]*Task
-	tasks    map[string]*Task
-	active   map[string]*execution
-	wg       sync.WaitGroup
-	initErr  error
-	pending  string
-	poll     time.Duration
+	ctx         context.Context
+	db          *storage.Store
+	secrets     *security.SecretStore
+	hub         *monitor.Hub
+	audit       *audit.Logger
+	dir         string
+	remote      transport
+	revoke      func(string)
+	mu          sync.Mutex
+	packages    map[string]Package
+	previews    map[string]*Task
+	tasks       map[string]*Task
+	active      map[string]*execution
+	busyMu      sync.RWMutex
+	busyDevices map[string]bool
+	wg          sync.WaitGroup
+	initErr     error
+	pending     string
+	poll        time.Duration
 }
 
 const passwordKey = "firmware.installer.password"
@@ -98,7 +100,8 @@ func New(ctx context.Context, dir string, db *storage.Store, secrets *security.S
 		ctx: ctx, db: db, secrets: secrets, hub: hub, audit: logger,
 		dir: filepath.Join(dir, "firmware"), remote: remote{sshRemote}, revoke: revoke,
 		packages: make(map[string]Package), previews: make(map[string]*Task),
-		tasks: make(map[string]*Task), active: make(map[string]*execution), poll: 3 * time.Second,
+		tasks: make(map[string]*Task), active: make(map[string]*execution),
+		busyDevices: make(map[string]bool), poll: 3 * time.Second,
 	}
 	m.initErr = m.restore()
 	if m.initErr == nil {
@@ -150,6 +153,7 @@ func (m *Manager) restore() error {
 		}
 		t.Rows = append(t.Rows, row)
 	}
+	m.rebuildBusyLocked()
 	return nil
 }
 
@@ -211,9 +215,10 @@ func (m *Manager) Busy(id string) bool {
 	if m == nil {
 		return false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.busy(id)
+	m.busyMu.RLock()
+	busy := m.busyDevices[id]
+	m.busyMu.RUnlock()
+	return busy
 }
 
 func (m *Manager) busy(id string) bool {
@@ -228,6 +233,34 @@ func (m *Manager) busy(id string) bool {
 		}
 	}
 	return false
+}
+
+func (m *Manager) syncBusyLocked(id string) {
+	isBusy := m.busy(id)
+	m.busyMu.Lock()
+	if isBusy {
+		m.busyDevices[id] = true
+	} else {
+		delete(m.busyDevices, id)
+	}
+	m.busyMu.Unlock()
+}
+
+func (m *Manager) rebuildBusyLocked() {
+	next := make(map[string]bool)
+	for id := range m.active {
+		next[id] = true
+	}
+	for _, t := range m.tasks {
+		for _, r := range t.Rows {
+			if r.State == "unknown" || r.State == "waiting" {
+				next[r.ID] = true
+			}
+		}
+	}
+	m.busyMu.Lock()
+	m.busyDevices = next
+	m.busyMu.Unlock()
 }
 
 func model(name string) string {
@@ -381,15 +414,17 @@ func (m *Manager) Tasks(id string) []*Task {
 
 func (m *Manager) Start(preview string) (*Task, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.ctx.Err() != nil {
+		m.mu.Unlock()
 		return nil, m.ctx.Err()
 	}
 	if m.initErr != nil {
+		m.mu.Unlock()
 		return nil, m.initErr
 	}
 	t := m.previews[preview]
 	if t == nil || time.Since(t.Created) > 15*time.Minute {
+		m.mu.Unlock()
 		return nil, errors.New("预检查已过期或已执行，请重新检查")
 	}
 	secret := m.pending
@@ -397,6 +432,7 @@ func (m *Manager) Start(preview string) (*Task, error) {
 		secret, _ = m.secrets.Get(passwordKey)
 	}
 	if secret == "" {
+		m.mu.Unlock()
 		return nil, errors.New("请先提供固件安装密码")
 	}
 	count := 0
@@ -413,20 +449,24 @@ func (m *Manager) Start(preview string) (*Task, error) {
 			continue
 		}
 		if m.busy(r.ID) {
+			m.mu.Unlock()
 			return nil, errors.New("设备有其他升级任务，请重新检查")
 		}
 		if r.Serial != "" && occupied[r.Serial] {
+			m.mu.Unlock()
 			return nil, errors.New("同一序列号已有升级任务")
 		}
 		count++
 	}
 	if count == 0 {
+		m.mu.Unlock()
 		return nil, errors.New("没有可执行的设备")
 	}
 	delete(m.previews, preview)
 	header := *t
 	header.Rows = nil
 	if e := m.save(t.ID, &header, nil); e != nil {
+		m.mu.Unlock()
 		return nil, e
 	}
 	for i := range t.Rows {
@@ -436,6 +476,7 @@ func (m *Manager) Start(preview string) (*Task, error) {
 			r.Message = "等待执行"
 		}
 		if e := m.save(t.ID, nil, r); e != nil {
+			m.mu.Unlock()
 			return nil, e
 		}
 	}
@@ -449,8 +490,12 @@ func (m *Manager) Start(preview string) (*Task, error) {
 			m.spawn(t, i, slots, secret, false)
 		}
 	}
-	m.audit.Record(m.ctx, storage.AuditRecord{ActorType: "web", Action: "firmware.start", ParamsSummary: fmt.Sprintf("%s %s %s devices=%d", t.ID, t.Package.Name, t.Package.SHA, count), Result: "ok"})
-	return snapshot(t), nil
+	snap := snapshot(t)
+	auditSummary := fmt.Sprintf("%s %s %s devices=%d", t.ID, t.Package.Name, t.Package.SHA, count)
+	m.mu.Unlock()
+
+	m.audit.Record(m.ctx, storage.AuditRecord{ActorType: "web", Action: "firmware.start", ParamsSummary: auditSummary, Result: "ok"})
+	return snap, nil
 }
 
 func (m *Manager) Cancel(id, deviceID string) error {

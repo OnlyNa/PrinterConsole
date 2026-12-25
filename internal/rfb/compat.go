@@ -1,13 +1,15 @@
 package rfb
 
 import (
+	"bufio"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 )
 
-// rfb38CompatConn adapts RFC 6143 §7.1.3 for github.com/kward/go-vnc.
+// rfb38CompatConn adapts RFC 6143 §7.1.3 for github.com/kward/go-vnc and buffers
+// incoming RFB bytes so small header reads avoid per-field SSH channel read calls.
 // Under RFB 3.8 with security type None (1), an RFC-compliant server (such as
 // x11vnc) sends a 4-byte SecurityResult (0 = OK) immediately after receiving
 // the client's security type byte, whereas go-vnc skips reading SecurityResult
@@ -15,13 +17,21 @@ import (
 // forwarding chosenSec==1 keeps both sides synchronized even on unbuffered pipes.
 type rfb38CompatConn struct {
 	net.Conn
+	br        *bufio.Reader
 	state     int // 0=init, 1=clientVerSent, 2=passthrough
 	is38      bool
 	clientBuf []byte
 }
 
 func newRFB38CompatConn(c net.Conn) *rfb38CompatConn {
-	return &rfb38CompatConn{Conn: c}
+	return &rfb38CompatConn{
+		Conn: c,
+		br:   bufio.NewReaderSize(c, 64*1024),
+	}
+}
+
+func (c *rfb38CompatConn) Read(p []byte) (int, error) {
+	return c.br.Read(p)
 }
 
 func (c *rfb38CompatConn) Write(p []byte) (int, error) {
@@ -48,14 +58,14 @@ func (c *rfb38CompatConn) Write(p []byte) (int, error) {
 			}
 			if c.is38 && chosenSec == 1 {
 				var res uint32
-				if err := binary.Read(c.Conn, binary.BigEndian, &res); err != nil {
+				if err := binary.Read(c.br, binary.BigEndian, &res); err != nil {
 					return n, err
 				}
 				if res != 0 {
 					var rlen uint32
-					if err := binary.Read(c.Conn, binary.BigEndian, &rlen); err == nil && rlen > 0 && rlen < 4096 {
+					if err := binary.Read(c.br, binary.BigEndian, &rlen); err == nil && rlen > 0 && rlen < 4096 {
 						msg := make([]byte, rlen)
-						_, _ = io.ReadFull(c.Conn, msg)
+						_, _ = io.ReadFull(c.br, msg)
 						return n, fmt.Errorf("RFB SecurityResult failed (%d): %s", res, string(msg))
 					}
 					return n, fmt.Errorf("RFB SecurityResult failed (%d)", res)

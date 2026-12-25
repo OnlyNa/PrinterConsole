@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -132,7 +133,24 @@ func (s *Service) GetGcodeConsoleState(ctx context.Context, deviceID string) (Gc
 		Store:    []discovery.MoonrakerGcodeStoreEntry{},
 	}
 
-	caps, capErr := discovery.FetchMoonrakerGcodeCapabilities(ctx, urls)
+	var (
+		caps         discovery.MoonrakerGcodeCapabilities
+		capErr       error
+		storeEntries []discovery.MoonrakerGcodeStoreEntry
+		storeErr     error
+		wg           sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		caps, capErr = discovery.FetchMoonrakerGcodeCapabilities(ctx, urls)
+	}()
+	go func() {
+		defer wg.Done()
+		storeEntries, storeErr = discovery.FetchMoonrakerGcodeStore(ctx, urls, 120)
+	}()
+	wg.Wait()
+
 	if capErr != nil {
 		var reqErr *discovery.MoonrakerRequestError
 		if errors.As(capErr, &reqErr) {
@@ -150,8 +168,7 @@ func (s *Service) GetGcodeConsoleState(ctx context.Context, deviceID string) (Gc
 	out.StateMessage = caps.StateMessage
 	out.Commands = caps.Commands
 	out.Macros = caps.Macros
-
-	if storeEntries, storeErr := discovery.FetchMoonrakerGcodeStore(ctx, urls, 120); storeErr == nil {
+	if storeErr == nil && storeEntries != nil {
 		out.Store = storeEntries
 	}
 	return out, nil

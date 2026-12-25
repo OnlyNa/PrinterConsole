@@ -559,24 +559,36 @@ func (b *RealMDNSBrowser) parseMessage(msg *dns.Msg, ifaceName, srcIP string) []
 	}
 
 	// Attach A / AAAA records ONLY to entries from the same source IP (or when srcIP=="").
-	prefix := srcIP + "|"
-	for ck, rec := range b.cache {
-		if !strings.HasPrefix(ck, prefix) || rec.hostname == "" {
-			continue
-		}
-		if ips, ok := hostV4[rec.hostname]; ok {
-			rec.ipv4 = make(map[string]struct{}, len(ips))
-			for _, ip := range ips {
-				rec.ipv4[ip] = struct{}{}
+	if len(hostV4) > 0 || len(hostV6) > 0 {
+		prefix := srcIP + "|"
+		for ck, rec := range b.cache {
+			if !strings.HasPrefix(ck, prefix) || rec.hostname == "" {
+				continue
 			}
-			touched[ck] = true
-		}
-		if ips, ok := hostV6[rec.hostname]; ok {
-			rec.ipv6 = make(map[string]struct{}, len(ips))
-			for _, ip := range ips {
-				rec.ipv6[ip] = struct{}{}
+			if ips, ok := hostV4[rec.hostname]; ok {
+				rec.ipv4 = make(map[string]struct{}, len(ips))
+				for _, ip := range ips {
+					rec.ipv4[ip] = struct{}{}
+				}
+				touched[ck] = true
 			}
-			touched[ck] = true
+			if ips, ok := hostV6[rec.hostname]; ok {
+				rec.ipv6 = make(map[string]struct{}, len(ips))
+				for _, ip := range ips {
+					rec.ipv6[ip] = struct{}{}
+				}
+				touched[ck] = true
+			}
+		}
+	}
+
+	// Evict stale mDNS cache entries that never sent a TTL=0 goodbye.
+	if len(b.cache) > 64 {
+		cutoff := time.Now().Add(-10 * time.Minute)
+		for ck, rec := range b.cache {
+			if !touched[ck] && !goodbyes[ck] && rec.updatedAt.Before(cutoff) {
+				delete(b.cache, ck)
+			}
 		}
 	}
 

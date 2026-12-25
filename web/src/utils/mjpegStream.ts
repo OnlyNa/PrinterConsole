@@ -7,6 +7,7 @@
  * slots (Chromium's 6-connections-per-origin limit).
  */
 
+const INITIAL_BUFFER_BYTES = 64 * 1024 // 64 KiB initial reusable ring/growth buffer
 const MAX_BUFFER_BYTES = 12 * 1024 * 1024 // 12 MiB safety cap per frame
 const JPEG_SOI = new Uint8Array([0xff, 0xd8])
 const JPEG_EOI = new Uint8Array([0xff, 0xd9])
@@ -23,10 +24,10 @@ export function parseMultipartBoundary(contentType: string): string | null {
   return raw.replace(/^--+/, '')
 }
 
-function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
+function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number, end: number): number {
   const nLen = needle.length
-  if (nLen === 0 || haystack.length < nLen || from < 0) return -1
-  const limit = haystack.length - nLen
+  if (nLen === 0 || end - from < nLen || from < 0) return -1
+  const limit = end - nLen
   const first = needle[0]
   outer: for (let i = from; i <= limit; i++) {
     if (haystack[i] !== first) continue
@@ -36,15 +37,6 @@ function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from = 0): numbe
     return i
   }
   return -1
-}
-
-function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
-  if (a.length === 0) return b
-  if (b.length === 0) return a
-  const out = new Uint8Array(a.length + b.length)
-  out.set(a, 0)
-  out.set(b, a.length)
-  return out
 }
 
 function trimTrailingLineBreak(data: Uint8Array): Uint8Array {
@@ -63,24 +55,109 @@ export interface ParsedFrame {
 }
 
 /**
- * Incremental parser for multipart/x-mixed-replace MJPEG streams, with automatic
- * fallback to raw JPEG SOI/EOI framing if the boundary is omitted.
+ * Incremental O(N) parser for multipart/x-mixed-replace MJPEG streams, with
+ * automatic fallback to raw JPEG SOI/EOI framing if the boundary is omitted.
+ *
+ * Uses a reusable doubling byte buffer and incremental scan cursor so partial
+ * frames arriving across many network chunks avoid O(N^2) copying and scanning.
  */
 export class MjpegFrameExtractor {
-  private buffer: Uint8Array = new Uint8Array(0)
+  private buf: Uint8Array = new Uint8Array(INITIAL_BUFFER_BYTES)
+  private readPos = 0
+  private writePos = 0
+  private scanOffset = 0
+
+  // Cached multipart header state for the current in-progress part.
+  private partHeaderParsed = false
+  private partBodyStart = 0
+  private partContentType = 'image/jpeg'
+  private partContentLength = NaN
+
+  // Cached raw JPEG state when no multipart boundary is provided.
+  private rawSoiFound = false
+
   private readonly boundaryMarker: Uint8Array | null
 
   constructor(boundary: string | null) {
     this.boundaryMarker = boundary ? encoder.encode(`--${boundary}`) : null
   }
 
+  private get length(): number {
+    return this.writePos - this.readPos
+  }
+
+  private resetParseState() {
+    this.partHeaderParsed = false
+    this.partBodyStart = 0
+    this.partContentType = 'image/jpeg'
+    this.partContentLength = NaN
+    this.rawSoiFound = false
+    this.scanOffset = 0
+  }
+
+  private consume(n: number) {
+    if (n <= 0) return
+    this.readPos += n
+    if (this.readPos >= this.writePos) {
+      this.readPos = 0
+      this.writePos = 0
+    } else if (this.readPos >= INITIAL_BUFFER_BYTES && this.readPos * 2 >= this.buf.length) {
+      const len = this.writePos - this.readPos
+      this.buf.copyWithin(0, this.readPos, this.writePos)
+      this.readPos = 0
+      this.writePos = len
+    }
+    this.resetParseState()
+  }
+
+  private append(chunk: Uint8Array) {
+    const curLen = this.length
+    const needed = curLen + chunk.length
+
+    if (needed > MAX_BUFFER_BYTES) {
+      // Prevent unbounded growth on malformed streams; keep the latest 1 MiB tail.
+      const keepTotal = Math.min(needed, 1024 * 1024)
+      const tailFromChunk = Math.min(chunk.length, keepTotal)
+      const tailFromBuf = keepTotal - tailFromChunk
+      const next = new Uint8Array(Math.max(INITIAL_BUFFER_BYTES, keepTotal))
+      if (tailFromBuf > 0) {
+        next.set(this.buf.subarray(this.writePos - tailFromBuf, this.writePos), 0)
+      }
+      next.set(chunk.subarray(chunk.length - tailFromChunk), tailFromBuf)
+      this.buf = next
+      this.readPos = 0
+      this.writePos = keepTotal
+      this.resetParseState()
+      return
+    }
+
+    if (this.writePos + chunk.length > this.buf.length) {
+      if (needed <= this.buf.length && this.readPos > 0) {
+        this.buf.copyWithin(0, this.readPos, this.writePos)
+        this.readPos = 0
+        this.writePos = curLen
+      } else {
+        let nextCap = Math.max(this.buf.length, INITIAL_BUFFER_BYTES)
+        while (nextCap < needed) {
+          nextCap = Math.min(MAX_BUFFER_BYTES, nextCap * 2)
+        }
+        const grown = new Uint8Array(nextCap)
+        if (curLen > 0) {
+          grown.set(this.buf.subarray(this.readPos, this.writePos), 0)
+        }
+        this.buf = grown
+        this.readPos = 0
+        this.writePos = curLen
+      }
+    }
+
+    this.buf.set(chunk, this.writePos)
+    this.writePos += chunk.length
+  }
+
   push(chunk: Uint8Array): ParsedFrame[] {
     if (chunk.length === 0) return []
-    this.buffer = concatBytes(this.buffer, chunk)
-    if (this.buffer.length > MAX_BUFFER_BYTES) {
-      // Prevent unbounded growth on malformed streams; keep the latest tail.
-      this.buffer = this.buffer.slice(this.buffer.length - 1024 * 1024)
-    }
+    this.append(chunk)
 
     if (this.boundaryMarker) {
       return this.extractMultipartFrames(this.boundaryMarker)
@@ -92,74 +169,92 @@ export class MjpegFrameExtractor {
     const frames: ParsedFrame[] = []
 
     while (true) {
-      const start = indexOfBytes(this.buffer, marker, 0)
-      if (start === -1) {
-        // Keep only enough tail bytes to match a split boundary across chunks.
-        const keep = Math.max(0, marker.length - 1)
-        if (this.buffer.length > keep) {
-          this.buffer = this.buffer.slice(this.buffer.length - keep)
+      if (!this.partHeaderParsed) {
+        const searchFrom = this.readPos + this.scanOffset
+        const start = indexOfBytes(this.buf, marker, searchFrom, this.writePos)
+        if (start === -1) {
+          // Keep only enough tail bytes to match a split boundary across chunks.
+          const keep = Math.max(0, marker.length - 1)
+          const discard = this.length - keep
+          if (discard > 0) {
+            this.consume(discard)
+          }
+          break
         }
-        break
+
+        if (start > this.readPos) {
+          this.readPos = start
+          this.scanOffset = 0
+        }
+
+        const avail = this.length
+        // Check for closing boundary "--boundary--"
+        if (
+          avail >= marker.length + 2 &&
+          this.buf[this.readPos + marker.length] === 0x2d &&
+          this.buf[this.readPos + marker.length + 1] === 0x2d
+        ) {
+          this.readPos = 0
+          this.writePos = 0
+          this.resetParseState()
+          break
+        }
+
+        const headerSearchFrom = this.readPos + marker.length
+        let headerEnd = indexOfBytes(this.buf, CRLF_CRLF, headerSearchFrom, this.writePos)
+        let sepLen = 4
+        if (headerEnd === -1) {
+          headerEnd = indexOfBytes(this.buf, LF_LF, headerSearchFrom, this.writePos)
+          sepLen = 2
+        }
+        if (headerEnd === -1) {
+          // Wait for complete part headers.
+          break
+        }
+
+        const headerText = decoder.decode(this.buf.subarray(headerSearchFrom, headerEnd))
+        const ctMatch = headerText.match(/content-type\s*:\s*([^\r\n;]+)/i)
+        this.partContentType = ctMatch?.[1]?.trim() || 'image/jpeg'
+        const clMatch = headerText.match(/content-length\s*:\s*(\d+)/i)
+        this.partContentLength = clMatch ? Number.parseInt(clMatch[1], 10) : NaN
+        this.partBodyStart = headerEnd - this.readPos + sepLen
+        this.partHeaderParsed = true
+        this.scanOffset = this.partBodyStart
       }
 
-      if (start > 0) {
-        this.buffer = this.buffer.slice(start)
-      }
-
-      // Check for closing boundary "--boundary--"
+      const bodyStartAbs = this.readPos + this.partBodyStart
       if (
-        this.buffer.length >= marker.length + 2 &&
-        this.buffer[marker.length] === 0x2d &&
-        this.buffer[marker.length + 1] === 0x2d
+        Number.isFinite(this.partContentLength) &&
+        this.partContentLength > 0 &&
+        this.partContentLength <= MAX_BUFFER_BYTES
       ) {
-        this.buffer = new Uint8Array(0)
-        break
-      }
-
-      let headerEnd = indexOfBytes(this.buffer, CRLF_CRLF, marker.length)
-      let sepLen = 4
-      if (headerEnd === -1) {
-        headerEnd = indexOfBytes(this.buffer, LF_LF, marker.length)
-        sepLen = 2
-      }
-      if (headerEnd === -1) {
-        // Wait for complete part headers.
-        break
-      }
-
-      const headerText = decoder.decode(this.buffer.subarray(marker.length, headerEnd))
-      const ctMatch = headerText.match(/content-type\s*:\s*([^\r\n;]+)/i)
-      const contentType = ctMatch?.[1]?.trim() || 'image/jpeg'
-      const clMatch = headerText.match(/content-length\s*:\s*(\d+)/i)
-      const contentLength = clMatch ? Number.parseInt(clMatch[1], 10) : NaN
-      const bodyStart = headerEnd + sepLen
-
-      if (Number.isFinite(contentLength) && contentLength > 0 && contentLength <= MAX_BUFFER_BYTES) {
-        const bodyEnd = bodyStart + contentLength
-        if (this.buffer.length < bodyEnd) {
+        const bodyEndAbs = bodyStartAbs + this.partContentLength
+        if (this.writePos < bodyEndAbs) {
           break
         }
         frames.push({
-          data: this.buffer.slice(bodyStart, bodyEnd),
-          contentType,
+          data: this.buf.slice(bodyStartAbs, bodyEndAbs),
+          contentType: this.partContentType,
         })
-        this.buffer = this.buffer.slice(bodyEnd)
+        this.consume(bodyEndAbs - this.readPos)
         continue
       }
 
-      // No Content-Length: scan for the next boundary marker.
-      const nextBoundary = indexOfBytes(this.buffer, marker, bodyStart)
+      // No Content-Length: incrementally scan only newly arrived bytes for the next boundary.
+      const searchFrom = this.readPos + Math.max(this.partBodyStart, this.scanOffset)
+      const nextBoundary = indexOfBytes(this.buf, marker, searchFrom, this.writePos)
       if (nextBoundary === -1) {
+        this.scanOffset = Math.max(this.partBodyStart, this.length - (marker.length - 1))
         break
       }
-      const rawBody = trimTrailingLineBreak(this.buffer.subarray(bodyStart, nextBoundary))
+      const rawBody = trimTrailingLineBreak(this.buf.subarray(bodyStartAbs, nextBoundary))
       if (rawBody.length > 0) {
         frames.push({
           data: rawBody.slice(),
-          contentType,
+          contentType: this.partContentType,
         })
       }
-      this.buffer = this.buffer.slice(nextBoundary)
+      this.consume(nextBoundary - this.readPos)
     }
 
     return frames
@@ -168,24 +263,34 @@ export class MjpegFrameExtractor {
   private extractRawJpegFrames(): ParsedFrame[] {
     const frames: ParsedFrame[] = []
     while (true) {
-      const soi = indexOfBytes(this.buffer, JPEG_SOI, 0)
-      if (soi === -1) {
-        this.buffer = this.buffer.length > 1 ? this.buffer.slice(this.buffer.length - 1) : this.buffer
-        break
-      }
-      const eoi = indexOfBytes(this.buffer, JPEG_EOI, soi + 2)
-      if (eoi === -1) {
-        if (soi > 0) {
-          this.buffer = this.buffer.slice(soi)
+      if (!this.rawSoiFound) {
+        const soi = indexOfBytes(this.buf, JPEG_SOI, this.readPos, this.writePos)
+        if (soi === -1) {
+          const discard = this.length - 1
+          if (discard > 0) {
+            this.consume(discard)
+          }
+          break
         }
+        if (soi > this.readPos) {
+          this.readPos = soi
+        }
+        this.rawSoiFound = true
+        this.scanOffset = 2
+      }
+
+      const searchFrom = this.readPos + Math.max(2, this.scanOffset)
+      const eoi = indexOfBytes(this.buf, JPEG_EOI, searchFrom, this.writePos)
+      if (eoi === -1) {
+        this.scanOffset = Math.max(2, this.length - 1)
         break
       }
       const frameEnd = eoi + 2
       frames.push({
-        data: this.buffer.slice(soi, frameEnd),
+        data: this.buf.slice(this.readPos, frameEnd),
         contentType: 'image/jpeg',
       })
-      this.buffer = this.buffer.slice(frameEnd)
+      this.consume(frameEnd - this.readPos)
     }
     return frames
   }
@@ -213,29 +318,36 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
   const controller = new AbortController()
   let stopped = false
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
-  let timer: number | null = null
+  let watchdogTimer: number | null = null
+  let lastActivityAt = Date.now()
+  let activeTimeoutMs = connectTimeoutMs
+  let activeTimeoutReason = '连接摄像头实时流超时，请检查摄像头服务或尝试抓拍模式'
   let timedOutReason = ''
 
-  const clearTimer = () => {
-    if (timer !== null) {
-      window.clearTimeout(timer)
-      timer = null
+  const clearWatchdog = () => {
+    if (watchdogTimer !== null) {
+      window.clearInterval(watchdogTimer)
+      watchdogTimer = null
     }
   }
 
-  const armTimer = (ms: number, reason: string) => {
-    clearTimer()
-    timer = window.setTimeout(() => {
+  const startWatchdog = () => {
+    clearWatchdog()
+    const tickMs = Math.max(100, Math.min(1000, Math.floor(Math.min(connectTimeoutMs, idleTimeoutMs) / 2)))
+    watchdogTimer = window.setInterval(() => {
       if (stopped) return
-      timedOutReason = reason
-      controller.abort()
-    }, ms)
+      if (Date.now() - lastActivityAt >= activeTimeoutMs) {
+        timedOutReason = activeTimeoutReason
+        clearWatchdog()
+        controller.abort()
+      }
+    }, tickMs)
   }
 
   const stop = () => {
     if (stopped) return
     stopped = true
-    clearTimer()
+    clearWatchdog()
     controller.abort()
     if (reader) {
       const activeReader = reader
@@ -246,7 +358,11 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
 
   void (async () => {
     try {
-      armTimer(connectTimeoutMs, '连接摄像头实时流超时，请检查摄像头服务或尝试抓拍模式')
+      lastActivityAt = Date.now()
+      activeTimeoutMs = connectTimeoutMs
+      activeTimeoutReason = '连接摄像头实时流超时，请检查摄像头服务或尝试抓拍模式'
+      startWatchdog()
+
       const res = await fetch(url, {
         cache: 'no-store',
         signal: controller.signal,
@@ -264,7 +380,7 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
         } catch {
           // ignore non-JSON error body
         }
-        clearTimer()
+        clearWatchdog()
         if (!stopped) options.onError(msg)
         return
       }
@@ -275,7 +391,7 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
       // Single-image response (e.g. snapshot endpoint or non-multipart stream).
       if (lowerCt.startsWith('image/')) {
         const blob = await res.blob()
-        clearTimer()
+        clearWatchdog()
         if (stopped) return
         if (blob.size > 0) {
           options.onFrame(blob)
@@ -286,7 +402,7 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
       }
 
       if (!res.body || typeof res.body.getReader !== 'function') {
-        clearTimer()
+        clearWatchdog()
         if (!stopped) options.onError('当前浏览器不支持实时视频流读取，请切换抓拍模式')
         return
       }
@@ -295,16 +411,15 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
       const extractor = new MjpegFrameExtractor(boundary)
       reader = res.body.getReader()
       let gotFirstFrame = false
+      lastActivityAt = Date.now()
+      activeTimeoutMs = connectTimeoutMs
+      activeTimeoutReason = '等待摄像头首帧画面超时，请检查摄像头服务或尝试抓拍模式'
 
       while (!stopped) {
-        armTimer(
-          gotFirstFrame ? idleTimeoutMs : connectTimeoutMs,
-          gotFirstFrame ? '摄像头视频流长时间无新画面，连接已断开' : '等待摄像头首帧画面超时，请检查摄像头服务或尝试抓拍模式',
-        )
         const { done, value } = await reader.read()
         if (stopped) break
         if (done) {
-          clearTimer()
+          clearWatchdog()
           if (!stopped) {
             options.onError(gotFirstFrame ? '摄像头视频流已断开' : '摄像头未返回有效视频帧')
           }
@@ -312,16 +427,21 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
         }
         if (!value || value.length === 0) continue
 
+        lastActivityAt = Date.now()
         const frames = extractor.push(value)
         if (frames.length > 0) {
           // Always render the latest complete frame in this chunk to avoid frame lag.
           const latest = frames[frames.length - 1]
-          gotFirstFrame = true
+          if (!gotFirstFrame) {
+            gotFirstFrame = true
+            activeTimeoutMs = idleTimeoutMs
+            activeTimeoutReason = '摄像头视频流长时间无新画面，连接已断开'
+          }
           options.onFrame(new Blob([latest.data as BlobPart], { type: latest.contentType }))
         }
       }
     } catch (err: any) {
-      clearTimer()
+      clearWatchdog()
       if (stopped) return
       if (timedOutReason) {
         options.onError(timedOutReason)
@@ -330,7 +450,7 @@ export function startMjpegStream(url: string, options: MjpegStreamOptions): Mjpe
       if (err?.name === 'AbortError') return
       options.onError(err?.message || '无法读取实时视频流，请检查摄像头服务或尝试抓拍模式')
     } finally {
-      clearTimer()
+      clearWatchdog()
       if (reader) {
         const activeReader = reader
         reader = null

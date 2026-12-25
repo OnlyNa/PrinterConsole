@@ -786,7 +786,7 @@ func (m *Manager) RunWithInput(ctx context.Context, dev *device.Device, cmd stri
 
 type lineWriter struct {
 	buf     bytes.Buffer
-	partial string
+	partial []byte
 	onLine  func(string)
 }
 
@@ -795,14 +795,15 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	if w.onLine == nil {
 		return len(p), nil
 	}
-	w.partial += string(p)
+	w.partial = append(w.partial, p...)
 	for {
-		idx := strings.IndexByte(w.partial, '\n')
+		idx := bytes.IndexByte(w.partial, '\n')
 		if idx < 0 {
 			break
 		}
-		line := strings.TrimSpace(w.partial[:idx])
-		w.partial = w.partial[idx+1:]
+		line := strings.TrimSpace(string(w.partial[:idx]))
+		remaining := w.partial[idx+1:]
+		w.partial = append(w.partial[:0], remaining...)
 		if line != "" {
 			w.onLine(line)
 		}

@@ -94,6 +94,7 @@ type HandshakeObserver struct {
 	buf           []byte
 	serverBytes   int
 	done          bool
+	closed        bool
 	doneAtomic    atomic.Bool
 	secTypeNotify chan byte
 }
@@ -104,13 +105,27 @@ func NewHandshakeObserver() *HandshakeObserver {
 	}
 }
 
+// Close unblocks any RFB 3.3 client goroutine waiting for the server security
+// type if the upstream VNC socket disconnects before completing the handshake.
+func (h *HandshakeObserver) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	h.closed = true
+	h.done = true
+	h.doneAtomic.Store(true)
+	close(h.secTypeNotify)
+}
+
 func (h *HandshakeObserver) ObserveServerBytes(p []byte) {
 	if h.doneAtomic.Load() {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.done {
+	if h.done || h.closed {
 		return
 	}
 	h.buf = append(h.buf, p...)
@@ -271,7 +286,10 @@ func ForwardClientRFB(
 	// 2. Security handshake
 	if verStr == "RFB 003.003\n" {
 		// In RFB 3.3, server dictates security type; read it from observer if needed.
-		sec := <-hsObs.secTypeNotify
+		sec, ok := <-hsObs.secTypeNotify
+		if !ok {
+			return io.EOF
+		}
 		if sec == 2 { // VNC Auth: 16-byte challenge response from client
 			var resp [16]byte
 			if _, err := io.ReadFull(r, resp[:]); err != nil {

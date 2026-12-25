@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"printer-console/internal/device"
@@ -158,16 +159,40 @@ func probeBaseURL(ctx context.Context, client *http.Client, baseURL, probedIP st
 	out.KlippyState = strings.TrimSpace(serverInfo.Result.KlippyState)
 	out.UUID = strings.TrimSpace(serverInfo.Result.InstanceUUID)
 
-	// Best-effort query for system_info (MAC / hostname), firmware_version, and instance_uuid if missing.
+	// Best-effort parallel queries for system_info (MAC / hostname), firmware_version, and instance_uuid if missing.
+	var (
+		wg        sync.WaitGroup
+		fetchedID string
+		fwVer     string
+		mac       string
+		allMACs   []string
+		host      string
+	)
 	if out.UUID == "" {
-		if uuid := fetchMoonrakerUUID(ctx, client, baseURL); uuid != "" {
-			out.UUID = uuid
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fetchedID = fetchMoonrakerUUID(ctx, client, baseURL)
+		}()
 	}
-	if fwVer := fetchMoonrakerDatabaseString(ctx, client, baseURL, "fibretouch", "firmware_version"); fwVer != "" {
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		fwVer = fetchMoonrakerDatabaseString(ctx, client, baseURL, "fibretouch", "firmware_version")
+	}()
+	go func() {
+		defer wg.Done()
+		mac, allMACs, host = fetchSystemInfo(ctx, client, baseURL, probedIP)
+	}()
+	wg.Wait()
+
+	if out.UUID == "" && fetchedID != "" {
+		out.UUID = fetchedID
+	}
+	if fwVer != "" {
 		out.FirmwareVersion = fwVer
 	}
-	if mac, allMACs, host := fetchSystemInfo(ctx, client, baseURL, probedIP); mac != "" || len(allMACs) > 0 || host != "" {
+	if mac != "" || len(allMACs) > 0 || host != "" {
 		out.MACAddress = mac
 		out.AllMACs = allMACs
 		out.Hostname = host
@@ -679,11 +704,32 @@ func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (Mo
 	}
 
 	activeTargets := []string{activeBase}
-	helpMap := map[string]string{}
-	var helpResp struct {
-		Result map[string]string `json:"result"`
-	}
-	if _, helpErr := doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/gcode/help", nil, &helpResp); helpErr == nil {
+	var (
+		helpResp struct {
+			Result map[string]string `json:"result"`
+		}
+		helpErr  error
+		objsResp struct {
+			Result struct {
+				Objects []string `json:"objects"`
+			} `json:"result"`
+		}
+		objErr error
+		wg     sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, helpErr = doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/gcode/help", nil, &helpResp)
+	}()
+	go func() {
+		defer wg.Done()
+		_, objErr = doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/objects/list", nil, &objsResp)
+	}()
+	wg.Wait()
+
+	helpMap := make(map[string]string, len(helpResp.Result))
+	if helpErr == nil {
 		for k, v := range helpResp.Result {
 			name := strings.TrimSpace(k)
 			if name == "" {
@@ -694,18 +740,15 @@ func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (Mo
 	}
 
 	macroSet := map[string]struct{}{}
-	var objsResp struct {
-		Result struct {
-			Objects []string `json:"objects"`
-		} `json:"result"`
-	}
-	if _, objErr := doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/objects/list", nil, &objsResp); objErr == nil {
+	macroLowerSet := map[string]struct{}{}
+	if objErr == nil {
 		for _, obj := range objsResp.Result.Objects {
 			const prefix = "gcode_macro "
 			if len(obj) > len(prefix) && strings.EqualFold(obj[:len(prefix)], prefix) {
 				macroName := strings.TrimSpace(obj[len(prefix):])
 				if macroName != "" {
 					macroSet[macroName] = struct{}{}
+					macroLowerSet[strings.ToLower(macroName)] = struct{}{}
 					if _, exists := helpMap[macroName]; !exists {
 						helpMap[macroName] = ""
 					}
@@ -725,16 +768,9 @@ func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (Mo
 	}
 	sort.Strings(cmdNames)
 
+	out.Commands = make([]MoonrakerGcodeCommand, 0, len(cmdNames))
 	for _, name := range cmdNames {
-		_, isMacro := macroSet[name]
-		if !isMacro {
-			for m := range macroSet {
-				if strings.EqualFold(m, name) {
-					isMacro = true
-					break
-				}
-			}
-		}
+		_, isMacro := macroLowerSet[strings.ToLower(name)]
 		out.Commands = append(out.Commands, MoonrakerGcodeCommand{
 			Name:    name,
 			Help:    helpMap[name],

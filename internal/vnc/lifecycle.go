@@ -272,6 +272,11 @@ echo "$XPID" > %s
 			return info, ctx.Err()
 		case <-time.After(400 * time.Millisecond):
 		}
+		// Probe lightweight RFB banner over SSH Direct TCP/IP before spawning a
+		// full remote shell ProbeStatus on the embedded printer host.
+		if _, rfbErr := m.ProbeRFB(ctx, dev); rfbErr != nil {
+			continue
+		}
 		cur, probeErr := m.ProbeStatus(ctx, dev)
 		if probeErr == nil && cur.Listening && cur.ListenScope == "loopback" && cur.RFBHandshake {
 			return cur, nil

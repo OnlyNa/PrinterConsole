@@ -194,6 +194,41 @@ describe('console store', () => {
     }
   })
 
+  it('pauses hidden overview preview streams after staying away on another nav tab and resumes on return', async () => {
+    vi.useFakeTimers()
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    vi.spyOn(store, 'refreshDevices').mockResolvedValue()
+    vi.spyOn(store, 'startEvents').mockImplementation(() => {})
+    store.devices = [makeView('dev-1', 'SK3-01')]
+    store.desiredStreams = { 'dev-1': true }
+    const host = document.createElement('div')
+    const app = createApp(App).use(pinia)
+    app.mount(host)
+    try {
+      await nextTick()
+      expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(1)
+
+      // Immediately after switching to devices, preview stays warm briefly.
+      store.nav = 'devices'
+      await nextTick()
+      expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(1)
+
+      // After staying away past the grace period, background VNC streams pause.
+      vi.advanceTimersByTime(21_000)
+      await nextTick()
+      expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(0)
+
+      // Returning to overview resumes immediately.
+      store.nav = 'overview'
+      await nextTick()
+      expect(host.querySelectorAll('.overview-wrap .vnc-stage')).toHaveLength(1)
+    } finally {
+      app.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('tracks unmanaged discovered devices and offline counts', () => {
     const store = useConsoleStore()
     const v1 = makeView('dev-1', 'SK3-1')

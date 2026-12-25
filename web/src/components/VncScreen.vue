@@ -5,7 +5,7 @@ export const RECONNECT_TIER_LONG_SEC = 60
 </script>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import RFB from '@novnc/novnc'
 import { vncWsUrl } from '../api/client'
 import type { ReconnectMeta } from '../types'
@@ -48,6 +48,8 @@ const spacePressed = ref(false)
 let rfb: RFB | null = null
 let stageResizeObserver: ResizeObserver | null = null
 let panCleanup: (() => void) | null = null
+let keyListenersAttached = false
+const tracksZoom = Boolean(getCurrentInstance()?.vnode.props?.onZoomChange)
 let reconnectTimer: number | null = null
 let metaTickTimer: number | null = null
 let reconnectAttempt = 0
@@ -380,6 +382,19 @@ function onKeyUp(ev: KeyboardEvent) {
   if (ev.code === 'Space') spacePressed.value = false
 }
 
+function syncPanKeyListeners(enable: boolean) {
+  if (enable && !keyListenersAttached) {
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    keyListenersAttached = true
+  } else if (!enable && keyListenersAttached) {
+    window.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('keyup', onKeyUp)
+    keyListenersAttached = false
+    spacePressed.value = false
+  }
+}
+
 defineExpose({ connectNow, stopRetry, disconnect, capturePngDataUrl, blurInput, getMetrics, resetPan })
 
 watch(
@@ -417,8 +432,11 @@ watch(
   () => props.scaleViewport,
   (val) => {
     if (rfb) rfb.scaleViewport = val
+    syncPanKeyListeners(!val)
     if (val) resetPan()
-    window.setTimeout(updateZoomPercent, 20)
+    if (tracksZoom) {
+      window.setTimeout(updateZoomPercent, 20)
+    }
   },
 )
 
@@ -433,9 +451,8 @@ watch(
 )
 
 onMounted(() => {
-  window.addEventListener('keydown', onKeyDown)
-  window.addEventListener('keyup', onKeyUp)
-  if (typeof ResizeObserver !== 'undefined' && stageRef.value) {
+  syncPanKeyListeners(!props.scaleViewport)
+  if (tracksZoom && typeof ResizeObserver !== 'undefined' && stageRef.value) {
     stageResizeObserver = new ResizeObserver(() => updateZoomPercent())
     stageResizeObserver.observe(stageRef.value)
   }
@@ -448,8 +465,7 @@ onBeforeUnmount(() => {
   panCleanup?.()
   stageResizeObserver?.disconnect()
   stageResizeObserver = null
-  window.removeEventListener('keydown', onKeyDown)
-  window.removeEventListener('keyup', onKeyUp)
+  syncPanKeyListeners(false)
   disconnect()
 })
 </script>

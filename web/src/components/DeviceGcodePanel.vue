@@ -29,6 +29,12 @@ interface AutocompleteCandidate {
 
 const MAX_HISTORY = 100
 const STORE_POLL_INTERVAL_MS = 2500
+const timeFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+})
 
 const props = defineProps<{
   devView: DeviceView
@@ -85,6 +91,7 @@ const showEmergencyModal = ref(false)
 const emergencyStopping = ref(false)
 
 let pollTimer: number | null = null
+let pollingStore = false
 let noticeSeq = 0
 
 const isPrinting = computed(() => {
@@ -299,8 +306,7 @@ function pushHistory(script: string) {
 
 function formatTime(unixSec: number): string {
   if (!unixSec || !Number.isFinite(unixSec)) return '--:--:--'
-  const d = new Date(unixSec * 1000)
-  return d.toLocaleTimeString([], { hour12: false })
+  return timeFormatter.format(unixSec * 1000)
 }
 
 function scrollToBottom(force = false) {
@@ -357,7 +363,8 @@ async function loadConsole(silent = false) {
 
 async function pollStore() {
   const id = props.devView.device.id
-  if (document.hidden || !consoleState.value?.reachable) return
+  if (pollingStore || document.hidden || !consoleState.value?.reachable) return
+  pollingStore = true
   try {
     const res = await api.getGcodeStore(id, 120)
     if (props.devView.device.id !== id) return
@@ -379,6 +386,8 @@ async function pollStore() {
     scrollToBottom()
   } catch {
     // Ignore transient polling errors; explicit actions or manual refresh surface details.
+  } finally {
+    pollingStore = false
   }
 }
 

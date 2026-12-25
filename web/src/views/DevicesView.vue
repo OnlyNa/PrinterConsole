@@ -166,15 +166,20 @@ async function applyBatchRename() {
   let ok = 0
   let fail = 0
   try {
-    for (const item of renamePreviewList.value) {
-      if (!item.newName) continue
-      try {
-        await store.renameDevice(item.id, item.newName)
-        ok++
-      } catch {
-        fail++
+    const items = renamePreviewList.value.filter((item) => Boolean(item.newName))
+    let cursor = 0
+    const workers = Array.from({ length: Math.min(4, items.length) }, async () => {
+      while (cursor < items.length) {
+        const item = items[cursor++]
+        try {
+          await store.renameDevice(item.id, item.newName)
+          ok++
+        } catch {
+          fail++
+        }
       }
-    }
+    })
+    await Promise.all(workers)
     if (fail > 0) {
       message.warning(`批量重命名完成：成功 ${ok} 台，失败 ${fail} 台`)
     } else {

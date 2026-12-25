@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NDropdown, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
-import DeviceCameraPanel from '../components/DeviceCameraPanel.vue'
-import DeviceGcodePanel from '../components/DeviceGcodePanel.vue'
-import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import VncScreen from '../components/VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
 import { formatPrintJobSummary } from '../utils/statusMeta'
 import type { ReconnectMeta } from '../types'
+
+const DeviceCameraPanel = defineAsyncComponent(() => import('../components/DeviceCameraPanel.vue'))
+const DeviceGcodePanel = defineAsyncComponent(() => import('../components/DeviceGcodePanel.vue'))
+const DeviceTerminalPanel = defineAsyncComponent(() => import('../components/DeviceTerminalPanel.vue'))
 
 const store = useConsoleStore()
 const message = useMessage()

@@ -8,6 +8,15 @@ import type { AuditRecord } from '../types'
 
 const store = useConsoleStore()
 const message = useMessage()
+const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+})
 
 const logs = ref<AuditRecord[]>([])
 const total = ref(0)
@@ -162,7 +171,10 @@ const columns: DataTableColumns<AuditRecord> = [
     title: '时间',
     key: 'timestamp',
     width: 168,
-    render: (r) => new Date(r.timestamp).toLocaleString(),
+    render: (r) => {
+      const ts = Date.parse(r.timestamp)
+      return Number.isNaN(ts) ? r.timestamp : dateTimeFormatter.format(ts)
+    },
   },
   {
     title: '来源',

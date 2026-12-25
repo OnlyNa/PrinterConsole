@@ -40,7 +40,42 @@ type DeviceCamerasState struct {
 	Cameras      []DeviceCamera `json:"cameras"`
 }
 
-func (s *Service) resolveDeviceWebcams(ctx context.Context, dev *device.Device) (string, []discovery.MoonrakerWebcam, error) {
+const cameraMetadataCacheTTL = 45 * time.Second
+
+type cachedDeviceWebcams struct {
+	activeBase string
+	host       string
+	port       int
+	httpsPort  int
+	prefix     string
+	cameras    []discovery.MoonrakerWebcam
+	expiresAt  time.Time
+}
+
+func (s *Service) invalidateCameraCache(deviceID string) {
+	if s == nil {
+		return
+	}
+	s.cameraCacheMu.Lock()
+	delete(s.cameraCache, deviceID)
+	s.cameraCacheMu.Unlock()
+}
+
+func (s *Service) resolveDeviceWebcams(ctx context.Context, dev *device.Device, useCache bool) (string, []discovery.MoonrakerWebcam, error) {
+	if useCache && s != nil && dev != nil {
+		now := time.Now()
+		s.cameraCacheMu.RLock()
+		entry, ok := s.cameraCache[dev.ID]
+		s.cameraCacheMu.RUnlock()
+		if ok && now.Before(entry.expiresAt) &&
+			entry.host == dev.Host &&
+			entry.port == dev.MoonrakerPort &&
+			entry.httpsPort == dev.MoonrakerHTTPSPort &&
+			entry.prefix == dev.MoonrakerRoutePrefix {
+			return entry.activeBase, append([]discovery.MoonrakerWebcam(nil), entry.cameras...), nil
+		}
+	}
+
 	baseURLs := moonrakerURLsForDevice(dev)
 	activeBase, cams, err := discovery.FetchMoonrakerWebcams(ctx, baseURLs)
 	if err != nil {
@@ -50,6 +85,22 @@ func (s *Service) resolveDeviceWebcams(ctx context.Context, dev *device.Device) 
 		if fallback := discovery.ProbeDefaultWebcamSnapshot(ctx, dev.Host); fallback != nil {
 			cams = append(cams, *fallback)
 		}
+	}
+	if s != nil && dev != nil {
+		s.cameraCacheMu.Lock()
+		if s.cameraCache == nil {
+			s.cameraCache = make(map[string]cachedDeviceWebcams)
+		}
+		s.cameraCache[dev.ID] = cachedDeviceWebcams{
+			activeBase: activeBase,
+			host:       dev.Host,
+			port:       dev.MoonrakerPort,
+			httpsPort:  dev.MoonrakerHTTPSPort,
+			prefix:     dev.MoonrakerRoutePrefix,
+			cameras:    append([]discovery.MoonrakerWebcam(nil), cams...),
+			expiresAt:  time.Now().Add(cameraMetadataCacheTTL),
+		}
+		s.cameraCacheMu.Unlock()
 	}
 	return activeBase, cams, nil
 }
@@ -68,7 +119,7 @@ func (s *Service) GetDeviceCameras(ctx context.Context, deviceID string) (Device
 		state.Endpoint = baseURLs[0]
 	}
 
-	activeBase, cams, err := s.resolveDeviceWebcams(ctx, dev)
+	activeBase, cams, err := s.resolveDeviceWebcams(ctx, dev, false)
 	if activeBase != "" {
 		state.Endpoint = activeBase
 	}
@@ -142,48 +193,58 @@ func (s *Service) OpenCameraStream(ctx context.Context, deviceID, camID string) 
 	if err != nil {
 		return nil, err
 	}
-	activeBase, cams, err := s.resolveDeviceWebcams(ctx, dev)
-	if err != nil {
-		return nil, err
-	}
-	cam, ok := selectCameraByID(cams, camID)
-	if !ok {
-		return nil, fmt.Errorf("camera %q not found", camID)
-	}
-	candidates := discovery.ResolveDeviceCameraURLs(dev, activeBase, cam.StreamURL)
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("camera %q has no valid stream url", cam.Name)
-	}
 
-	client := discovery.NewCameraStreamClient()
-	var lastErr error
-	for _, targetURL := range candidates {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	tryOpen := func(useCache bool) (*http.Response, error) {
+		activeBase, cams, err := s.resolveDeviceWebcams(ctx, dev, useCache)
 		if err != nil {
-			lastErr = err
-			continue
+			return nil, err
 		}
-		resp, err := client.Do(req)
-		if err != nil {
+		cam, ok := selectCameraByID(cams, camID)
+		if !ok {
+			return nil, fmt.Errorf("camera %q not found", camID)
+		}
+		candidates := discovery.ResolveDeviceCameraURLs(dev, activeBase, cam.StreamURL)
+		if len(candidates) == 0 {
+			return nil, fmt.Errorf("camera %q has no valid stream url", cam.Name)
+		}
+
+		client := discovery.NewCameraStreamClient()
+		var lastErr error
+		for _, targetURL := range candidates {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			lastErr = err
-			continue
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				lastErr = err
+				continue
+			}
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return resp, nil
+			}
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("upstream camera stream HTTP %d", resp.StatusCode)
 		}
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return resp, nil
+		if lastErr == nil {
+			lastErr = fmt.Errorf("camera stream unreachable")
 		}
-		_ = resp.Body.Close()
-		lastErr = fmt.Errorf("upstream camera stream HTTP %d", resp.StatusCode)
+		return nil, lastErr
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("camera stream unreachable")
+
+	resp, err := tryOpen(true)
+	if err == nil || ctx.Err() != nil {
+		return resp, err
 	}
-	return nil, lastErr
+	s.invalidateCameraCache(dev.ID)
+	return tryOpen(false)
 }
 
 // FetchCameraSnapshot fetches a single JPEG/PNG frame from the device's camera.
@@ -192,59 +253,69 @@ func (s *Service) FetchCameraSnapshot(ctx context.Context, deviceID, camID strin
 	if err != nil {
 		return nil, "", err
 	}
-	activeBase, cams, err := s.resolveDeviceWebcams(ctx, dev)
-	if err != nil {
-		return nil, "", err
-	}
-	cam, ok := selectCameraByID(cams, camID)
-	if !ok {
-		return nil, "", fmt.Errorf("camera %q not found", camID)
-	}
-	candidates := discovery.ResolveDeviceCameraURLs(dev, activeBase, cam.SnapshotURL)
-	if len(candidates) == 0 {
-		return nil, "", fmt.Errorf("camera %q has no valid snapshot url", cam.Name)
-	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	client := discovery.NewCameraSnapshotClient(5 * time.Second)
+	tryFetch := func(useCache bool) ([]byte, string, error) {
+		activeBase, cams, err := s.resolveDeviceWebcams(ctx, dev, useCache)
+		if err != nil {
+			return nil, "", err
+		}
+		cam, ok := selectCameraByID(cams, camID)
+		if !ok {
+			return nil, "", fmt.Errorf("camera %q not found", camID)
+		}
+		candidates := discovery.ResolveDeviceCameraURLs(dev, activeBase, cam.SnapshotURL)
+		if len(candidates) == 0 {
+			return nil, "", fmt.Errorf("camera %q has no valid snapshot url", cam.Name)
+		}
 
-	var lastErr error
-	for _, targetURL := range candidates {
-		if reqCtx.Err() != nil {
-			return nil, "", reqCtx.Err()
-		}
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		resp, err := client.Do(req)
-		if err != nil {
+		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		client := discovery.NewCameraSnapshotClient(5 * time.Second)
+
+		var lastErr error
+		for _, targetURL := range candidates {
 			if reqCtx.Err() != nil {
 				return nil, "", reqCtx.Err()
 			}
-			lastErr = err
-			continue
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				if reqCtx.Err() != nil {
+					return nil, "", reqCtx.Err()
+				}
+				lastErr = err
+				continue
+			}
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+			ct := resp.Header.Get("Content-Type")
+			_ = resp.Body.Close()
+			if readErr != nil {
+				lastErr = readErr
+				continue
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				lastErr = fmt.Errorf("upstream snapshot HTTP %d", resp.StatusCode)
+				continue
+			}
+			if ct == "" {
+				ct = "image/jpeg"
+			}
+			return data, ct, nil
 		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
-		ct := resp.Header.Get("Content-Type")
-		_ = resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
-			continue
+		if lastErr == nil {
+			lastErr = fmt.Errorf("camera snapshot unreachable")
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("upstream snapshot HTTP %d", resp.StatusCode)
-			continue
-		}
-		if ct == "" {
-			ct = "image/jpeg"
-		}
-		return data, ct, nil
+		return nil, "", lastErr
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("camera snapshot unreachable")
+
+	data, ct, err := tryFetch(true)
+	if err == nil || ctx.Err() != nil {
+		return data, ct, err
 	}
-	return nil, "", lastErr
+	s.invalidateCameraCache(dev.ID)
+	return tryFetch(false)
 }

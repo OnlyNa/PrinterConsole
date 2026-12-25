@@ -121,6 +121,13 @@ func (h *Hub) DeleteDevice(deviceID string) {
 }
 
 func (h *Hub) Broadcast(ev Event) {
+	h.mu.RLock()
+	if len(h.subs) == 0 {
+		h.mu.RUnlock()
+		return
+	}
+	h.mu.RUnlock()
+
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}

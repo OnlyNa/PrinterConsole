@@ -2,6 +2,7 @@ package rfb
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -214,5 +215,175 @@ func TestRFBClientScreenshotAndInputValidation(t *testing.T) {
 	shot2, changed, err := mgr.WaitForScreenChange(ctx, "dev-1", shot.FrameID, time.Second)
 	if err != nil || !changed || shot2.FrameID == shot.FrameID {
 		t.Fatalf("expected screen change detection: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestRFBClientZlibAndCopyRectEncodings(t *testing.T) {
+	c1, c2 := net.Pipe()
+
+	var frameMu sync.Mutex
+	frameStep := 0
+
+	go func() {
+		defer c2.Close()
+		_, _ = c2.Write([]byte("RFB 003.008\n"))
+		var cliVer [12]byte
+		if _, err := io.ReadFull(c2, cliVer[:]); err != nil {
+			return
+		}
+		_, _ = c2.Write([]byte{1, 1})
+		var chosenSec [1]byte
+		if _, err := io.ReadFull(c2, chosenSec[:]); err != nil {
+			return
+		}
+		_, _ = c2.Write([]byte{0, 0, 0, 0})
+		var shared [1]byte
+		if _, err := io.ReadFull(c2, shared[:]); err != nil {
+			return
+		}
+		var initBuf bytes.Buffer
+		_ = binary.Write(&initBuf, binary.BigEndian, uint16(32))
+		_ = binary.Write(&initBuf, binary.BigEndian, uint16(24))
+		initBuf.Write([]byte{32, 24, 0, 1})
+		_ = binary.Write(&initBuf, binary.BigEndian, uint16(255))
+		_ = binary.Write(&initBuf, binary.BigEndian, uint16(255))
+		_ = binary.Write(&initBuf, binary.BigEndian, uint16(255))
+		initBuf.Write([]byte{0, 8, 16, 0, 0, 0})
+		name := []byte("Zlib-Mock")
+		_ = binary.Write(&initBuf, binary.BigEndian, uint32(len(name)))
+		initBuf.Write(name)
+		_, _ = c2.Write(initBuf.Bytes())
+
+		var zBuf bytes.Buffer
+		zw := zlib.NewWriter(&zBuf)
+
+		writeZlibRect := func(x, y, w, h uint16, rgb [3]byte) {
+			pixels := make([]byte, int(w)*int(h)*4)
+			for i := 0; i < int(w)*int(h); i++ {
+				pixels[i*4+0] = rgb[0]
+				pixels[i*4+1] = rgb[1]
+				pixels[i*4+2] = rgb[2]
+				pixels[i*4+3] = 0
+			}
+			zBuf.Reset()
+			_, _ = zw.Write(pixels)
+			_ = zw.Flush()
+			comp := zBuf.Bytes()
+
+			var hdr bytes.Buffer
+			hdr.Write([]byte{0, 0})
+			_ = binary.Write(&hdr, binary.BigEndian, uint16(1))
+			_ = binary.Write(&hdr, binary.BigEndian, x)
+			_ = binary.Write(&hdr, binary.BigEndian, y)
+			_ = binary.Write(&hdr, binary.BigEndian, w)
+			_ = binary.Write(&hdr, binary.BigEndian, h)
+			_ = binary.Write(&hdr, binary.BigEndian, int32(encodingZlib))
+			_ = binary.Write(&hdr, binary.BigEndian, uint32(len(comp)))
+			_, _ = c2.Write(hdr.Bytes())
+			_, _ = c2.Write(comp)
+		}
+
+		writeCopyRect := func(dstX, dstY, w, h, srcX, srcY uint16) {
+			var hdr bytes.Buffer
+			hdr.Write([]byte{0, 0})
+			_ = binary.Write(&hdr, binary.BigEndian, uint16(1))
+			_ = binary.Write(&hdr, binary.BigEndian, dstX)
+			_ = binary.Write(&hdr, binary.BigEndian, dstY)
+			_ = binary.Write(&hdr, binary.BigEndian, w)
+			_ = binary.Write(&hdr, binary.BigEndian, h)
+			_ = binary.Write(&hdr, binary.BigEndian, int32(encodingCopyRect))
+			_ = binary.Write(&hdr, binary.BigEndian, srcX)
+			_ = binary.Write(&hdr, binary.BigEndian, srcY)
+			_, _ = c2.Write(hdr.Bytes())
+		}
+
+		var msgType [1]byte
+		for {
+			if _, err := io.ReadFull(c2, msgType[:]); err != nil {
+				return
+			}
+			switch msgType[0] {
+			case 0:
+				var rest [19]byte
+				if _, err := io.ReadFull(c2, rest[:]); err != nil {
+					return
+				}
+			case 2:
+				var hdr [3]byte
+				if _, err := io.ReadFull(c2, hdr[:]); err != nil {
+					return
+				}
+				n := int(binary.BigEndian.Uint16(hdr[1:3]))
+				rest := make([]byte, 4*n)
+				if _, err := io.ReadFull(c2, rest); err != nil {
+					return
+				}
+			case 3:
+				var rest [9]byte
+				if _, err := io.ReadFull(c2, rest[:]); err != nil {
+					return
+				}
+				frameMu.Lock()
+				step := frameStep
+				frameStep++
+				frameMu.Unlock()
+				switch step {
+				case 0:
+					// Full frame via Zlib: blue background
+					writeZlibRect(0, 0, 32, 24, [3]byte{20, 40, 220})
+				case 1:
+					// Persistent Zlib stream second rectangle: red patch at (0,0,8,8)
+					writeZlibRect(0, 0, 8, 8, [3]byte{240, 30, 30})
+				default:
+					// CopyRect copies the red patch from (0,0) to (16,12)
+					writeCopyRect(16, 12, 8, 8, 0, 0)
+				}
+			}
+		}
+	}()
+
+	mgr := NewManager(func(ctx context.Context, deviceID string) (net.Conn, string, error) {
+		return c1, "", nil
+	}, 30*time.Second)
+	defer mgr.Close()
+
+	ctx := context.Background()
+	shot1, err := mgr.CaptureScreenshot(ctx, "dev-z", "png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img1, err := png.Decode(bytes.NewReader(shot1.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ := img1.At(4, 4).RGBA()
+	if uint8(r>>8) != 20 || uint8(g>>8) != 40 || uint8(b>>8) != 220 {
+		t.Fatalf("frame 1 zlib pixel mismatch: (%d,%d,%d)", uint8(r>>8), uint8(g>>8), uint8(b>>8))
+	}
+
+	shot2, err := mgr.CaptureScreenshot(ctx, "dev-z", "png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img2, err := png.Decode(bytes.NewReader(shot2.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ = img2.At(4, 4).RGBA()
+	if uint8(r>>8) != 240 || uint8(g>>8) != 30 || uint8(b>>8) != 30 {
+		t.Fatalf("frame 2 persistent zlib pixel mismatch: (%d,%d,%d)", uint8(r>>8), uint8(g>>8), uint8(b>>8))
+	}
+
+	shot3, err := mgr.CaptureScreenshot(ctx, "dev-z", "png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img3, err := png.Decode(bytes.NewReader(shot3.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ = img3.At(18, 14).RGBA()
+	if uint8(r>>8) != 240 || uint8(g>>8) != 30 || uint8(b>>8) != 30 {
+		t.Fatalf("frame 3 copyrect pixel mismatch: (%d,%d,%d)", uint8(r>>8), uint8(g>>8), uint8(b>>8))
 	}
 }

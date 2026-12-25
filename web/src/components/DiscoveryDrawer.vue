@@ -18,18 +18,72 @@ const batchProgress = ref({ done: 0, total: 0, succeeded: 0 })
 const batchFailedItems = ref<{ id: string; label: string; reason: string }[]>([])
 const batchSummary = ref<{ type: 'success' | 'warning'; text: string } | null>(null)
 
-function findMatchingDevices(rec: DiscoveredDeviceRecord): DeviceView[] {
-  const mac = (rec.mac_address || '').toLowerCase().trim()
-  const ip = (rec.primary_ip || '').trim()
-  return store.devices.filter((v) => {
+const managedIndex = computed(() => {
+  const byMac = new Map<string, DeviceView[]>()
+  const byIp = new Map<string, DeviceView[]>()
+  for (const v of store.devices) {
     const d = v.device
-    const devMacs = [d.mac_address, ...(d.known_macs || [])]
-      .filter(Boolean)
-      .map((m) => m!.toLowerCase().trim())
-    const macMatch = Boolean(mac && devMacs.includes(mac))
-    const ipMatch = Boolean(ip && (d.host === ip || (d.known_ips || []).includes(ip)))
-    return macMatch || ipMatch
-  })
+    const macs = new Set<string>()
+    if (d.mac_address) macs.add(d.mac_address.toLowerCase().trim())
+    for (const m of d.known_macs || []) {
+      const norm = m?.toLowerCase().trim()
+      if (norm) macs.add(norm)
+    }
+    for (const m of macs) {
+      const arr = byMac.get(m)
+      if (arr) arr.push(v)
+      else byMac.set(m, [v])
+    }
+    const ips = new Set<string>()
+    if (d.host) ips.add(d.host.trim())
+    for (const ip of d.known_ips || []) {
+      const norm = ip?.trim()
+      if (norm) ips.add(norm)
+    }
+    for (const ip of ips) {
+      const arr = byIp.get(ip)
+      if (arr) arr.push(v)
+      else byIp.set(ip, [v])
+    }
+  }
+  return { byMac, byIp }
+})
+
+const matchedDevicesById = computed(() => {
+  const { byMac, byIp } = managedIndex.value
+  const map = new Map<string, DeviceView[]>()
+  for (const rec of visibleItems.value) {
+    const mac = (rec.mac_address || '').toLowerCase().trim()
+    const ip = (rec.primary_ip || '').trim()
+    const macHits = mac ? byMac.get(mac) : undefined
+    const ipHits = ip ? byIp.get(ip) : undefined
+    if (!macHits && !ipHits) {
+      map.set(rec.discovery_id, [])
+      continue
+    }
+    if (macHits && !ipHits) {
+      map.set(rec.discovery_id, macHits)
+      continue
+    }
+    if (!macHits && ipHits) {
+      map.set(rec.discovery_id, ipHits)
+      continue
+    }
+    const merged: DeviceView[] = [...macHits!]
+    const seen = new Set(merged.map((v) => v.device.id))
+    for (const v of ipHits!) {
+      if (!seen.has(v.device.id)) {
+        seen.add(v.device.id)
+        merged.push(v)
+      }
+    }
+    map.set(rec.discovery_id, merged)
+  }
+  return map
+})
+
+function findMatchingDevices(rec: DiscoveredDeviceRecord): DeviceView[] {
+  return matchedDevicesById.value.get(rec.discovery_id) ?? []
 }
 
 function isBlockedRecord(rec: DiscoveredDeviceRecord): boolean {
@@ -117,27 +171,34 @@ async function runBatchImport(targetIds: string[]) {
   batchProgress.value = { done: 0, total: targetIds.length, succeeded: 0 }
 
   let succeeded = 0
+  let doneCount = 0
   const failures: { id: string; label: string; reason: string }[] = []
 
   try {
-    for (const id of targetIds) {
-      const rec = store.discoveredDevices.find((d) => d.discovery_id === id)
-      const label = rec ? `${rec.service_name || rec.hostname || id} (${rec.primary_ip})` : id
-      try {
-        await store.authorizeDiscovered(id, undefined, { skipRefresh: true })
-        succeeded++
-        selectedIds.value = selectedIds.value.filter((x) => x !== id)
-      } catch (err: any) {
-        const reason = err?.message || '导入失败'
-        failures.push({ id, label, reason })
-      } finally {
-        batchProgress.value = {
-          done: batchProgress.value.done + 1,
-          total: targetIds.length,
-          succeeded,
+    let cursor = 0
+    const workers = Array.from({ length: Math.min(4, targetIds.length) }, async () => {
+      while (cursor < targetIds.length) {
+        const id = targetIds[cursor++]
+        const rec = store.discoveredDevices.find((d) => d.discovery_id === id)
+        const label = rec ? `${rec.service_name || rec.hostname || id} (${rec.primary_ip})` : id
+        try {
+          await store.authorizeDiscovered(id, undefined, { skipRefresh: true })
+          succeeded++
+          selectedIds.value = selectedIds.value.filter((x) => x !== id)
+        } catch (err: any) {
+          const reason = err?.message || '导入失败'
+          failures.push({ id, label, reason })
+        } finally {
+          doneCount++
+          batchProgress.value = {
+            done: doneCount,
+            total: targetIds.length,
+            succeeded,
+          }
         }
       }
-    }
+    })
+    await Promise.all(workers)
 
     await store.refreshDevices().catch(() => {})
     batchFailedItems.value = failures

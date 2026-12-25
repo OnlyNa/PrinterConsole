@@ -27,11 +27,17 @@ func (m *Manager) spawn(t *Task, i int, slots chan struct{}, secret string, reco
 	ctx, cancel := context.WithCancel(m.ctx)
 	w := &worker{Manager: m, ctx: ctx, t: t, i: i, row: t.Rows[i]}
 	m.active[w.row.ID] = &execution{cancel}
+	m.syncBusyLocked(w.row.ID)
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		defer func() { m.mu.Lock(); delete(m.active, w.row.ID); m.mu.Unlock() }()
+		defer func() {
+			m.mu.Lock()
+			delete(m.active, w.row.ID)
+			m.syncBusyLocked(w.row.ID)
+			m.mu.Unlock()
+		}()
 		if slots != nil {
 			select {
 			case slots <- struct{}{}:
@@ -63,13 +69,14 @@ func (m *Manager) spawn(t *Task, i int, slots chan struct{}, secret string, reco
 func (w *worker) publish(state, message string, progress int) bool {
 	m := w.Manager
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	r := &w.row
 	if state == "install" && r.State == "verify" && w.ctx.Err() != nil {
+		m.mu.Unlock()
 		return false
 	}
 	changed := state != r.State || message != r.Message
 	if !changed && progress == r.Progress && state != "upload" {
+		m.mu.Unlock()
 		return true
 	}
 	if changed {
@@ -89,15 +96,21 @@ func (w *worker) publish(state, message string, progress int) bool {
 		}
 	}
 	w.t.Rows[w.i] = *r
-	m.hub.Broadcast(monitor.Event{Type: "firmware.progress", DeviceID: r.ID, Payload: map[string]any{"task_id": w.t.ID, "row": r}})
+	m.syncBusyLocked(r.ID)
+	rowCopy := *r
+	rowCopy.Logs = slices.Clone(r.Logs)
+	ok := r.State == state
+	m.mu.Unlock()
+
+	m.hub.Broadcast(monitor.Event{Type: "firmware.progress", DeviceID: rowCopy.ID, Payload: map[string]any{"task_id": w.t.ID, "row": &rowCopy}})
 	if changed && state != "upload" {
 		result := "ok"
-		if r.State == "unknown" || r.State == "failed" {
+		if rowCopy.State == "unknown" || rowCopy.State == "failed" {
 			result = "error"
 		}
-		m.audit.Record(context.Background(), storage.AuditRecord{ActorType: "system", DeviceID: r.ID, Action: "firmware." + r.State, ParamsSummary: w.t.ID + " " + r.Message, Result: result})
+		m.audit.Record(context.Background(), storage.AuditRecord{ActorType: "system", DeviceID: rowCopy.ID, Action: "firmware." + rowCopy.State, ParamsSummary: w.t.ID + " " + rowCopy.Message, Result: result})
 	}
-	return r.State == state
+	return ok
 }
 
 func (w *worker) abort(err error) {

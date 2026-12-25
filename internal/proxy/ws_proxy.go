@@ -110,6 +110,7 @@ func BridgeSession(
 	// Server -> Browser: stream RFB bytes transparently with bounded buffer.
 	go func() {
 		defer wg.Done()
+		defer hsObs.Close()
 		buf := make([]byte, 64*1024)
 		for {
 			n, err := vncConn.Read(buf)

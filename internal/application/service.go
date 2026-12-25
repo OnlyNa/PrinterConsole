@@ -98,6 +98,9 @@ type Service struct {
 	mcpMu      sync.RWMutex
 	mcpToken   string
 	mcpRevoked bool
+
+	cameraCacheMu sync.RWMutex
+	cameraCache   map[string]cachedDeviceWebcams
 }
 
 func NewService(
@@ -140,6 +143,7 @@ func NewService(
 		installActive:  make(map[string]bool),
 		autoConnecting: make(map[string]bool),
 		autoConnectSem: make(chan struct{}, 4),
+		cameraCache:    make(map[string]cachedDeviceWebcams),
 	}
 
 	s.control = control.NewManager(cfg.LeaseTTL, auditLogger, func(deviceID string) {
@@ -663,6 +667,7 @@ func (s *Service) UpdateDevice(ctx context.Context, id string, in device.DeviceI
 		}
 	}
 	if connChanged || in.Password != "" || in.ClearCredential {
+		s.invalidateCameraCache(id)
 		s.teardownDeviceConnections(id, "device configuration updated")
 	}
 
@@ -678,6 +683,7 @@ func (s *Service) DeleteDevice(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	s.invalidateCameraCache(id)
 	s.teardownDeviceConnections(id, "device deleted")
 	if existing.CredentialRef != "" && s.secrets != nil {
 		_ = s.secrets.Delete(existing.CredentialRef)
@@ -2018,6 +2024,7 @@ func (s *Service) handleDiscoveredAddressChange(ctx context.Context, devID, oldH
 	}
 
 	// Close stale connections on old IP before switching.
+	s.invalidateCameraCache(devID)
 	s.teardownDeviceConnections(devID, fmt.Sprintf("IP changed %s -> %s", oldHost, newHost))
 
 	dev.KnownIPs, _ = appendUniqueString(dev.KnownIPs, oldHost)

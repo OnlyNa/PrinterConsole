@@ -169,28 +169,13 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	if s.webFS != nil {
-		fileServer := http.FileServer(http.FS(s.webFS))
+		staticSrv := newEmbeddedStaticServer(s.webFS)
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") || r.URL.Path == "/mcp" {
 				s.writeError(w, r, http.StatusNotFound, "not_found", "endpoint not found", nil)
 				return
 			}
-			clean := strings.TrimPrefix(r.URL.Path, "/")
-			if clean == "" {
-				clean = "index.html"
-			}
-			if _, err := fs.Stat(s.webFS, clean); err == nil {
-				fileServer.ServeHTTP(w, r)
-				return
-			}
-			// SPA fallback
-			indexBytes, err := fs.ReadFile(s.webFS, "index.html")
-			if err != nil {
-				http.Error(w, "frontend assets unavailable", http.StatusNotFound)
-				return
-			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(indexBytes)
+			staticSrv.serve(w, r)
 		})
 	}
 

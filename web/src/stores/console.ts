@@ -661,8 +661,31 @@ export const useConsoleStore = defineStore('console', () => {
       try {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'snapshot' && msg.statuses) {
+          const idxById = new Map<string, number>()
+          for (let i = 0; i < devices.value.length; i++) {
+            idxById.set(devices.value[i].device.id, i)
+          }
           for (const st of Object.values(msg.statuses) as DeviceStatus[]) {
-            applyStatus(st)
+            const idx = idxById.get(st.device_id)
+            if (idx !== undefined) {
+              devices.value[idx] = { ...devices.value[idx], status: st }
+              reconcileAutoStream(devices.value[idx])
+              if (st.host_key_challenge) {
+                enqueueHostKeyPrompt(
+                  {
+                    deviceId: st.device_id,
+                    deviceName: devices.value[idx].device.name,
+                    challenge: st.host_key_challenge,
+                  },
+                  false,
+                )
+              } else {
+                resolveHostKeyPrompt(st.device_id)
+              }
+            }
+            if (st.control_mode !== 'WEB_CONTROL' || st.control_lease?.owner_type !== 'web') {
+              delete heldLeases.value[st.device_id]
+            }
           }
         } else if (msg.type === 'firmware.progress' && msg.payload) {
           applyFirmwareProgress(msg.payload.task_id, msg.payload.row)

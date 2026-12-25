@@ -129,10 +129,12 @@ type MoonrakerManager struct {
 	managedOnline  map[string]bool
 	discFails      map[string]int
 
-	browserMu sync.Mutex
-	browser   MDNSBrowser
-	browseCtx context.Context
-	browseCan context.CancelFunc
+	browserMu    sync.Mutex
+	browser      MDNSBrowser
+	browseCtx    context.Context
+	browseCan    context.CancelFunc
+	eventLocksMu sync.Mutex
+	eventLocks   map[string]*sync.Mutex
 
 	rootCtx context.Context
 	rootCan context.CancelFunc
@@ -168,6 +170,7 @@ func NewMoonrakerManager(store *storage.Store, hooks RegistryHooks, log *slog.Lo
 		managedFails:  make(map[string]int),
 		managedOnline: make(map[string]bool),
 		discFails:     make(map[string]int),
+		eventLocks:    make(map[string]*sync.Mutex),
 		browserFactory: func(d time.Duration) MDNSBrowser {
 			return NewRealMDNSBrowser(d)
 		},
@@ -544,6 +547,9 @@ func (m *MoonrakerManager) startBrowser() {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		sem := make(chan struct{}, 8)
+		var eventWG sync.WaitGroup
+		defer eventWG.Wait()
 		for {
 			select {
 			case <-bCtx.Done():
@@ -552,7 +558,20 @@ func (m *MoonrakerManager) startBrowser() {
 				if !ok {
 					return
 				}
-				m.HandleMDNSEvent(bCtx, ev)
+				select {
+				case sem <- struct{}{}:
+				case <-bCtx.Done():
+					return
+				}
+				eventWG.Add(1)
+				go func(e MDNSEvent) {
+					defer eventWG.Done()
+					defer func() { <-sem }()
+					lk := m.mdnsEventLock(e)
+					lk.Lock()
+					defer lk.Unlock()
+					m.HandleMDNSEvent(bCtx, e)
+				}(ev)
 			}
 		}
 	}()
@@ -642,6 +661,29 @@ func (m *MoonrakerManager) checkInterfaceChanges() {
 		m.stopBrowser()
 		m.startBrowser()
 	}
+}
+
+func (m *MoonrakerManager) mdnsEventLock(ev MDNSEvent) *sync.Mutex {
+	port := ev.Port
+	if port <= 0 {
+		port = 7125
+	}
+	key := selectPreferredIP(ev.IPv4s, ev.IPv6s)
+	if key == "" {
+		key = strings.ToLower(ev.ServiceName)
+	}
+	key = fmt.Sprintf("%s:%d", key, port)
+	m.eventLocksMu.Lock()
+	defer m.eventLocksMu.Unlock()
+	if m.eventLocks == nil {
+		m.eventLocks = make(map[string]*sync.Mutex)
+	}
+	lk, ok := m.eventLocks[key]
+	if !ok {
+		lk = &sync.Mutex{}
+		m.eventLocks[key] = lk
+	}
+	return lk
 }
 
 // HandleMDNSEvent processes a single Moonraker mDNS announcement, update, or goodbye.
@@ -1102,6 +1144,8 @@ func (m *MoonrakerManager) runHealthChecks(ctx context.Context) {
 	// 1. Mark stale mDNS entries based on TTL / query interval.
 	m.mu.Lock()
 	var discList []*storage.DiscoveredDeviceRecord
+	var staleUpserts []*storage.DiscoveredDeviceRecord
+	var staleDeviceIDs []string
 	for _, r := range m.records {
 		staleAfter := time.Duration(r.TTL) * time.Second
 		if staleAfter < time.Duration(cfg.QueryIntervalSec*3)*time.Second {
@@ -1111,16 +1155,27 @@ func (m *MoonrakerManager) runHealthChecks(ctx context.Context) {
 			r.DiscoveryState = string(device.DiscoveryStale)
 			if m.store != nil {
 				cp := *r
-				_ = m.store.UpsertDiscoveredDevice(ctx, &cp)
+				cp.IPv4Addresses = append([]string(nil), r.IPv4Addresses...)
+				cp.IPv6Addresses = append([]string(nil), r.IPv6Addresses...)
+				staleUpserts = append(staleUpserts, &cp)
 			}
-			if r.ManagedDeviceID != "" && m.hooks.OnDiscoveryStateChange != nil {
-				m.hooks.OnDiscoveryStateChange(r.ManagedDeviceID, device.DiscoveryStale)
+			if r.ManagedDeviceID != "" {
+				staleDeviceIDs = append(staleDeviceIDs, r.ManagedDeviceID)
 			}
 		}
 		cp := *r
 		discList = append(discList, &cp)
 	}
 	m.mu.Unlock()
+
+	for _, cp := range staleUpserts {
+		_ = m.store.UpsertDiscoveredDevice(ctx, cp)
+	}
+	if m.hooks.OnDiscoveryStateChange != nil {
+		for _, devID := range staleDeviceIDs {
+			m.hooks.OnDiscoveryStateChange(devID, device.DiscoveryStale)
+		}
+	}
 
 	sem := make(chan struct{}, cfg.MaxConcurrentHealthChecks)
 	var wg sync.WaitGroup

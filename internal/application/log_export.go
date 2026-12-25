@@ -515,24 +515,42 @@ func fetchMoonrakerLogTail(ctx context.Context, baseURL, cleanedRelPath string, 
 }
 
 func readBoundedTail(r io.Reader, maxBytes int64) (tail []byte, totalRead int64, truncated bool, err error) {
-	// Keep at most the last maxBytes in memory even if upstream ignores Range and streams 50MB.
-	buf := make([]byte, 0, maxBytes)
+	// Ring buffer keeps at most the last maxBytes in O(1) copy work per chunk
+	// even if upstream ignores Range and streams tens of megabytes.
+	limit := int(maxBytes)
+	ring := make([]byte, limit)
+	pos := 0
+	wrapped := false
 	chunk := make([]byte, 32*1024)
 	for {
 		n, readErr := r.Read(chunk)
 		if n > 0 {
 			totalRead += int64(n)
+			if wrapped {
+				truncated = true
+			}
 			data := chunk[:n]
-			if int64(len(data)) >= maxBytes {
-				buf = append(buf[:0], data[len(data)-int(maxBytes):]...)
-				truncated = true
-			} else if int64(len(buf)+len(data)) > maxBytes {
-				drop := len(buf) + len(data) - int(maxBytes)
-				copy(buf, buf[drop:])
-				buf = append(buf[:len(buf)-drop], data...)
-				truncated = true
+			if len(data) >= limit {
+				copy(ring, data[len(data)-limit:])
+				pos = 0
+				wrapped = true
+				if totalRead > int64(limit) {
+					truncated = true
+				}
 			} else {
-				buf = append(buf, data...)
+				first := copy(ring[pos:], data)
+				if first < len(data) {
+					copy(ring, data[first:])
+					pos = len(data) - first
+					wrapped = true
+					truncated = true
+				} else {
+					pos += first
+					if pos == limit {
+						pos = 0
+						wrapped = true
+					}
+				}
 			}
 		}
 		if readErr == io.EOF {
@@ -542,7 +560,16 @@ func readBoundedTail(r io.Reader, maxBytes int64) (tail []byte, totalRead int64,
 			return nil, totalRead, truncated, readErr
 		}
 	}
-	return buf, totalRead, truncated, nil
+	if !wrapped {
+		return ring[:pos], totalRead, truncated, nil
+	}
+	if pos == 0 {
+		return ring, totalRead, truncated, nil
+	}
+	out := make([]byte, limit)
+	n := copy(out, ring[pos:])
+	copy(out[n:], ring[:pos])
+	return out, totalRead, truncated, nil
 }
 
 func sliceTailLines(raw string, tailLines int) (content string, linesReturned int, truncated bool) {

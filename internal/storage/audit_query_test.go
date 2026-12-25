@@ -42,4 +42,24 @@ func TestQueryAuditFiltersAndPagination(t *testing.T) {
 	if totalQ != 1 || len(gotQ) != 1 || gotQ[0].Action != "device.test" {
 		t.Fatalf("unexpected keyword search result: total=%d got=%+v", totalQ, gotQ)
 	}
+
+	// PruneAudit with maxRows > count must delete nothing.
+	if err := st.PruneAudit(ctx, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, totalAll, err := st.QueryAudit(ctx, AuditQuery{Limit: 10}); err != nil || totalAll != 4 {
+		t.Fatalf("expected 4 rows preserved when maxRows>count, got total=%d err=%v", totalAll, err)
+	}
+
+	// PruneAudit with maxRows=2 must retain only the newest 2 rows.
+	if err := st.PruneAudit(ctx, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	kept, totalKept, err := st.QueryAudit(ctx, AuditQuery{Limit: 10})
+	if err != nil || totalKept != 2 || len(kept) != 2 {
+		t.Fatalf("expected 2 rows after prune, got total=%d len=%d err=%v", totalKept, len(kept), err)
+	}
+	if kept[0].Action != "device.test" || kept[1].Action != "terminal.exec" {
+		t.Fatalf("unexpected retained rows after prune: %+v", kept)
+	}
 }

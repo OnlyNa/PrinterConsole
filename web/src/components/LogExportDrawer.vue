@@ -106,6 +106,7 @@ watch(
       fetchLogList()
     }
   },
+  { immediate: true },
 )
 
 onBeforeUnmount(() => {
