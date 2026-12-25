@@ -16,6 +16,8 @@ jobs:
       GOARCH: amd64
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -42,9 +44,16 @@ jobs:
           GOOS=linux go build -trimpath -ldflags="-s -w -X printer-console/internal/app.Version=$version" -o dist/printer-console-linux-amd64 ./cmd/printer-console
           cd dist
           sha256sum PrinterConsole-windows-amd64.exe printer-console-linux-amd64 > SHA256SUMS.txt
+      - name: Generate release notes
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --tag "${{ github.ref_name }}" --strip header --output RELEASE_NOTES.md
+        env:
+          GITHUB_REPO: ${{ github.repository }}
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file RELEASE_NOTES.md \
             dist/PrinterConsole-windows-amd64.exe dist/printer-console-linux-amd64 dist/SHA256SUMS.txt

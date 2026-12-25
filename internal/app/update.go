@@ -237,43 +237,11 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 	return info, errors.New("release asset missing for this platform")
 }
 
-// GitHub can generate just a comparison link for releases without pull requests.
-// Fetch commit subjects only for the preview. A missing tag or timeout must
-// never prevent the user from installing a valid release.
-func previewNotes(ctx context.Context, client *http.Client, info updateInfo) string {
-	if notes := cleanReleaseBody(info.Notes); notes != "" {
-		return notes
-	}
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	url := repoURL + "/compare/" + info.Current + "..." + info.Latest + "?per_page=30"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return ""
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer res.Body.Close()
-	var comparison struct {
-		Commits []struct {
-			Commit struct {
-				Message string `json:"message"`
-			} `json:"commit"`
-		} `json:"commits"`
-	}
-	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&comparison) != nil {
-		return ""
-	}
-	var subjects []string
-	for _, item := range comparison.Commits {
-		line, _, _ := strings.Cut(item.Commit.Message, "\n")
-		if subject := strings.TrimSpace(line); subject != "" {
-			subjects = append(subjects, "• "+subject)
-		}
-	}
-	return strings.Join(subjects, "\n")
+// previewNotes returns cleaned release notes from the GitHub release body.
+// When a release has no user-facing notes, it returns an empty string rather
+// than falling back to raw git commit subjects.
+func previewNotes(info updateInfo) string {
+	return cleanReleaseBody(info.Notes)
 }
 
 // Progress reads must remain available while the installer holds its lock.
@@ -447,7 +415,7 @@ func updateHandler(ready chan<- string) http.Handler {
 		}
 		if r.Method == http.MethodGet {
 			if info.Available {
-				info.Notes = previewNotes(r.Context(), client, info)
+				info.Notes = previewNotes(info)
 			}
 			_ = json.NewEncoder(w).Encode(info)
 			return

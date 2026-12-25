@@ -80,19 +80,12 @@ func TestCleanReleaseBodyStripsDownloadSections(t *testing.T) {
 
 func TestPreviewNotes(t *testing.T) {
 	info := updateInfo{Current: "v0.2.1", Latest: "v0.2.3", Notes: "改进控制页\n\n**Full Changelog**: https://example.org/"}
-	if got := previewNotes(context.Background(), nil, info); got != "改进控制页" {
+	if got := previewNotes(info); got != "改进控制页" {
 		t.Fatalf("expected release notes, got %q", got)
 	}
 	info.Notes = "**Full Changelog**: https://example.org/"
-	client := &http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/repos/OnlyNa/PrinterConsole/compare/v0.2.1...v0.2.3" {
-			t.Fatalf("unexpected request %s", r.URL)
-		}
-		body := `{"commits":[{"commit":{"message":"调整布局\n详情"}},{"commit":{"message":"修复更新"}}]}`
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})}
-	if got := previewNotes(context.Background(), client, info); got != "• 调整布局\n• 修复更新" {
-		t.Fatalf("unexpected commit summary %q", got)
+	if got := previewNotes(info); got != "" {
+		t.Fatalf("expected empty notes when release has no body, got %q", got)
 	}
 }
 
