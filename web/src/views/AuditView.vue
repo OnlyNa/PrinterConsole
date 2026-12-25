@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, ref } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NAlert, NButton, NDataTable, NEmpty, NInput, NPagination, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
@@ -21,6 +21,20 @@ const filterDeviceId = ref<string | null>(null)
 const filterActor = ref<string | null>(null)
 const filterResult = ref<string | null>(null)
 const filterQuery = ref('')
+let queryDebounceTimer: number | null = null
+
+function onQueryInput(val: string) {
+  filterQuery.value = val
+  if (queryDebounceTimer !== null) clearTimeout(queryDebounceTimer)
+  queryDebounceTimer = window.setTimeout(() => {
+    queryDebounceTimer = null
+    void load(true)
+  }, 300)
+}
+
+onBeforeUnmount(() => {
+  if (queryDebounceTimer !== null) clearTimeout(queryDebounceTimer)
+})
 
 const deviceNameMap = computed(() => {
   const m = new Map<string, string>()
@@ -191,7 +205,7 @@ const columns: DataTableColumns<AuditRecord> = [
   <div class="audit-view">
     <div class="view-head">
       <div class="view-head-left">
-        <h3>操作与 AI 审计日志</h3>
+        <h3 style="margin: 0; font-size: var(--pc-fs-title); font-weight: 700">操作审计</h3>
         <span class="scope-count">共 {{ total }} 条</span>
       </div>
       <NSpace size="small">
@@ -230,11 +244,12 @@ const columns: DataTableColumns<AuditRecord> = [
         @update:value="load(true)"
       />
       <NInput
-        v-model:value="filterQuery"
+        :value="filterQuery"
         size="small"
         clearable
         placeholder="搜索动作 / 参数 / 错误关键字..."
         style="width: 220px"
+        @update:value="onQueryInput"
         @keydown.enter="load(true)"
       />
       <NButton size="small" type="primary" secondary @click="load(true)">查询</NButton>

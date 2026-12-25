@@ -19,6 +19,17 @@ const tab = ref(0)
 const tabs = ['设备信息', 'SSH 认证', '高级设置']
 const authLabels: Record<AuthType, string> = { password: '密码认证', key: 'SSH 私钥', agent: 'SSH Agent' }
 const conflictError = ref<DeviceConflictDetails | null>(null)
+const hostError = ref('')
+
+function onTabKeydown(e: KeyboardEvent, idx: number) {
+  if (e.key === 'ArrowRight') {
+    e.preventDefault()
+    tab.value = (idx + 1) % tabs.length
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault()
+    tab.value = (idx + tabs.length - 1) % tabs.length
+  }
+}
 
 const form = reactive<DeviceInput>({
   name: '',
@@ -46,6 +57,7 @@ watch(
     if (!props.show) return
     tab.value = 0
     conflictError.value = null
+    hostError.value = ''
     const d = props.editing
     if (d) {
       form.name = d.name
@@ -130,6 +142,15 @@ function inspectExisting(host: string) {
 
 async function handleSubmit(event: SubmitEvent) {
   if (saving.value) return
+  hostError.value = ''
+  const hostTrimmed = form.host.trim()
+  if (!hostTrimmed || /[\s/]/.test(hostTrimmed)) {
+    tab.value = 0
+    hostError.value = !hostTrimmed ? '请填写打印机 IP 地址或主机名' : 'IP 地址或主机名不能包含空格或斜杠'
+    await nextTick()
+    ;(event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>('#device-host-input')?.focus()
+    return
+  }
   const invalid = (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>('input:invalid')
   if (invalid) {
     tab.value = Number(invalid.closest('section')!.dataset.tab)
@@ -207,10 +228,14 @@ async function handleSubmit(event: SubmitEvent) {
             <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
           </button>
         </header>
-        <div class="tabs" role="group" aria-label="设备配置">
+        <div class="tabs" role="tablist" aria-label="设备配置">
           <button
             v-for="(label, i) in tabs" :key="label" type="button"
-            :aria-pressed="tab === i" @click="tab = i"
+            role="tab"
+            :aria-selected="tab === i"
+            :tabindex="tab === i ? 0 : -1"
+            @click="tab = i"
+            @keydown="onTabKeydown($event, i)"
           >{{ label }}</button>
         </div>
 
@@ -255,7 +280,21 @@ async function handleSubmit(event: SubmitEvent) {
                 <rect x="16" y="16" width="6" height="5.5" rx="1" />
                 <path d="M12 8v4M5 16v-4h14v4" />
               </svg>
-              <input v-model="form.host" required pattern="[^\s\/]+" placeholder="192.168.1.100 或 printer.local" spellcheck="false" autocapitalize="off" />
+              <input
+                id="device-host-input"
+                v-model="form.host"
+                required
+                pattern="[^\s\/]+"
+                placeholder="192.168.1.100 或 printer.local"
+                spellcheck="false"
+                autocapitalize="off"
+                :aria-invalid="Boolean(hostError)"
+                aria-describedby="device-host-err"
+                @input="hostError = ''"
+              />
+            </span>
+            <span v-if="hostError" id="device-host-err" role="alert" style="font-size: 12px; color: var(--pc-red); margin-top: 4px">
+              {{ hostError }}
             </span>
           </label>
           <div v-if="duplicateHostMatches.length || conflictError" class="dup-alert" role="alert">
@@ -441,7 +480,7 @@ header .icon svg { width: 19px; height: 19px; }
   border-bottom: 2px solid transparent;
 }
 .tabs button:hover { background: transparent; color: var(--pc-text); }
-.tabs button[aria-pressed=true] { color: var(--pc-blue); border-color: currentColor; font-weight: 600; }
+.tabs button[aria-selected=true] { color: var(--pc-blue); border-color: currentColor; font-weight: 600; }
 section {
   flex: 1;
   overflow-y: auto;

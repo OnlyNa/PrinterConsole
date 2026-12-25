@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
+import DeviceDeleteModal from '../components/DeviceDeleteModal.vue'
 import GroupMoveModal from '../components/GroupMoveModal.vue'
 import { useConsoleStore } from '../stores/console'
 import { getAiModeMeta, getDeviceStatusMeta } from '../utils/statusMeta'
@@ -15,8 +16,28 @@ const emit = defineEmits<{
 const store = useConsoleStore()
 const message = useMessage()
 const testingId = ref<string | null>(null)
-const deleteConfirmTarget = ref<DeviceView | null>(null)
-const deletingDevice = ref(false)
+const searchDraft = ref(store.searchQuery)
+let searchDebounceTimer: number | null = null
+
+watch(
+  () => store.searchQuery,
+  (val) => {
+    if (val !== searchDraft.value) searchDraft.value = val
+  },
+)
+
+function onSearchInput(val: string) {
+  searchDraft.value = val
+  if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = window.setTimeout(() => {
+    store.searchQuery = val
+    searchDebounceTimer = null
+  }, 250)
+}
+
+onBeforeUnmount(() => {
+  if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer)
+})
 const checkedRowKeys = ref<DataTableRowKey[]>([])
 const groupMoveOpen = ref(false)
 const groupMoveIds = ref<string[]>([])
@@ -191,25 +212,6 @@ async function handleConnect(v: DeviceView) {
   }
 }
 
-async function handleDelete(v: DeviceView) {
-  await store.deleteDevice(v.device.id)
-  message.success(`已删除 ${v.device.name}`)
-}
-
-async function confirmDeleteDevice() {
-  const target = deleteConfirmTarget.value
-  if (!target || deletingDevice.value) return
-  deletingDevice.value = true
-  try {
-    await handleDelete(target)
-    deleteConfirmTarget.value = null
-  } catch (err: any) {
-    message.error(err?.message || '删除设备失败')
-  } finally {
-    deletingDevice.value = false
-  }
-}
-
 function rowMoreOptions(r: DeviceView): DropdownOption[] {
   const streamOn = !!store.desiredStreams[r.device.id]
   return [
@@ -241,7 +243,7 @@ async function handleRowMoreSelect(key: string, r: DeviceView) {
       message.info(`已断开 ${r.device.name}`)
       break
     case 'delete':
-      deleteConfirmTarget.value = r
+      store.deleteConfirmTarget = r
       break
   }
 }
@@ -417,11 +419,12 @@ const columns: DataTableColumns<DeviceView> = [
 
     <div class="devices-filter-bar">
       <NInput
-        v-model:value="store.searchQuery"
+        :value="searchDraft"
         size="small"
         clearable
         placeholder="搜索名称 / IP / 分组 / 版本号..."
         style="width: 235px"
+        @update:value="onSearchInput"
       />
       <NSelect
         v-model:value="store.selectedGroup"
@@ -511,6 +514,7 @@ const columns: DataTableColumns<DeviceView> = [
       :device-ids="groupMoveIds"
       @moved="handleGroupMoved"
     />
+    <DeviceDeleteModal />
 
     <NModal v-model:show="batchRenameOpen" preset="card" title="批量规范命名" style="width: 540px; max-width: 94vw">
       <div class="rename-modal-body">
@@ -539,24 +543,6 @@ const columns: DataTableColumns<DeviceView> = [
           <NButton type="primary" :loading="renamingBatch" @click="applyBatchRename">
             确认重命名 ({{ renamePreviewList.length }} 台)
           </NButton>
-        </NSpace>
-      </template>
-    </NModal>
-
-    <NModal
-      :show="deleteConfirmTarget !== null"
-      preset="card"
-      title="确认删除设备"
-      style="width: 440px; max-width: 94vw"
-      @update:show="(v: boolean) => { if (!v) deleteConfirmTarget = null }"
-    >
-      <div v-if="deleteConfirmTarget">
-        确定删除设备 <strong>{{ deleteConfirmTarget.device.name }}</strong>（<span class="mono">{{ deleteConfirmTarget.device.host }}</span>）吗？会立即断开相关控制与画面连接，历史审计记录仍将保留。
-      </div>
-      <template #footer>
-        <NSpace justify="end">
-          <NButton @click="deleteConfirmTarget = null">取消</NButton>
-          <NButton type="error" :loading="deletingDevice" @click="confirmDeleteDevice">确认删除</NButton>
         </NSpace>
       </template>
     </NModal>
@@ -605,8 +591,8 @@ const columns: DataTableColumns<DeviceView> = [
 }
 .view-head h3 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--pc-fs-title);
+  font-weight: 700;
 }
 .rename-modal-body {
   display: flex;
@@ -671,7 +657,7 @@ const columns: DataTableColumns<DeviceView> = [
   font-size: 12px;
 }
 :deep(.ver-sub) {
-  font-size: 11px;
+  font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
 }
 </style>

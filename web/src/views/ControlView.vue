@@ -159,9 +159,9 @@ const returnLabel = computed(() => {
     case 'devices':
       return '返回设备与日志'
     case 'audit':
-      return '返回操作日志'
+      return '返回操作审计'
     case 'settings':
-      return '返回系统设置'
+      return '返回系统与 AI 设置'
     default:
       return '返回设备总览'
   }
@@ -455,19 +455,12 @@ onBeforeUnmount(() => {
 
         <div class="ctrl-identity">
           <NSelect
-            size="tiny"
+            size="small"
             :value="devView.device.id"
             :options="deviceSwitchOptions"
             class="ctrl-device-select"
             @update:value="(v: string) => handleSwitchDevice(v)"
           />
-          <span v-if="devView.device.name.trim() !== devView.device.host.trim()" class="ctrl-meta mono">{{ devView.device.host }}</span>
-          <span v-if="dims" class="ctrl-dims mono">
-            {{ dims.w }}×{{ dims.h }} · {{ scaleViewport ? `${zoomPercent}% 适应` : '100% 原尺寸' }}
-          </span>
-          <span class="lease-pill muted mono" title="Moonraker 打印任务状态（独立于连屏状态）">
-            {{ printJobMeta.label }}
-          </span>
         </div>
 
         <template v-if="hasMyControl">
@@ -649,6 +642,16 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <div class="ctrl-substrip">
+      <div class="ctrl-substrip-left mono">
+        <span v-if="devView.device.name.trim() !== devView.device.host.trim()">IP: {{ devView.device.host }}</span>
+        <span v-if="dims">画面: {{ dims.w }}×{{ dims.h }} · {{ scaleViewport ? `${zoomPercent}% 适应` : '100% 原尺寸' }}</span>
+      </div>
+      <span class="ctrl-job-chip mono" :class="`tone-${printJobMeta.tone}`" title="Moonraker 打印任务状态（独立于连屏状态）">
+        Moonraker: {{ printJobMeta.label }}
+      </span>
+    </div>
+
     <div class="control-body" :class="{ 'is-resizing': resizingTerminal }">
       <div class="control-stage" @pointerdown="handleStageInteractInReadOnly">
         <VncScreen
@@ -820,8 +823,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   font-size: var(--pc-fs-meta);
   font-weight: 500;
@@ -845,9 +848,9 @@ onBeforeUnmount(() => {
   color: var(--pc-amber);
 }
 .lease-pill.info {
-  background: rgba(56, 189, 248, 0.12);
-  border-color: rgba(56, 189, 248, 0.3);
-  color: #38bdf8;
+  background: color-mix(in srgb, var(--pc-info) 12%, transparent);
+  border-color: color-mix(in srgb, var(--pc-info) 35%, transparent);
+  color: var(--pc-info);
 }
 .lease-pill.muted {
   background: var(--pc-surface-alt);
@@ -855,8 +858,8 @@ onBeforeUnmount(() => {
 }
 
 .takeover-pill {
-  height: 24px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid rgba(248, 113, 113, 0.4);
   background: rgba(248, 113, 113, 0.16);
@@ -869,8 +872,8 @@ onBeforeUnmount(() => {
   background: rgba(248, 113, 113, 0.24);
 }
 .dock-btn-inline {
-  height: 24px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--pc-border-strong);
   background: var(--pc-surface-alt);
@@ -884,8 +887,8 @@ onBeforeUnmount(() => {
 }
 
 .enable-ctrl-pill {
-  height: 24px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid rgba(52, 211, 153, 0.35);
   background: rgba(52, 211, 153, 0.14);
@@ -893,6 +896,39 @@ onBeforeUnmount(() => {
   font-size: var(--pc-fs-meta);
   font-weight: 500;
   cursor: pointer;
+}
+.ctrl-substrip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  font-size: var(--pc-fs-meta);
+  color: var(--pc-muted);
+}
+.ctrl-substrip-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ctrl-job-chip.tone-green {
+  color: var(--pc-green);
+  font-weight: 500;
+}
+.ctrl-job-chip.tone-amber {
+  color: var(--pc-amber);
+}
+.ctrl-job-chip.tone-red {
+  color: var(--pc-red);
+}
+.ctrl-job-chip.tone-blue {
+  color: var(--pc-blue);
 }
 
 .ctrl-dock {

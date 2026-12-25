@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   NAlert,
   NButton,
@@ -184,6 +184,18 @@ const isCredDirty = computed(() => {
 const isDiscDirty = computed(() => {
   if (!discConfig.value || !discBaseline.value) return false
   return JSON.stringify(discConfig.value) !== JSON.stringify(discBaseline.value)
+})
+
+watch(
+  [isCredDirty, isDiscDirty],
+  ([cred, disc]) => {
+    store.settingsDirty = cred || disc
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  store.settingsDirty = false
 })
 
 function resetCredDraft() {

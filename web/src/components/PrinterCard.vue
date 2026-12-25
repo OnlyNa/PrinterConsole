@@ -354,9 +354,11 @@ function handleMoreAction(key: string) {
         <span class="status-dot" :style="{ backgroundColor: statusColor }" />
         <NPopover v-model:show="renameOpen" trigger="manual" placement="bottom-start">
           <template #trigger>
-            <span
+            <button
+              type="button"
               class="device-name-wrap"
               :title="`${view.device.name}${dims ? ` (${dims.w}×${dims.h})` : ''} · 点击重命名`"
+              :aria-label="`重命名设备 ${view.device.name}`"
               @click.stop="openInlineRename"
             >
               <span class="device-name">{{ view.device.name }}</span>
@@ -365,7 +367,7 @@ function handleMoreAction(key: string) {
                 <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
               </svg>
               <span v-if="isDuplicateName" class="dup-name-tag">重名</span>
-            </span>
+            </button>
           </template>
           <div class="rename-pop" @click.stop>
             <NInput
@@ -706,8 +708,8 @@ function handleMoreAction(key: string) {
   padding: 0 10px;
   border-bottom: 1px solid var(--pc-border);
   background: var(--pc-sidebar);
-  height: 42px;
-  min-height: 42px;
+  height: 46px;
+  min-height: 46px;
   overflow: hidden;
 }
 .card-title-row {
@@ -730,7 +732,17 @@ function handleMoreAction(key: string) {
   align-items: center;
   gap: 5px;
   min-width: 0;
+  min-height: 28px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
+}
+.device-name-wrap:hover {
+  background: var(--pc-hover);
 }
 .device-name-wrap:hover .device-name {
   text-decoration: underline dotted var(--pc-muted);
@@ -738,11 +750,12 @@ function handleMoreAction(key: string) {
 .rename-hint-icon {
   flex-shrink: 0;
   color: var(--pc-muted);
-  opacity: 0;
+  opacity: 0.65;
   transition: opacity 0.15s ease;
 }
-.device-name-wrap:hover .rename-hint-icon {
-  opacity: 0.85;
+.device-name-wrap:hover .rename-hint-icon,
+.device-name-wrap:focus-visible .rename-hint-icon {
+  opacity: 1;
 }
 .dup-name-tag {
   flex-shrink: 0;
@@ -777,7 +790,7 @@ function handleMoreAction(key: string) {
 .card-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -785,8 +798,8 @@ function handleMoreAction(key: string) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 9px;
   border-radius: 6px;
   border: 1px solid var(--pc-border);
   background: var(--pc-surface);

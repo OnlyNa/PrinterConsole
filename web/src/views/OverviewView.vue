@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, NSpin, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
+import DeviceDeleteModal from '../components/DeviceDeleteModal.vue'
 import GroupMoveModal from '../components/GroupMoveModal.vue'
 import PrinterCard from '../components/PrinterCard.vue'
 import { useConsoleStore } from '../stores/console'
@@ -123,10 +124,24 @@ const batchModalMode = ref<'disconnect' | 'reconnect' | null>(null)
 const batchScope = ref<BatchScope>('page')
 const persistManualDisconnect = ref(false)
 const batchRunning = ref(false)
-const deleteConfirmTarget = ref<DeviceView | null>(null)
-const deletingDevice = ref(false)
 const groupMoveOpen = ref(false)
 const groupMoveIds = ref<string[]>([])
+
+const statusLabels: Record<StatusFilter, string> = {
+  all: '全部',
+  streaming: '本窗画面',
+  attention: '待处理',
+  offline: '离线',
+}
+
+const hasActiveFilters = computed(
+  () =>
+    store.searchQuery.trim() !== '' ||
+    store.selectedGroup !== 'ALL' ||
+    store.statusFilter !== 'all' ||
+    store.versionFilter !== 'ALL' ||
+    store.attentionCategory !== 'all',
+)
 
 function openMoveGroupForDevice(view: DeviceView) {
   groupMoveIds.value = [view.device.id]
@@ -143,21 +158,6 @@ function selectStatusFilter(f: StatusFilter) {
   store.statusFilter = f
   if (f !== 'attention') {
     store.attentionCategory = 'all'
-  }
-}
-
-async function confirmDeleteDevice() {
-  const target = deleteConfirmTarget.value
-  if (!target || deletingDevice.value) return
-  deletingDevice.value = true
-  try {
-    await store.deleteDevice(target.device.id)
-    message.success(`已删除 ${target.device.name}`)
-    deleteConfirmTarget.value = null
-  } catch (err: any) {
-    message.error(err?.message || '删除设备失败')
-  } finally {
-    deletingDevice.value = false
   }
 }
 
@@ -519,6 +519,32 @@ function toggleFullscreen() {
       </div>
     </div>
 
+    <div v-if="hasActiveFilters" class="active-filter-chips">
+      <NTag v-if="store.searchQuery.trim()" size="small" closable @close="store.searchQuery = ''">
+        关键词: {{ store.searchQuery.trim() }}
+      </NTag>
+      <NTag v-if="store.selectedGroup !== 'ALL'" size="small" closable @close="store.selectedGroup = 'ALL'">
+        分组: {{ store.selectedGroup }}
+      </NTag>
+      <NTag
+        v-if="store.statusFilter !== 'all'"
+        size="small"
+        closable
+        @close="store.statusFilter = 'all'; store.attentionCategory = 'all'"
+      >
+        状态: {{ statusLabels[store.statusFilter] }}
+      </NTag>
+      <NTag
+        v-if="store.versionFilter !== 'ALL'"
+        size="small"
+        closable
+        @close="store.versionFilter = 'ALL'"
+      >
+        固件版本: {{ store.versionFilter === '__EMPTY__' ? '未获取版本' : `v${store.versionFilter}` }}
+      </NTag>
+      <NButton size="tiny" quaternary type="primary" @click="store.clearFilters()">清空筛选</NButton>
+    </div>
+
     <NAlert v-if="store.discoveryStatus?.warning" type="warning" size="small" :bordered="false">
       {{ store.discoveryStatus.warning }}
     </NAlert>
@@ -528,6 +554,7 @@ function toggleFullscreen() {
         type="button"
         class="att-chip"
         :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'all' }"
+        :aria-pressed="store.statusFilter === 'attention' && store.attentionCategory === 'all'"
         @click="store.statusFilter = 'attention'; store.attentionCategory = 'all'"
       >
         全部待处理 ({{ store.attentionCount }})
@@ -537,6 +564,7 @@ function toggleFullscreen() {
         type="button"
         class="att-chip danger"
         :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'security' }"
+        :aria-pressed="store.statusFilter === 'attention' && store.attentionCategory === 'security'"
         @click="store.statusFilter = 'attention'; store.attentionCategory = 'security'"
       >
         指纹/身份异常 ({{ store.attentionBreakdown.security }})
@@ -546,6 +574,7 @@ function toggleFullscreen() {
         type="button"
         class="att-chip warn"
         :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'untrusted' }"
+        :aria-pressed="store.statusFilter === 'attention' && store.attentionCategory === 'untrusted'"
         @click="store.statusFilter = 'attention'; store.attentionCategory = 'untrusted'"
       >
         待首次信任 ({{ store.attentionBreakdown.untrusted }})
@@ -555,6 +584,7 @@ function toggleFullscreen() {
         type="button"
         class="att-chip warn"
         :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'vnc_missing' }"
+        :aria-pressed="store.statusFilter === 'attention' && store.attentionCategory === 'vnc_missing'"
         @click="store.statusFilter = 'attention'; store.attentionCategory = 'vnc_missing'"
       >
         缺少画面服务 ({{ store.attentionBreakdown.vnc_missing }})
@@ -564,6 +594,7 @@ function toggleFullscreen() {
         type="button"
         class="att-chip danger"
         :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'auth_failed' }"
+        :aria-pressed="store.statusFilter === 'attention' && store.attentionCategory === 'auth_failed'"
         @click="store.statusFilter = 'attention'; store.attentionCategory = 'auth_failed'"
       >
         SSH 认证失败 ({{ store.attentionBreakdown.auth_failed }})
@@ -573,6 +604,7 @@ function toggleFullscreen() {
         type="button"
         class="att-chip danger"
         :class="{ active: store.statusFilter === 'attention' && store.attentionCategory === 'other' }"
+        :aria-pressed="store.statusFilter === 'attention' && store.attentionCategory === 'other'"
         @click="store.statusFilter = 'attention'; store.attentionCategory = 'other'"
       >
         其他故障 ({{ store.attentionBreakdown.other }})
@@ -618,7 +650,7 @@ function toggleFullscreen() {
         @open-settings="store.openSettings('credentials')"
         @move-group="openMoveGroupForDevice"
         @edit="(dev) => emit('edit-device', dev)"
-        @delete="(v) => (deleteConfirmTarget = v)"
+        @delete="(v) => (store.deleteConfirmTarget = v)"
       />
     </div>
 
@@ -735,24 +767,7 @@ function toggleFullscreen() {
       v-model:show="groupMoveOpen"
       :device-ids="groupMoveIds"
     />
-
-    <NModal
-      :show="deleteConfirmTarget !== null"
-      preset="card"
-      title="确认删除设备"
-      style="width: 440px; max-width: 94vw"
-      @update:show="(v: boolean) => { if (!v) deleteConfirmTarget = null }"
-    >
-      <div v-if="deleteConfirmTarget">
-        确定删除设备 <strong>{{ deleteConfirmTarget.device.name }}</strong>（<span class="mono">{{ deleteConfirmTarget.device.host }}</span>）吗？会立即断开相关控制与画面连接，历史审计记录仍将保留。
-      </div>
-      <template #footer>
-        <NSpace justify="end">
-          <NButton @click="deleteConfirmTarget = null">取消</NButton>
-          <NButton type="error" :loading="deletingDevice" @click="confirmDeleteDevice">确认删除</NButton>
-        </NSpace>
-      </template>
-    </NModal>
+    <DeviceDeleteModal />
   </div>
 </template>
 
@@ -828,8 +843,8 @@ function toggleFullscreen() {
   background: var(--pc-red);
 }
 .grid-icon-btn {
-  width: 26px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border-radius: 5px;
   border: none;
   background: transparent;
@@ -880,7 +895,7 @@ function toggleFullscreen() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   border: none;
   border-radius: 6px;
@@ -951,8 +966,14 @@ function toggleFullscreen() {
   align-items: center;
   gap: 6px;
 }
+.active-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 .att-chip {
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--pc-border);

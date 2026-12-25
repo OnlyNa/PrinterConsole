@@ -21,6 +21,7 @@
   --pc-accent-fg: #090a0d;
   --pc-green: #34d399;
   --pc-blue: #3b82f6;
+  --pc-info: #38bdf8;
   --pc-amber: #f59e0b;
   --pc-red: #f87171;
 }
@@ -31,16 +32,17 @@
   --pc-surface: #ffffff;
   --pc-surface-alt: #f1f3f6;
   --pc-hover: #ebedf2;
-  --pc-border: rgba(15, 23, 42, 0.09);
-  --pc-border-strong: rgba(15, 23, 42, 0.18);
+  --pc-border: rgba(15, 23, 42, 0.10);
+  --pc-border-strong: rgba(15, 23, 42, 0.20);
   --pc-text: #111827;
-  --pc-text-secondary: #475569;
-  --pc-muted: #64748b;
+  --pc-text-secondary: #334155;
+  --pc-muted: #475569;
   --pc-accent: #111827;
   --pc-accent-fg: #ffffff;
-  --pc-green: #10b981;
-  --pc-blue: #2563eb;
-  --pc-amber: #d97706;
+  --pc-green: #047857;
+  --pc-blue: #1d4ed8;
+  --pc-info: #0369a1;
+  --pc-amber: #b45309;
   --pc-red: #dc2626;
 }
 
@@ -62,6 +64,11 @@ body,
 
 * {
   box-sizing: border-box;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--pc-bg), 0 0 0 4px var(--pc-blue);
 }
 
 .mono {

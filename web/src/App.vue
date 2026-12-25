@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { darkTheme, type GlobalThemeOverrides, NConfigProvider, NMessageProvider } from 'naive-ui'
+import { darkTheme, type GlobalThemeOverrides, NButton, NConfigProvider, NMessageProvider, NModal, NSpace } from 'naive-ui'
 import logoUrl from './assets/logo.png'
 import DiscoveryDrawer from './components/DiscoveryDrawer.vue'
 import DiscoveryModal from './components/DiscoveryModal.vue'
@@ -9,7 +9,7 @@ import CredentialSetupModal from './components/CredentialSetupModal.vue'
 import FirmwareModal from './components/FirmwareModal.vue'
 import HostKeyModal from './components/HostKeyModal.vue'
 import LogExportDrawer from './components/LogExportDrawer.vue'
-import { useConsoleStore, type NavSection } from './stores/console'
+import { useConsoleStore, type NavSection, type SettingsTab } from './stores/console'
 import type { DefaultCredentialsConfig, Device } from './types'
 import AuditView from './views/AuditView.vue'
 import ControlView from './views/ControlView.vue'
@@ -23,6 +23,49 @@ const showDeviceModal = ref(false)
 const setupDefaults = ref<DefaultCredentialsConfig | null>(null)
 const editingDevice = ref<Device | null>(null)
 const showDiscoveryModal = ref(false)
+const pendingLeaveAction = ref<(() => void) | null>(null)
+let syncingFromHash = false
+
+function applyHashRoute() {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  if (!raw) return
+  syncingFromHash = true
+  try {
+    const [pathPart, queryPart] = raw.split('?')
+    const segments = pathPart.split('/').filter(Boolean)
+    if (segments[0] === 'control' && segments[1]) {
+      store.activeControlDeviceId = decodeURIComponent(segments[1])
+    } else if (segments[0] === 'devices' || segments[0] === 'audit' || segments[0] === 'overview') {
+      store.activeControlDeviceId = null
+      store.nav = segments[0]
+    } else if (segments[0] === 'settings') {
+      store.activeControlDeviceId = null
+      store.nav = 'settings'
+      const params = new URLSearchParams(queryPart || '')
+      const tab = params.get('tab') as SettingsTab | null
+      if (tab && ['all', 'mcp', 'credentials', 'discovery', 'known_hosts', 'updates'].includes(tab)) {
+        store.settingsTab = tab
+      }
+    }
+  } finally {
+    syncingFromHash = false
+  }
+}
+
+watch(
+  () => [store.nav, store.activeControlDeviceId, store.settingsTab] as const,
+  ([n, ctrlId, tab]) => {
+    if (syncingFromHash) return
+    const nextHash = ctrlId
+      ? `#/control/${encodeURIComponent(ctrlId)}`
+      : n === 'settings' && tab !== 'all'
+        ? `#/settings?tab=${tab}`
+        : `#/${n}`
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash)
+    }
+  },
+)
 
 const naiveTheme = computed(() => (store.theme === 'dark' ? darkTheme : null))
 
@@ -117,6 +160,8 @@ function syncResponsiveSidebar() {
 }
 
 onMounted(async () => {
+  applyHashRoute()
+  window.addEventListener('hashchange', applyHashRoute)
   syncResponsiveSidebar()
   window.addEventListener('resize', syncResponsiveSidebar)
   if (typeof ResizeObserver !== 'undefined') {
@@ -138,6 +183,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', applyHashRoute)
   window.removeEventListener('resize', syncResponsiveSidebar)
   mainPaneObserver?.disconnect()
   mainPaneObserver = null
@@ -154,20 +200,46 @@ function openEditDevice(dev: Device) {
   showDeviceModal.value = true
 }
 
+function guardSettingsLeave(action: () => void) {
+  if (!store.activeControlDeviceId && store.nav === 'settings' && store.settingsDirty) {
+    pendingLeaveAction.value = action
+    return
+  }
+  action()
+}
+
+function confirmLeaveSettings() {
+  store.settingsDirty = false
+  const act = pendingLeaveAction.value
+  pendingLeaveAction.value = null
+  act?.()
+}
+
 function selectNav(n: NavSection) {
-  store.closeDeviceControl()
-  store.nav = n
+  if (n === store.nav && !store.activeControlDeviceId) return
+  guardSettingsLeave(() => {
+    store.closeDeviceControl()
+    store.nav = n
+    if (window.innerWidth <= 768) {
+      store.sidebarCollapsed = true
+    }
+  })
 }
 
 function selectGroupFromSidebar(groupName: string) {
-  store.selectedGroup = groupName
-  if (store.activeControlDeviceId) {
-    store.openControlTab()
-    return
-  }
-  if (store.nav !== 'devices') {
-    store.nav = 'overview'
-  }
+  guardSettingsLeave(() => {
+    store.selectedGroup = groupName
+    if (window.innerWidth <= 768) {
+      store.sidebarCollapsed = true
+    }
+    if (store.activeControlDeviceId) {
+      store.openControlTab()
+      return
+    }
+    if (store.nav !== 'devices') {
+      store.nav = 'overview'
+    }
+  })
 }
 </script>
 
@@ -244,6 +316,11 @@ function selectGroupFromSidebar(groupName: string) {
         </header>
 
         <div class="workspace">
+          <div
+            v-if="!store.sidebarCollapsed"
+            class="sidebar-backdrop"
+            @click="store.sidebarCollapsed = true"
+          />
           <aside class="sidebar" :class="{ collapsed: store.sidebarCollapsed }">
             <nav class="nav-list">
               <button
@@ -327,6 +404,7 @@ function selectGroupFromSidebar(groupName: string) {
             <div v-if="!store.sidebarCollapsed" class="group-section">
               <div class="group-title">设备分组</div>
               <button
+                type="button"
                 class="group-item"
                 :class="{ active: store.selectedGroup === 'ALL' }"
                 @click="selectGroupFromSidebar('ALL')"
@@ -337,6 +415,7 @@ function selectGroupFromSidebar(groupName: string) {
               <button
                 v-for="g in store.groups"
                 :key="g.name"
+                type="button"
                 class="group-item"
                 :class="{ active: store.selectedGroup === g.name }"
                 @click="selectGroupFromSidebar(g.name)"
@@ -420,6 +499,22 @@ function selectGroupFromSidebar(groupName: string) {
           @close="store.closeHostKeyModal()"
           @skip="store.skipCurrentHostKeyPrompt()"
         />
+
+        <NModal
+          :show="pendingLeaveAction !== null"
+          preset="card"
+          title="有未保存的设置更改"
+          style="width: 440px; max-width: 94vw"
+          @update:show="(v: boolean) => { if (!v) pendingLeaveAction = null }"
+        >
+          <div>你在「系统与 AI 设置」中有尚未保存的修改，直接离开将丢失这些更改，确定继续吗？</div>
+          <template #footer>
+            <NSpace justify="end">
+              <NButton @click="pendingLeaveAction = null">留在本页</NButton>
+              <NButton type="error" @click="confirmLeaveSettings">放弃更改并离开</NButton>
+            </NSpace>
+          </template>
+        </NModal>
       </div>
     </NMessageProvider>
   </NConfigProvider>
@@ -430,7 +525,7 @@ function selectGroupFromSidebar(groupName: string) {
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--pc-bg);
   color: var(--pc-text);
@@ -576,7 +671,11 @@ function selectGroupFromSidebar(groupName: string) {
   flex: 1;
   min-height: 0;
   display: flex;
+  position: relative;
   overflow: hidden;
+}
+.sidebar-backdrop {
+  display: none;
 }
 .sidebar {
   width: 192px;
@@ -587,11 +686,36 @@ function selectGroupFromSidebar(groupName: string) {
   padding: 12px 9px;
   gap: 12px;
   flex-shrink: 0;
-  transition: width 0.15s ease;
+  z-index: 25;
+  transition: width 0.15s ease, transform 0.18s ease;
 }
 .sidebar.collapsed {
   width: 54px;
   padding: 12px 7px;
+}
+@media (max-width: 768px) {
+  .sidebar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 224px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    transform: translateX(0);
+  }
+  .sidebar.collapsed {
+    width: 224px;
+    padding: 12px 9px;
+    transform: translateX(-105%);
+    pointer-events: none;
+  }
+  .sidebar-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 20;
+  }
 }
 .nav-list {
   display: flex;
@@ -734,30 +858,30 @@ function selectGroupFromSidebar(groupName: string) {
   font-weight: 500;
 }
 .fw-tone-running {
-  border-color: rgba(56, 189, 248, 0.45);
+  border-color: color-mix(in srgb, var(--pc-info) 45%, transparent);
 }
 .fw-tone-warning {
-  border-color: rgba(251, 191, 36, 0.45);
+  border-color: color-mix(in srgb, var(--pc-amber) 45%, transparent);
 }
 .fw-tone-error {
-  border-color: rgba(248, 113, 113, 0.45);
+  border-color: color-mix(in srgb, var(--pc-red) 45%, transparent);
 }
 .fw-tone-success {
-  border-color: rgba(52, 211, 153, 0.45);
+  border-color: color-mix(in srgb, var(--pc-green) 45%, transparent);
 }
 .dot-running {
-  background: #38bdf8;
-  box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.65);
+  background: var(--pc-info);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--pc-info) 65%, transparent);
   animation: fw-pulse 1.6s infinite;
 }
 .dot-warning {
-  background: #fbbf24;
+  background: var(--pc-amber);
 }
 .dot-error {
-  background: #f87171;
+  background: var(--pc-red);
 }
 .dot-success {
-  background: #34d399;
+  background: var(--pc-green);
 }
 @keyframes fw-pulse {
   0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.6); }

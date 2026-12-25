@@ -46,6 +46,8 @@ export const useConsoleStore = defineStore('console', () => {
   const nav = ref<NavSection>('overview')
   const settingsTab = ref<SettingsTab>('all')
   const settingsReturnNav = ref<NavSection | null>(null)
+  const settingsDirty = ref(false)
+  const deleteConfirmTarget = ref<DeviceView | null>(null)
   const sidebarCollapsed = ref(false)
   const theme = ref<'dark' | 'light'>((localStorage.getItem('pc-theme') as 'dark' | 'light') || 'dark')
   const gridCols = ref<1 | 2 | 3 | 4>((Number(localStorage.getItem('pc-grid-cols')) as 1 | 2 | 3 | 4) || 2)
@@ -1256,6 +1258,8 @@ export const useConsoleStore = defineStore('console', () => {
     nav,
     settingsTab,
     settingsReturnNav,
+    settingsDirty,
+    deleteConfirmTarget,
     openSettings,
     returnFromSettings,
     sidebarCollapsed,
