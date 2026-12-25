@@ -232,6 +232,7 @@ func (s *Store) ensureDeviceColumns(ctx context.Context) error {
 		{"moonraker_https_port", "INTEGER NOT NULL DEFAULT 0"},
 		{"moonraker_route_prefix", "TEXT NOT NULL DEFAULT ''"},
 		{"moonraker_version", "TEXT NOT NULL DEFAULT ''"},
+		{"firmware_version", "TEXT NOT NULL DEFAULT ''"},
 		{"mdns_service_name", "TEXT NOT NULL DEFAULT ''"},
 		{"mdns_hostname", "TEXT NOT NULL DEFAULT ''"},
 		{"mac_address", "TEXT NOT NULL DEFAULT ''"},
@@ -272,15 +273,15 @@ func (s *Store) CreateDevice(ctx context.Context, d *device.Device) error {
 			vnc_port, x11_display, xauthority_path, use_noxdamage, group_name, notes,
 			sort_order, ai_mode,
 			moonraker_uuid, moonraker_port, moonraker_https_port, moonraker_route_prefix,
-			moonraker_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
+			moonraker_version, firmware_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
 			auto_connect, discovery_source,
 			created_at, updated_at, last_online_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.Name, d.Host, d.SSHPort, d.SSHUser, string(d.AuthType), d.SSHKeyPath, d.CredentialRef,
 		d.VNCPort, d.X11Display, d.XauthorityPath, boolToInt(d.UseNoXDamage), d.GroupName, d.Notes,
 		d.SortOrder, string(d.AIMode),
 		d.MoonrakerUUID, d.MoonrakerPort, d.MoonrakerHTTPSPort, d.MoonrakerRoutePrefix,
-		d.MoonrakerVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress, string(knownIPsJSON), string(knownMACsJSON), d.HardwareSN,
+		d.MoonrakerVersion, d.FirmwareVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress, string(knownIPsJSON), string(knownMACsJSON), d.HardwareSN,
 		boolToInt(d.AutoConnect), d.DiscoverySource,
 		d.CreatedAt.UTC().Format(time.RFC3339Nano), d.UpdatedAt.UTC().Format(time.RFC3339Nano), lastOnline,
 	)
@@ -300,7 +301,7 @@ func (s *Store) UpdateDevice(ctx context.Context, d *device.Device) error {
 			credential_ref = ?, vnc_port = ?, x11_display = ?, xauthority_path = ?,
 			use_noxdamage = ?, group_name = ?, notes = ?, sort_order = ?, ai_mode = ?,
 			moonraker_uuid = ?, moonraker_port = ?, moonraker_https_port = ?, moonraker_route_prefix = ?,
-			moonraker_version = ?, mdns_service_name = ?, mdns_hostname = ?, mac_address = ?,
+			moonraker_version = ?, firmware_version = ?, mdns_service_name = ?, mdns_hostname = ?, mac_address = ?,
 			known_ips = ?, known_macs = ?, hardware_sn = ?,
 			auto_connect = ?, discovery_source = ?, updated_at = ?
 		WHERE id = ?`,
@@ -308,7 +309,7 @@ func (s *Store) UpdateDevice(ctx context.Context, d *device.Device) error {
 		d.CredentialRef, d.VNCPort, d.X11Display, d.XauthorityPath,
 		boolToInt(d.UseNoXDamage), d.GroupName, d.Notes, d.SortOrder, string(d.AIMode),
 		d.MoonrakerUUID, d.MoonrakerPort, d.MoonrakerHTTPSPort, d.MoonrakerRoutePrefix,
-		d.MoonrakerVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress,
+		d.MoonrakerVersion, d.FirmwareVersion, d.MDNSServiceName, d.MDNSHostname, d.MACAddress,
 		string(knownIPsJSON), string(knownMACsJSON), d.HardwareSN,
 		boolToInt(d.AutoConnect), d.DiscoverySource,
 		d.UpdatedAt.UTC().Format(time.RFC3339Nano), d.ID,
@@ -346,7 +347,7 @@ func (s *Store) GetDevice(ctx context.Context, id string) (*device.Device, error
 		       vnc_port, x11_display, xauthority_path, use_noxdamage, group_name, notes,
 		       sort_order, ai_mode,
 		       moonraker_uuid, moonraker_port, moonraker_https_port, moonraker_route_prefix,
-		       moonraker_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
+		       moonraker_version, firmware_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
 		       auto_connect, discovery_source,
 		       created_at, updated_at, last_online_at
 		FROM devices WHERE id = ?`, id)
@@ -363,7 +364,7 @@ func (s *Store) ListDevices(ctx context.Context) ([]*device.Device, error) {
 		       vnc_port, x11_display, xauthority_path, use_noxdamage, group_name, notes,
 		       sort_order, ai_mode,
 		       moonraker_uuid, moonraker_port, moonraker_https_port, moonraker_route_prefix,
-		       moonraker_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
+		       moonraker_version, firmware_version, mdns_service_name, mdns_hostname, mac_address, known_ips, known_macs, hardware_sn,
 		       auto_connect, discovery_source,
 		       created_at, updated_at, last_online_at
 		FROM devices
@@ -406,7 +407,7 @@ func scanDevice(sc scanner) (*device.Device, error) {
 		&d.VNCPort, &d.X11Display, &d.XauthorityPath, &noXDamage, &d.GroupName, &d.Notes,
 		&d.SortOrder, &aiMode,
 		&d.MoonrakerUUID, &d.MoonrakerPort, &d.MoonrakerHTTPSPort, &d.MoonrakerRoutePrefix,
-		&d.MoonrakerVersion, &d.MDNSServiceName, &d.MDNSHostname, &d.MACAddress, &knownIPsJSON, &knownMACsJSON, &d.HardwareSN,
+		&d.MoonrakerVersion, &d.FirmwareVersion, &d.MDNSServiceName, &d.MDNSHostname, &d.MACAddress, &knownIPsJSON, &knownMACsJSON, &d.HardwareSN,
 		&autoConnect, &d.DiscoverySource,
 		&createdStr, &updatedStr, &lastStr,
 	); err != nil {
@@ -658,6 +659,7 @@ type DiscoveredDeviceRecord struct {
 	HTTPSPort             int       `json:"https_port,omitempty"`
 	RoutePrefix           string    `json:"route_prefix,omitempty"`
 	Version               string    `json:"version,omitempty"`
+	FirmwareVersion       string    `json:"firmware_version,omitempty"`
 	MACAddress            string    `json:"mac_address,omitempty"`
 	InterfaceName         string    `json:"interface_name,omitempty"`
 	DiscoverySource       string    `json:"discovery_source"`

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NDropdown, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
+import DeviceCameraPanel from '../components/DeviceCameraPanel.vue'
 import DeviceGcodePanel from '../components/DeviceGcodePanel.vue'
 import DeviceTerminalPanel from '../components/DeviceTerminalPanel.vue'
 import VncScreen from '../components/VncScreen.vue'
@@ -54,12 +55,12 @@ const acquiring = ref(false)
 const showReadOnlyHint = ref(false)
 let readOnlyHintTimer: number | null = null
 const isFullscreen = ref(false)
-const rightPaneMode = ref<'terminal' | 'gcode' | null>(null)
+const rightPaneMode = ref<'terminal' | 'gcode' | 'camera' | null>(null)
 const savedWidth = Number(localStorage.getItem('pc-terminal-width'))
 const terminalWidth = ref(savedWidth >= 320 && savedWidth <= 680 ? savedWidth : 440)
 const resizingTerminal = ref(false)
 
-function toggleRightPane(mode: 'terminal' | 'gcode') {
+function toggleRightPane(mode: 'terminal' | 'gcode' | 'camera') {
   rightPaneMode.value = rightPaneMode.value === mode ? null : mode
 }
 
@@ -551,6 +552,21 @@ onBeforeUnmount(() => {
 
           <span class="dock-sep" />
 
+          <button
+            type="button"
+            class="dock-item"
+            :class="{ 'is-active': rightPaneMode === 'camera' }"
+            @click="toggleRightPane('camera')"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="23 7 16 12 23 17 23 7" />
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+            </svg>
+            <span>摄像头</span>
+          </button>
+
+          <span class="dock-sep" />
+
           <button type="button" class="dock-item" @click="store.logDrawerDeviceId = devView.device.id">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -704,6 +720,13 @@ onBeforeUnmount(() => {
           <DeviceGcodePanel
             v-if="rightPaneMode === 'gcode'"
             :key="`gcode-${devView.device.id}`"
+            :dev-view="devView"
+            @close="rightPaneMode = null"
+            @switch-mode="(m) => (rightPaneMode = m)"
+          />
+          <DeviceCameraPanel
+            v-else-if="rightPaneMode === 'camera'"
+            :key="`camera-${devView.device.id}`"
             :dev-view="devView"
             @close="rightPaneMode = null"
             @switch-mode="(m) => (rightPaneMode = m)"

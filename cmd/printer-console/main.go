@@ -45,7 +45,7 @@ func main() {
 	flag.StringVar(&cfg.MCPToken, "mcp-token", os.Getenv("PRINTER_CONSOLE_MCP_TOKEN"), "Override MCP Bearer token")
 	flag.BoolVar(&cfg.AllowLAN, "allow-lan", false, "Allow non-loopback bind (use with caution)")
 	flag.BoolVar(&noBrowser, "no-browser", false, "Do not automatically open the web browser on startup")
-	flag.BoolVar(&openOnStart, "open-browser", false, "Automatically open the web browser even in system tray mode")
+	flag.BoolVar(&openOnStart, "open-browser", true, "Automatically open the web browser on startup")
 	flag.BoolVar(&noTray, "no-tray", false, "Disable system tray icon")
 	flag.BoolVar(&showVer, "version", false, "Print version and exit")
 	flag.Parse()
@@ -56,7 +56,7 @@ func main() {
 	}
 
 	useTray := !noTray && traySupported()
-	cfg.OpenBrowser = !noBrowser && (!useTray || openOnStart)
+	cfg.OpenBrowser = !noBrowser && openOnStart
 
 	logWriter, closeLog := openLogWriter(cfg.DataDir)
 	defer closeLog()

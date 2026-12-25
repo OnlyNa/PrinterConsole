@@ -53,6 +53,7 @@ export const useConsoleStore = defineStore('console', () => {
   const searchQuery = ref('')
   const selectedGroup = ref('ALL')
   const statusFilter = ref<StatusFilter>('all')
+  const versionFilter = ref('ALL')
   const attentionCategory = ref<AttentionCategory>('all')
   const activeControlDeviceId = ref<string | null>(null)
   const controlAutoAcquire = ref(false)
@@ -299,12 +300,19 @@ export const useConsoleStore = defineStore('console', () => {
       } else if (statusFilter.value === 'offline') {
         if (v.status.reachability !== 'OFFLINE' && v.status.summary_status !== 'OFFLINE') return false
       }
+      const fwVer = (v.status.firmware_version || v.device.firmware_version || '').trim().replace(/^v/i, '')
+      if (versionFilter.value === '__EMPTY__') {
+        if (fwVer !== '') return false
+      } else if (versionFilter.value !== 'ALL') {
+        if (fwVer !== versionFilter.value) return false
+      }
       if (!q) return true
       return (
         v.device.name.toLowerCase().includes(q) ||
         v.device.host.toLowerCase().includes(q) ||
         v.device.group_name.toLowerCase().includes(q) ||
-        v.device.notes.toLowerCase().includes(q)
+        v.device.notes.toLowerCase().includes(q) ||
+        fwVer.toLowerCase().includes(q)
       )
     })
     if (statusFilter.value === 'attention') {
@@ -587,6 +595,7 @@ export const useConsoleStore = defineStore('console', () => {
     searchQuery.value = hostOrName
     selectedGroup.value = 'ALL'
     statusFilter.value = 'all'
+    versionFilter.value = 'ALL'
     attentionCategory.value = 'all'
     nav.value = 'devices'
     discoveryDrawerOpen.value = false
@@ -596,6 +605,7 @@ export const useConsoleStore = defineStore('console', () => {
     searchQuery.value = ''
     selectedGroup.value = 'ALL'
     statusFilter.value = 'all'
+    versionFilter.value = 'ALL'
     attentionCategory.value = 'all'
   }
 
@@ -1254,6 +1264,7 @@ export const useConsoleStore = defineStore('console', () => {
     searchQuery,
     selectedGroup,
     statusFilter,
+    versionFilter,
     attentionCategory,
     activeControlDeviceId,
     activeControlDevice,

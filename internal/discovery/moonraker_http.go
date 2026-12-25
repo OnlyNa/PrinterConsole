@@ -45,15 +45,16 @@ func drainAndClose(body io.ReadCloser) {
 
 // MoonrakerProbeResult captures the outcome of probing Moonraker's HTTP API.
 type MoonrakerProbeResult struct {
-	Reachable    bool
-	AuthRequired bool
-	Version      string
-	UUID         string
-	Hostname     string
-	MACAddress   string
-	AllMACs      []string
-	KlippyState  string
-	Error        string
+	Reachable       bool
+	AuthRequired    bool
+	Version         string
+	FirmwareVersion string
+	UUID            string
+	Hostname        string
+	MACAddress      string
+	AllMACs         []string
+	KlippyState     string
+	Error           string
 }
 
 // SanitizeRoutePrefix ensures an mDNS-supplied route_prefix cannot smuggle schemes,
@@ -157,11 +158,14 @@ func probeBaseURL(ctx context.Context, client *http.Client, baseURL, probedIP st
 	out.KlippyState = strings.TrimSpace(serverInfo.Result.KlippyState)
 	out.UUID = strings.TrimSpace(serverInfo.Result.InstanceUUID)
 
-	// Best-effort query for system_info (MAC / hostname) and instance_uuid if missing.
+	// Best-effort query for system_info (MAC / hostname), firmware_version, and instance_uuid if missing.
 	if out.UUID == "" {
 		if uuid := fetchMoonrakerUUID(ctx, client, baseURL); uuid != "" {
 			out.UUID = uuid
 		}
+	}
+	if fwVer := fetchMoonrakerDatabaseString(ctx, client, baseURL, "fibretouch", "firmware_version"); fwVer != "" {
+		out.FirmwareVersion = fwVer
 	}
 	if mac, allMACs, host := fetchSystemInfo(ctx, client, baseURL, probedIP); mac != "" || len(allMACs) > 0 || host != "" {
 		out.MACAddress = mac
@@ -172,7 +176,11 @@ func probeBaseURL(ctx context.Context, client *http.Client, baseURL, probedIP st
 }
 
 func fetchMoonrakerUUID(ctx context.Context, client *http.Client, baseURL string) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/server/database/item?namespace=moonraker&key=instance_uuid", nil)
+	return fetchMoonrakerDatabaseString(ctx, client, baseURL, "moonraker", "instance_uuid")
+}
+
+func fetchMoonrakerDatabaseString(ctx context.Context, client *http.Client, baseURL, namespace, key string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/server/database/item?namespace=%s&key=%s", baseURL, namespace, key), nil)
 	if err != nil {
 		return ""
 	}
@@ -186,13 +194,28 @@ func fetchMoonrakerUUID(ctx context.Context, client *http.Client, baseURL string
 	}
 	var res struct {
 		Result struct {
-			Value string `json:"value"`
+			Value any `json:"value"`
 		} `json:"result"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&res); err != nil {
 		return ""
 	}
-	return strings.TrimSpace(res.Result.Value)
+	if res.Result.Value == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(res.Result.Value))
+}
+
+// FetchMoonrakerFirmwareVersion queries Moonraker's fibretouch namespace for the
+// current printer firmware_version. Returns empty string on error or if unset.
+func FetchMoonrakerFirmwareVersion(ctx context.Context, baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return ""
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	return fetchMoonrakerDatabaseString(reqCtx, newMoonrakerHTTPClient(2500*time.Millisecond), base, "fibretouch", "firmware_version")
 }
 
 func isVirtualInterfaceName(name string) bool {

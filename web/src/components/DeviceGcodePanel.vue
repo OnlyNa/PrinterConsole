@@ -36,7 +36,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'switch-mode', mode: 'terminal'): void
+  (e: 'switch-mode', mode: 'terminal' | 'camera'): void
 }>()
 
 const message = useMessage()
@@ -687,6 +687,9 @@ onBeforeUnmount(() => {
           <button type="button" role="tab" aria-selected="true" class="pane-tab active">G-code</button>
           <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'terminal')">
             SSH 终端
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'camera')">
+            摄像头
           </button>
         </div>
         <span class="gcode-host mono truncate" :title="endpointLabel">{{ endpointLabel }}</span>

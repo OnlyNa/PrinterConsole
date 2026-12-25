@@ -52,6 +52,7 @@ type Device struct {
 	MoonrakerHTTPSPort   int        `json:"moonraker_https_port,omitempty"`
 	MoonrakerRoutePrefix string     `json:"moonraker_route_prefix,omitempty"`
 	MoonrakerVersion     string     `json:"moonraker_version,omitempty"`
+	FirmwareVersion      string     `json:"firmware_version,omitempty"`
 	MDNSServiceName      string     `json:"mdns_service_name,omitempty"`
 	MDNSHostname         string     `json:"mdns_hostname,omitempty"`
 	MACAddress           string     `json:"mac_address,omitempty"`
@@ -88,6 +89,7 @@ type DeviceInput struct {
 	MoonrakerHTTPSPort   int      `json:"moonraker_https_port,omitempty"`
 	MoonrakerRoutePrefix string   `json:"moonraker_route_prefix,omitempty"`
 	MoonrakerVersion     string   `json:"moonraker_version,omitempty"`
+	FirmwareVersion      string   `json:"firmware_version,omitempty"`
 	MDNSServiceName      string   `json:"mdns_service_name,omitempty"`
 	MDNSHostname         string   `json:"mdns_hostname,omitempty"`
 	MACAddress           string   `json:"mac_address,omitempty"`
@@ -342,6 +344,7 @@ type DeviceStatus struct {
 	IdentityConflict      bool                 `json:"identity_conflict,omitempty"`
 	ConflictReason        string               `json:"conflict_reason,omitempty"`
 	MoonrakerVersion      string               `json:"moonraker_version,omitempty"`
+	FirmwareVersion       string               `json:"firmware_version,omitempty"`
 	MoonrakerAuthRequired bool                 `json:"moonraker_auth_required,omitempty"`
 	ActiveWebStreams      int                  `json:"active_web_streams"`
 	HasAISession          bool                 `json:"has_ai_session"`

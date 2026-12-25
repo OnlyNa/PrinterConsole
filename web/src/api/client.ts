@@ -1,6 +1,8 @@
 import type {
   AuditRecord,
   ControlLeaseSummary,
+  DeviceCamera,
+  DeviceCamerasState,
   DeviceInput,
   DeviceStatus,
   DeviceLogFile,
@@ -88,6 +90,21 @@ export function terminalWsUrl(deviceId: string, sessionId: string, cols?: number
   if (cols && cols > 0) params.set('cols', String(Math.floor(cols)))
   if (rows && rows > 0) params.set('rows', String(Math.floor(rows)))
   return `${wsBaseUrl()}/ws/v1/devices/${encodeURIComponent(deviceId)}/terminal?${params.toString()}`
+}
+
+export function cameraStreamUrl(deviceId: string, camId?: string): string {
+  const params = new URLSearchParams()
+  if (camId) params.set('cam', camId)
+  const qs = params.toString()
+  return `/api/v1/devices/${encodeURIComponent(deviceId)}/camera/stream${qs ? `?${qs}` : ''}`
+}
+
+export function cameraSnapshotUrl(deviceId: string, camId?: string, download = false): string {
+  const params = new URLSearchParams()
+  if (camId) params.set('cam', camId)
+  if (download) params.set('download', '1')
+  const qs = params.toString()
+  return `/api/v1/devices/${encodeURIComponent(deviceId)}/camera/snapshot${qs ? `?${qs}` : ''}`
 }
 
 export interface UpdateProgress {
@@ -311,6 +328,8 @@ export const api = {
     request<{ deleted: boolean }>(`/api/v1/gcode/presets/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  getDeviceCameras: (deviceId: string) =>
+    request<DeviceCamerasState>(`/api/v1/devices/${encodeURIComponent(deviceId)}/cameras`),
 }
 
 export interface DownloadProgress {

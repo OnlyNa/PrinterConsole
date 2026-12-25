@@ -46,11 +46,48 @@ const statusLabels: Record<StatusFilter, string> = {
   offline: '离线设备',
 }
 
+function normalizeFirmwareVersion(ver?: string): string {
+  return (ver || '').trim().replace(/^v/i, '')
+}
+
+function getDeviceFirmwareVersion(r: DeviceView): string {
+  return normalizeFirmwareVersion(r.status.firmware_version || r.device.firmware_version)
+}
+
+const versionOptions = computed(() => {
+  const counts = new Map<string, number>()
+  let emptyCount = 0
+  for (const r of store.devices) {
+    const v = getDeviceFirmwareVersion(r)
+    if (!v) {
+      emptyCount += 1
+    } else {
+      counts.set(v, (counts.get(v) || 0) + 1)
+    }
+  }
+  const sorted = Array.from(counts.keys()).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+  const opts = [
+    { label: `全部版本 (${store.devices.length})`, value: 'ALL' },
+    ...sorted.map((v) => ({ label: `v${v} (${counts.get(v)})`, value: v })),
+  ]
+  if (emptyCount > 0) {
+    opts.push({ label: `未获取版本 (${emptyCount})`, value: '__EMPTY__' })
+  }
+  return opts
+})
+
+watch(versionOptions, (opts) => {
+  if (store.versionFilter !== 'ALL' && !opts.some((o) => o.value === store.versionFilter)) {
+    store.versionFilter = 'ALL'
+  }
+})
+
 const hasActiveFilters = computed(
   () =>
     store.searchQuery.trim() !== '' ||
     store.selectedGroup !== 'ALL' ||
     store.statusFilter !== 'all' ||
+    store.versionFilter !== 'ALL' ||
     store.attentionCategory !== 'all',
 )
 
@@ -288,6 +325,35 @@ const columns: DataTableColumns<DeviceView> = [
     },
   },
   {
+    title: '固件版本',
+    key: 'firmware_version',
+    width: 145,
+    render: (r) => {
+      const fwVer = getDeviceFirmwareVersion(r)
+      if (!fwVer) {
+        return h('span', { class: 'ver-empty', title: '设备尚未在线同步过固件版本号' }, '—')
+      }
+      const isOffline = r.status.reachability === 'OFFLINE' || r.status.summary_status === 'OFFLINE'
+      const moonrakerVer = (r.status.moonraker_version || r.device.moonraker_version || '').trim()
+      const tipLines = [`上位机固件: v${fwVer}`]
+      if (moonrakerVer) tipLines.push(`Moonraker: ${moonrakerVer}`)
+      if (isOffline) tipLines.push('状态: 离线前最后已知版本')
+      return h('div', { class: 'cell-stack' }, [
+        h('div', [
+          h(
+            'span',
+            {
+              class: ['ver-pill', 'mono', isOffline ? 'cached' : ''].filter(Boolean).join(' '),
+              title: tipLines.join('\n'),
+            },
+            `v${fwVer}`,
+          ),
+        ]),
+        isOffline ? h('span', { class: 'ver-sub' }, '离线缓存') : null,
+      ])
+    },
+  },
+  {
     title: 'AI 权限',
     key: 'ai_mode',
     width: 96,
@@ -354,8 +420,8 @@ const columns: DataTableColumns<DeviceView> = [
         v-model:value="store.searchQuery"
         size="small"
         clearable
-        placeholder="搜索名称 / IP / 分组..."
-        style="width: 220px"
+        placeholder="搜索名称 / IP / 分组 / 版本号..."
+        style="width: 235px"
       />
       <NSelect
         v-model:value="store.selectedGroup"
@@ -369,6 +435,12 @@ const columns: DataTableColumns<DeviceView> = [
         :options="statusOptions"
         style="width: 145px"
         @update:value="(v: StatusFilter) => { if (v !== 'attention') store.attentionCategory = 'all' }"
+      />
+      <NSelect
+        v-model:value="store.versionFilter"
+        size="small"
+        :options="versionOptions"
+        style="width: 170px"
       />
       <div v-if="hasActiveFilters" class="active-filter-chips">
         <NTag v-if="store.searchQuery.trim()" size="small" closable @close="store.searchQuery = ''">
@@ -384,6 +456,14 @@ const columns: DataTableColumns<DeviceView> = [
           @close="store.statusFilter = 'all'; store.attentionCategory = 'all'"
         >
           状态: {{ statusLabels[store.statusFilter] }}
+        </NTag>
+        <NTag
+          v-if="store.versionFilter !== 'ALL'"
+          size="small"
+          closable
+          @close="store.versionFilter = 'ALL'"
+        >
+          固件版本: {{ store.versionFilter === '__EMPTY__' ? '未获取版本' : `v${store.versionFilter}` }}
         </NTag>
         <NButton size="tiny" quaternary type="primary" @click="store.clearFilters()">清空筛选</NButton>
       </div>
@@ -569,5 +649,29 @@ const columns: DataTableColumns<DeviceView> = [
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+:deep(.ver-pill) {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  line-height: 1.25;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--pc-surface-alt);
+  border: 1px solid var(--pc-border);
+  color: var(--pc-text);
+  white-space: nowrap;
+}
+:deep(.ver-pill.cached) {
+  color: var(--pc-muted);
+  border-style: dashed;
+}
+:deep(.ver-empty) {
+  color: var(--pc-muted);
+  font-size: 12px;
+}
+:deep(.ver-sub) {
+  font-size: 11px;
+  color: var(--pc-muted);
 }
 </style>

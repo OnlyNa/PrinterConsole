@@ -74,7 +74,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'switch-mode', mode: 'gcode'): void
+  (e: 'switch-mode', mode: 'gcode' | 'camera'): void
 }>()
 
 const store = useConsoleStore()
@@ -407,6 +407,9 @@ onBeforeUnmount(() => {
             G-code
           </button>
           <button type="button" role="tab" aria-selected="true" class="pane-tab active">SSH 终端</button>
+          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'camera')">
+            摄像头
+          </button>
         </div>
         <span v-else class="term-title" :title="devView.device.name">{{ devView.device.name }}</span>
         <span class="term-host mono truncate">

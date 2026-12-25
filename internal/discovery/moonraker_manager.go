@@ -786,6 +786,9 @@ func (m *MoonrakerManager) HandleMDNSEvent(ctx context.Context, ev MDNSEvent) {
 	rec.Port = port
 	rec.HTTPSPort = txtHTTPS
 	rec.RoutePrefix = txtRoute
+	if probeRes.FirmwareVersion != "" {
+		rec.FirmwareVersion = probeRes.FirmwareVersion
+	}
 	if probeRes.MACAddress != "" {
 		rec.MACAddress = probeRes.MACAddress
 	}
@@ -1325,6 +1328,7 @@ func recordMeaningfullyChanged(a, b storage.DiscoveredDeviceRecord) bool {
 		a.UUID != b.UUID ||
 		a.Hostname != b.Hostname ||
 		a.Version != b.Version ||
+		a.FirmwareVersion != b.FirmwareVersion ||
 		a.NetworkState != b.NetworkState ||
 		a.DiscoveryState != b.DiscoveryState ||
 		a.ManagedDeviceID != b.ManagedDeviceID ||

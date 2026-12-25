@@ -23,6 +23,7 @@ export interface Device {
   moonraker_https_port?: number
   moonraker_route_prefix?: string
   moonraker_version?: string
+  firmware_version?: string
   mdns_service_name?: string
   mdns_hostname?: string
   mac_address?: string
@@ -129,6 +130,7 @@ export interface DeviceStatus {
   identity_conflict?: boolean
   conflict_reason?: string
   moonraker_version?: string
+  firmware_version?: string
   moonraker_auth_required?: boolean
   active_web_streams: number
   has_ai_session: boolean
@@ -406,4 +408,31 @@ export interface GcodePresetInput {
   script: string
   description?: string
   sort_order?: number
+}
+
+export interface DeviceCamera {
+  id: string
+  name: string
+  location?: string
+  service?: string
+  enabled: boolean
+  target_fps?: number
+  flip_horizontal: boolean
+  flip_vertical: boolean
+  rotation: number
+  aspect_ratio?: string
+  has_stream: boolean
+  has_snapshot: boolean
+  stream_url?: string
+  snapshot_url?: string
+  source_url?: string
+}
+
+export interface DeviceCamerasState {
+  device_id: string
+  endpoint?: string
+  reachable: boolean
+  auth_required?: boolean
+  error?: string
+  cameras: DeviceCamera[]
 }

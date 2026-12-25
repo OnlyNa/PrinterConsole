@@ -240,6 +240,7 @@ func NewService(
 			hub.UpdateStatus(d.ID, func(st *device.DeviceStatus) {
 				st.ControlMode = device.ControlReadOnly
 				st.MoonrakerVersion = d.MoonrakerVersion
+				st.FirmwareVersion = d.FirmwareVersion
 			})
 		}
 	}
@@ -268,17 +269,19 @@ func printJobEqual(a, b *device.PrintJobStatus) bool {
 func (s *Service) runPrintJobPoller(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
+	var tick int
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.pollPrintJobsOnce(ctx)
+			s.pollPrintJobsOnce(ctx, tick)
+			tick++
 		}
 	}
 }
 
-func (s *Service) pollPrintJobsOnce(ctx context.Context) {
+func (s *Service) pollPrintJobsOnce(ctx context.Context, tick int) {
 	devs, err := s.store.ListDevices(ctx)
 	if err != nil || len(devs) == 0 {
 		return
@@ -302,17 +305,28 @@ func (s *Service) pollPrintJobsOnce(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			job := discovery.FetchMoonrakerPrintJob(ctx, moonrakerBaseURL(d))
+			baseURL := moonrakerBaseURL(d)
+			job := discovery.FetchMoonrakerPrintJob(ctx, baseURL)
 			if ctx.Err() != nil {
 				return
 			}
 			prev := s.monitor.GetStatus(d.ID).PrintJob
-			if printJobEqual(prev, job) {
-				return
+			if !printJobEqual(prev, job) {
+				s.monitor.UpdateStatus(d.ID, func(st *device.DeviceStatus) {
+					st.PrintJob = job
+				})
 			}
-			s.monitor.UpdateStatus(d.ID, func(st *device.DeviceStatus) {
-				st.PrintJob = job
-			})
+			if d.FirmwareVersion == "" || tick%6 == 0 {
+				if fwVer := discovery.FetchMoonrakerFirmwareVersion(ctx, baseURL); fwVer != "" && fwVer != d.FirmwareVersion && ctx.Err() == nil {
+					if latest, err := s.store.GetDevice(ctx, d.ID); err == nil && latest.FirmwareVersion != fwVer {
+						latest.FirmwareVersion = fwVer
+						_ = s.store.UpdateDevice(ctx, latest)
+					}
+					s.monitor.UpdateStatus(d.ID, func(st *device.DeviceStatus) {
+						st.FirmwareVersion = fwVer
+					})
+				}
+			}
 		}()
 	}
 	wg.Wait()
@@ -546,6 +560,7 @@ func (s *Service) createDeviceLocked(ctx context.Context, in device.DeviceInput)
 		MoonrakerHTTPSPort:   in.MoonrakerHTTPSPort,
 		MoonrakerRoutePrefix: in.MoonrakerRoutePrefix,
 		MoonrakerVersion:     in.MoonrakerVersion,
+		FirmwareVersion:      in.FirmwareVersion,
 		MDNSServiceName:      in.MDNSServiceName,
 		MDNSHostname:         in.MDNSHostname,
 		MACAddress:           strings.ToLower(strings.TrimSpace(in.MACAddress)),
@@ -1872,6 +1887,7 @@ func (s *Service) AuthorizeDiscoveredDevice(ctx context.Context, discoveryID str
 		MoonrakerHTTPSPort:   rec.HTTPSPort,
 		MoonrakerRoutePrefix: rec.RoutePrefix,
 		MoonrakerVersion:     rec.Version,
+		FirmwareVersion:      rec.FirmwareVersion,
 		MDNSServiceName:      rec.ServiceName,
 		MDNSHostname:         rec.Hostname,
 		MACAddress:           rec.MACAddress,
@@ -2025,6 +2041,9 @@ func (s *Service) handleDiscoveredAddressChange(ctx context.Context, devID, oldH
 	if rec.Version != "" {
 		dev.MoonrakerVersion = rec.Version
 	}
+	if rec.FirmwareVersion != "" {
+		dev.FirmwareVersion = rec.FirmwareVersion
+	}
 	if rec.ServiceName != "" {
 		dev.MDNSServiceName = rec.ServiceName
 	}
@@ -2049,6 +2068,7 @@ func (s *Service) handleDiscoveredAddressChange(ctx context.Context, devID, oldH
 		st.IdentityConflict = false
 		st.ConflictReason = ""
 		st.MoonrakerVersion = dev.MoonrakerVersion
+		st.FirmwareVersion = dev.FirmwareVersion
 		st.MoonrakerAuthRequired = rec.MoonrakerAuthRequired
 		st.LastError = ""
 	})
@@ -2086,6 +2106,10 @@ func (s *Service) syncDiscoveredMetadata(ctx context.Context, devID string, rec 
 		dev.MoonrakerVersion = rec.Version
 		changed = true
 	}
+	if rec.FirmwareVersion != "" && dev.FirmwareVersion != rec.FirmwareVersion {
+		dev.FirmwareVersion = rec.FirmwareVersion
+		changed = true
+	}
 	if rec.ServiceName != "" && dev.MDNSServiceName != rec.ServiceName {
 		dev.MDNSServiceName = rec.ServiceName
 		changed = true
@@ -2117,6 +2141,7 @@ func (s *Service) syncDiscoveredMetadata(ctx context.Context, devID string, rec 
 		st.IdentityConflict = false
 		st.ConflictReason = ""
 		st.MoonrakerVersion = dev.MoonrakerVersion
+		st.FirmwareVersion = dev.FirmwareVersion
 		st.MoonrakerAuthRequired = rec.MoonrakerAuthRequired
 	})
 }
