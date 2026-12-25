@@ -215,6 +215,10 @@ function confirmLeaveSettings() {
   act?.()
 }
 
+function openUpdateSettings() {
+  void store.openSettings('updates')
+}
+
 function selectNav(n: NavSection) {
   if (n === store.nav && !store.activeControlDeviceId) return
   guardSettingsLeave(() => {
@@ -272,6 +276,17 @@ function selectGroupFromSidebar(groupName: string) {
           </div>
 
           <div class="topbar-right">
+            <button
+              v-if="store.hasAvailableUpdate"
+              type="button"
+              class="disc-pill-btn update-pill-btn"
+              :title="`发现新版本 ${store.updateInfo?.latest}，点击查看更新详情`"
+              @click="openUpdateSettings"
+            >
+              <span class="dot dot-info" />
+              <span>新版本 {{ store.updateInfo?.latest }}</span>
+            </button>
+
             <button
               v-if="store.firmwareSummary"
               type="button"
@@ -389,7 +404,7 @@ function selectGroupFromSidebar(groupName: string) {
                 type="button"
                 class="nav-item"
                 :class="{ active: !store.activeControlDeviceId && store.nav === 'settings' }"
-                :title="store.sidebarCollapsed ? '系统与 AI 设置' : undefined"
+                :title="store.sidebarCollapsed ? (store.hasAvailableUpdate ? `系统与 AI 设置（新版本 ${store.updateInfo?.latest}）` : '系统与 AI 设置') : undefined"
                 :aria-label="store.sidebarCollapsed ? '系统与 AI 设置' : undefined"
                 @click="selectNav('settings')"
               >
@@ -398,6 +413,7 @@ function selectGroupFromSidebar(groupName: string) {
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                 </svg>
                 <span v-if="!store.sidebarCollapsed">系统与 AI 设置</span>
+                <span v-if="store.hasAvailableUpdate" class="nav-badge-dot" aria-hidden="true" />
               </button>
             </nav>
 
@@ -723,6 +739,7 @@ function selectGroupFromSidebar(groupName: string) {
   gap: 3px;
 }
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -752,6 +769,20 @@ function selectGroupFromSidebar(groupName: string) {
 }
 .nav-icon {
   flex-shrink: 0;
+}
+.nav-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pc-info);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.sidebar.collapsed .nav-badge-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  margin-left: 0;
 }
 .group-section {
   border-top: 1px solid var(--pc-border);
@@ -856,6 +887,13 @@ function selectGroupFromSidebar(groupName: string) {
 }
 .fw-pill-btn {
   font-weight: 500;
+}
+.update-pill-btn {
+  border-color: color-mix(in srgb, var(--pc-info) 45%, transparent);
+  font-weight: 500;
+}
+.dot-info {
+  background: var(--pc-info);
 }
 .fw-tone-running {
   border-color: color-mix(in srgb, var(--pc-info) 45%, transparent);

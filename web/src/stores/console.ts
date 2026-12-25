@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, nextTick, ref, watch } from 'vue'
-import { ApiError, api, eventsWsUrl, getTabSessionId } from '../api/client'
+import { ApiError, api, eventsWsUrl, getTabSessionId, type UpdateInfo } from '../api/client'
 import { firmware, type FirmwareRow, type FirmwareTask } from '../api/firmware'
 import type {
   AttentionCategory,
@@ -63,6 +63,8 @@ export const useConsoleStore = defineStore('console', () => {
   const devicesPage = ref(1)
   const overviewPage = ref(1)
   const discoveryDrawerOpen = ref(false)
+  const updateInfo = ref<UpdateInfo | null>(null)
+  const hasAvailableUpdate = computed(() => Boolean(updateInfo.value?.available && updateInfo.value?.latest))
   const logDrawerDeviceId = ref<string | null>(null)
 
   // Track which devices the user wants actively streaming in Overview, persisted across restarts.
@@ -499,6 +501,16 @@ export const useConsoleStore = defineStore('console', () => {
         api.listDiscoveredDevices().catch(() => null),
         api.getDefaultCredentials().catch(() => null),
       ])
+      if (updateInfo.value === null) {
+        void api
+          .getCachedUpdate()
+          .then((res) => {
+            if (res && updateInfo.value === null) {
+              updateInfo.value = res
+            }
+          })
+          .catch(() => {})
+      }
       devices.value = devRes.devices ?? []
       for (const v of devices.value) {
         reconcileAutoStream(v)
@@ -684,6 +696,8 @@ export const useConsoleStore = defineStore('console', () => {
             discoveredDevices.value.unshift(rec)
           }
           scheduleDiscoveryRefresh()
+        } else if (msg.type === 'update.available' && msg.payload) {
+          updateInfo.value = msg.payload as UpdateInfo
         } else if (
           msg.type === 'device.address_changed' ||
           msg.type === 'device.identity_conflict' ||
@@ -1229,6 +1243,20 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
+  async function refreshUpdate(force = false) {
+    const res = force ? await api.checkUpdate() : await api.getCachedUpdate()
+    updateInfo.value = res
+    return res
+  }
+
+  async function setUpdateAutoCheck(enabled: boolean) {
+    const res = await api.setUpdateAutoCheck(enabled)
+    if (updateInfo.value) {
+      updateInfo.value = { ...updateInfo.value, auto_check: res.auto_check }
+    }
+    return res
+  }
+
   async function openSettings(tab: SettingsTab = 'all', returnNav?: NavSection) {
     const origin = returnNav ?? (nav.value !== 'settings' ? nav.value : settingsReturnNav.value ?? 'overview')
     if (activeControlDeviceId.value) {
@@ -1277,6 +1305,10 @@ export const useConsoleStore = defineStore('console', () => {
     devicesPage,
     overviewPage,
     discoveryDrawerOpen,
+    updateInfo,
+    hasAvailableUpdate,
+    refreshUpdate,
+    setUpdateAutoCheck,
     logDrawerDeviceId,
     logDrawerDevice,
     desiredStreams,

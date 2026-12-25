@@ -34,6 +34,7 @@ type Runtime struct {
 	ListenURL   string
 	Log         *slog.Logger
 	UpdateReady <-chan string
+	cancelBg    context.CancelFunc
 }
 
 // Start initializes storage, secret vault, application services, MCP handler,
@@ -108,8 +109,11 @@ func Start(cfg config.Config, log *slog.Logger) (*Runtime, error) {
 	actualAddr := ln.Addr().String()
 	cfg.ListenAddr = actualAddr
 	updateReady := make(chan string, 1)
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	updater := newUpdateService(store, svc.MonitorHub(), log, updateReady)
+	updater.start(bgCtx)
 	mux := http.NewServeMux()
-	mux.Handle("/api/v1/update", security.LocalHTTPGuard(false, updateHandler(updateReady)))
+	mux.Handle("/api/v1/update", security.LocalHTTPGuard(false, updater.handler()))
 	mux.Handle("/", srv.Handler())
 	httpSrv := &http.Server{
 		Handler:           mux,
@@ -126,6 +130,7 @@ func Start(cfg config.Config, log *slog.Logger) (*Runtime, error) {
 		ListenURL:   "http://" + actualAddr,
 		Log:         log,
 		UpdateReady: updateReady,
+		cancelBg:    bgCancel,
 	}
 
 	go func() {
@@ -140,6 +145,9 @@ func Start(cfg config.Config, log *slog.Logger) (*Runtime, error) {
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r == nil {
 		return nil
+	}
+	if r.cancelBg != nil {
+		r.cancelBg()
 	}
 	err := r.HTTPServer.Shutdown(ctx)
 	r.Service.Close()

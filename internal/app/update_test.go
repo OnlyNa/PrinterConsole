@@ -13,6 +13,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"printer-console/internal/monitor"
 )
 
 type releaseTransport func(*http.Request) (*http.Response, error)
@@ -192,5 +195,88 @@ func TestUpdateProgressLocalOnly(t *testing.T) {
 		if err != nil || result["executable"] != want {
 			t.Fatalf("wrong target: %v, want %s (%v)", result["executable"], want, err)
 		}
+	}
+}
+
+func TestUpdateServiceCacheAutoCheckAndBroadcast(t *testing.T) {
+	if runtime.GOARCH != "amd64" || (runtime.GOOS != "windows" && runtime.GOOS != "linux") {
+		t.Skip("platform has no release asset")
+	}
+	hub := monitor.NewHub()
+	sub, unsub := hub.Subscribe()
+	defer unsub()
+
+	svc := newUpdateService(nil, hub, nil, nil)
+	svc.client = &http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+		body := `[{"tag_name":"v999.0.0","body":"新功能说明","assets":[
+			{"name":"PrinterConsole-windows-amd64.exe","size":42},
+			{"name":"printer-console-linux-amd64","size":42}
+		]}]`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+
+	handler := svc.handler()
+
+	// 1. Initial cached snapshot before any check
+	req := httptest.NewRequest("GET", "/api/v1/update?cached=1", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cached GET failed: %d", rec.Code)
+	}
+	var snap updateInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Available || !snap.AutoCheck {
+		t.Fatalf("unexpected initial snapshot: %+v", snap)
+	}
+
+	// 2. Toggle auto_check via PATCH
+	patchReq := httptest.NewRequest("PATCH", "/api/v1/update", strings.NewReader(`{"auto_check":false}`))
+	patchReq.RemoteAddr = "127.0.0.1:1234"
+	patchRec := httptest.NewRecorder()
+	handler.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	if svc.isAutoCheck() {
+		t.Fatalf("expected autoCheck to be false")
+	}
+
+	// 3. checkAndCache populates cache and broadcasts update.available
+	info, err := svc.checkAndCache(context.Background())
+	if err != nil {
+		t.Fatalf("checkAndCache: %v", err)
+	}
+	if !info.Available || info.Latest != "v999.0.0" || info.CheckedAt == "" {
+		t.Fatalf("unexpected checkAndCache result: %+v", info)
+	}
+
+	select {
+	case raw := <-sub:
+		var ev monitor.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type != "update.available" {
+			t.Fatalf("expected update.available, got %s", ev.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for update.available event")
+	}
+
+	// 4. Cached GET now returns available update
+	req2 := httptest.NewRequest("GET", "/api/v1/update?cached=1", nil)
+	req2.RemoteAddr = "127.0.0.1:1234"
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	var snap2 updateInfo
+	if err := json.Unmarshal(rec2.Body.Bytes(), &snap2); err != nil {
+		t.Fatal(err)
+	}
+	if !snap2.Available || snap2.Latest != "v999.0.0" || snap2.AutoCheck {
+		t.Fatalf("unexpected cached snapshot after check: %+v", snap2)
 	}
 }

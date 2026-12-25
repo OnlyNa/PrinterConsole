@@ -107,6 +107,16 @@ export function cameraSnapshotUrl(deviceId: string, camId?: string, download = f
   return `/api/v1/devices/${encodeURIComponent(deviceId)}/camera/snapshot${qs ? `?${qs}` : ''}`
 }
 
+export interface UpdateInfo {
+  current: string
+  latest: string
+  available: boolean
+  notes: string
+  size: number
+  checked_at?: string
+  auto_check?: boolean
+}
+
 export interface UpdateProgress {
   current: string
   executable: string
@@ -116,8 +126,13 @@ export interface UpdateProgress {
 }
 
 export const api = {
-  checkUpdate: () =>
-    request<{ current: string; latest: string; available: boolean; notes: string; size: number }>('/api/v1/update'),
+  checkUpdate: () => request<UpdateInfo>('/api/v1/update'),
+  getCachedUpdate: () => request<UpdateInfo>('/api/v1/update?cached=1'),
+  setUpdateAutoCheck: (autoCheck: boolean) =>
+    request<{ auto_check: boolean }>('/api/v1/update', {
+      method: 'PATCH',
+      body: JSON.stringify({ auto_check: autoCheck }),
+    }),
   updateProgress: (signal?: AbortSignal) => request<UpdateProgress>('/api/v1/update?progress=1', { signal }),
   installUpdate: (version: string) =>
     request('/api/v1/update', { method: 'POST', headers: { 'X-PrinterConsole-Update': version } }),

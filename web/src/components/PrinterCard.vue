@@ -311,6 +311,18 @@ const moreMenuOptions = computed<DropdownOption[]>(() => {
   return opts
 })
 
+function handleCardDblClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  if (
+    target?.closest(
+      'button, a, input, textarea, select, label, .n-checkbox, .n-popover, .n-dropdown-menu, .inline-panel, .card-select-wrap',
+    )
+  ) {
+    return
+  }
+  emit('open-control', props.view.device.id, false)
+}
+
 function handleMoreAction(key: string) {
   switch (key) {
     case 'revoke_ai':
@@ -345,7 +357,7 @@ function handleMoreAction(key: string) {
 </script>
 
 <template>
-  <article class="printer-card" :class="`cols-${cardCols}`">
+  <article class="printer-card" :class="`cols-${cardCols}`" @dblclick="handleCardDblClick">
     <header class="card-header">
       <div class="card-title-row">
         <span v-if="selectable" class="card-select-wrap" @click.stop>
@@ -483,7 +495,7 @@ function handleMoreAction(key: string) {
       </div>
     </header>
 
-    <div class="screen-box" title="双击打开只读详情观察" @dblclick="emit('open-control', view.device.id, false)">
+    <div class="screen-box" title="双击打开单设备页面">
       <VncScreen
         v-if="streamActive"
         ref="vncRef"

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"os"
@@ -18,12 +19,20 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"printer-console/internal/monitor"
+	"printer-console/internal/storage"
 )
 
 const repoURL = "https://api.github.com/repos/OnlyNa/PrinterConsole"
 const releaseURL = repoURL + "/releases?per_page=20"
 const maxUpdateSize = 128 << 20
 const maxExpandedReleases = 5
+const (
+	updateAutoCheckKey  = "update.auto_check"
+	updateStartupDelay  = 30 * time.Second
+	updateCheckInterval = 6 * time.Hour
+)
 
 var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
@@ -47,6 +56,8 @@ type updateInfo struct {
 	Available bool   `json:"available"`
 	Notes     string `json:"notes"`
 	Size      int64  `json:"size"`
+	CheckedAt string `json:"checked_at,omitempty"`
+	AutoCheck bool   `json:"auto_check"`
 	asset     releaseAsset
 }
 
@@ -374,9 +385,143 @@ func downloadUpdate(ctx context.Context, client *http.Client, info updateInfo, p
 	return writeUpdate(dst, res.Body, info.asset.Size, digest, progress)
 }
 
+type updateService struct {
+	store     *storage.Store
+	hub       *monitor.Hub
+	log       *slog.Logger
+	client    *http.Client
+	ready     chan<- string
+	cacheMu   sync.RWMutex
+	cached    *updateInfo
+	autoCheck bool
+}
+
+func newUpdateService(store *storage.Store, hub *monitor.Hub, log *slog.Logger, ready chan<- string) *updateService {
+	if log == nil {
+		log = slog.Default()
+	}
+	autoCheck := true
+	if store != nil {
+		if val, ok, err := store.GetSetting(context.Background(), updateAutoCheckKey); err == nil && ok && val == "0" {
+			autoCheck = false
+		}
+	}
+	return &updateService{
+		store:     store,
+		hub:       hub,
+		log:       log,
+		client:    &http.Client{Timeout: 2 * time.Minute},
+		ready:     ready,
+		autoCheck: autoCheck,
+	}
+}
+
+func (s *updateService) isAutoCheck() bool {
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	return s.autoCheck
+}
+
+func (s *updateService) setAutoCheck(ctx context.Context, enabled bool) error {
+	if s.store != nil {
+		val := "0"
+		if enabled {
+			val = "1"
+		}
+		if err := s.store.SetSetting(ctx, updateAutoCheckKey, val); err != nil {
+			return err
+		}
+	}
+	s.cacheMu.Lock()
+	s.autoCheck = enabled
+	if s.cached != nil {
+		s.cached.AutoCheck = enabled
+	}
+	s.cacheMu.Unlock()
+	return nil
+}
+
+func (s *updateService) cachedSnapshot() updateInfo {
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	if s.cached != nil {
+		cp := *s.cached
+		cp.AutoCheck = s.autoCheck
+		return cp
+	}
+	return updateInfo{
+		Current:   "v" + Version,
+		AutoCheck: s.autoCheck,
+	}
+}
+
+func (s *updateService) checkAndCache(ctx context.Context) (updateInfo, error) {
+	info, err := latestUpdate(ctx, s.client)
+	if err != nil {
+		return info, err
+	}
+	if info.Available {
+		info.Notes = previewNotes(info)
+	}
+	info.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+
+	s.cacheMu.Lock()
+	info.AutoCheck = s.autoCheck
+	cp := info
+	s.cached = &cp
+	s.cacheMu.Unlock()
+
+	if info.Available && s.hub != nil {
+		s.hub.Broadcast(monitor.Event{
+			Type:      "update.available",
+			Payload:   info,
+			Timestamp: time.Now().UTC(),
+		})
+	}
+	return info, nil
+}
+
+func (s *updateService) silentCheck(ctx context.Context) {
+	if !s.isAutoCheck() {
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if _, err := s.checkAndCache(checkCtx); err != nil {
+		s.log.Debug("background update check skipped", "err", err)
+	}
+}
+
+func (s *updateService) start(ctx context.Context) {
+	go func() {
+		timer := time.NewTimer(updateStartupDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			s.silentCheck(ctx)
+		}
+
+		ticker := time.NewTicker(updateCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.silentCheck(ctx)
+			}
+		}
+	}()
+}
+
 func updateHandler(ready chan<- string) http.Handler {
+	return newUpdateService(nil, nil, nil, ready).handler()
+}
+
+func (s *updateService) handler() http.Handler {
 	exe, targetErr := updateTarget()
-	client := &http.Client{Timeout: 2 * time.Minute}
 	var mu sync.Mutex
 	progress := &updateProgress{stage: "idle"}
 	installed := false
@@ -392,9 +537,24 @@ func updateHandler(ready chan<- string) http.Handler {
 			fail(http.StatusForbidden, errors.New("updates must be run from the host computer"))
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodPost {
-			w.Header().Set("Allow", "GET, POST")
+		if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodPatch {
+			w.Header().Set("Allow", "GET, POST, PATCH")
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Method == http.MethodPatch {
+			var body struct {
+				AutoCheck bool `json:"auto_check"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+				fail(http.StatusBadRequest, errors.New("invalid request body"))
+				return
+			}
+			if err := s.setAutoCheck(r.Context(), body.AutoCheck); err != nil {
+				fail(http.StatusInternalServerError, err)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"auto_check": body.AutoCheck})
 			return
 		}
 		if targetErr != nil {
@@ -405,6 +565,10 @@ func updateHandler(ready chan<- string) http.Handler {
 			status := progress.snapshot()
 			status["executable"] = exe
 			_ = json.NewEncoder(w).Encode(status)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Query().Get("cached") == "1" {
+			_ = json.NewEncoder(w).Encode(s.cachedSnapshot())
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -429,16 +593,18 @@ func updateHandler(ready chan<- string) http.Handler {
 			}()
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		info, err := latestUpdate(ctx, client)
+		var info updateInfo
+		if r.Method == http.MethodGet {
+			info, err = s.checkAndCache(ctx)
+		} else {
+			info, err = latestUpdate(ctx, s.client)
+		}
 		cancel()
 		if err != nil {
 			fail(http.StatusBadGateway, err)
 			return
 		}
 		if r.Method == http.MethodGet {
-			if info.Available {
-				info.Notes = previewNotes(info)
-			}
 			_ = json.NewEncoder(w).Encode(info)
 			return
 		}
@@ -446,13 +612,13 @@ func updateHandler(ready chan<- string) http.Handler {
 			fail(http.StatusConflict, errors.New("release changed, check for updates again"))
 			return
 		}
-		if err := installUpdate(r.Context(), client, info, progress, exe); err != nil {
+		if err := installUpdate(r.Context(), s.client, info, progress, exe); err != nil {
 			fail(http.StatusInternalServerError, err)
 			return
 		}
 		installed = true
 		progress.set("restarting", info.Size)
 		w.WriteHeader(http.StatusAccepted)
-		ready <- exe
+		s.ready <- exe
 	})
 }

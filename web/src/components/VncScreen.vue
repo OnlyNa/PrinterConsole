@@ -489,6 +489,9 @@ onBeforeUnmount(() => {
   max-height: 100%;
   object-fit: contain;
 }
+.vnc-stage:not(.interactive):not(.is-original-scale) :deep(canvas) {
+  pointer-events: none;
+}
 .vnc-stage.interactive {
   cursor: crosshair;
 }

@@ -59,13 +59,20 @@ const credBaseline = ref<DefaultCredentialsConfig | null>(null)
 const credPassword = ref('')
 const credSyncMode = ref<DefaultCredentialsSyncMode>('new_only')
 const credImpact = ref<DefaultCredentialsImpact | null>(null)
-const update = ref<Awaited<ReturnType<typeof api.checkUpdate>> | null>(null)
+const update = computed(() => store.updateInfo)
 const updateExecutable = ref('')
 const startedFromDownloads = computed(() => /[\\/](Downloads|下载)[\\/]/i.test(updateExecutable.value))
 const updateBusy = ref(false)
+const autoCheckBusy = ref(false)
 const updateStatus = ref('')
 const updateRestarting = ref(false)
 const renderedReleaseNotes = computed(() => renderMarkdown(update.value?.notes || ''))
+const hasActiveTasksBeforeRestart = computed(
+  () =>
+    store.firmwareSummary?.tone === 'running' ||
+    Object.keys(store.heldLeases).length > 0 ||
+    Boolean(store.activeControlDeviceId),
+)
 const pendingLeaveTab = ref<SettingsTab | null>(null)
 const updateConfirmOpen = ref(false)
 const progress = ref<Awaited<ReturnType<typeof api.updateProgress>> | null>(null)
@@ -89,6 +96,19 @@ function formatSize(bytes: number) {
   return (bytes / 1024 / 1024).toFixed(1) + ' MiB'
 }
 
+function formatCheckedAt(ts?: string) {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
 async function pollUpdateProgress(signal: AbortSignal) {
   while (!signal.aborted) {
     await new Promise((resolve) => setTimeout(resolve, 350))
@@ -104,17 +124,28 @@ async function pollUpdateProgress(signal: AbortSignal) {
 
 async function checkUpdate() {
   updateBusy.value = true
-  update.value = null
   updateStatus.value = ''
   try {
-    update.value = await api.checkUpdate()
-    if (!update.value.available) {
-      updateStatus.value = update.value.latest ? '当前没有可用更新' : 'GitHub 尚未发布正式版本'
+    const info = await store.refreshUpdate(true)
+    if (!info.available) {
+      updateStatus.value = info.latest ? '当前没有可用更新' : 'GitHub 尚未发布正式版本'
     }
   } catch (err) {
     message.error(`检查更新失败：${err instanceof Error ? err.message : String(err)}`)
   } finally {
     updateBusy.value = false
+  }
+}
+
+async function toggleAutoCheck(enabled: boolean) {
+  if (autoCheckBusy.value) return
+  autoCheckBusy.value = true
+  try {
+    await store.setUpdateAutoCheck(enabled)
+  } catch (err) {
+    message.error(`保存自动检查设置失败：${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    autoCheckBusy.value = false
   }
 }
 
@@ -330,6 +361,7 @@ async function load() {
     api.updateProgress().then((status) => {
       updateExecutable.value = status.executable
     }),
+    store.updateInfo === null ? store.refreshUpdate(false).catch(() => null) : Promise.resolve(null),
     loadMcpModule(),
     loadKnownHostsModule(),
     loadDiscoveryModule(),
@@ -606,6 +638,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
         >
           {{ t.label }}
           <span v-if="t.key === 'known_hosts' && knownHosts.length" class="seg-count">{{ knownHosts.length }}</span>
+          <span v-if="t.key === 'updates' && store.hasAvailableUpdate" class="seg-dot" aria-hidden="true" />
         </button>
       </div>
       <NButton
@@ -629,7 +662,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
             <div class="status-line">
               <span
                 class="status-chip"
-                :class="update?.available ? 'available' : update ? 'latest' : 'idle'"
+                :class="update?.available ? 'available' : update?.checked_at ? 'latest' : 'idle'"
               >
                 <span class="status-dot" />
                 <span>
@@ -640,7 +673,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
                         ? '正在更新'
                         : update?.available
                           ? '发现新版本'
-                          : update
+                          : update?.checked_at
                             ? '已是最新版本'
                             : '待检查'
                   }}
@@ -657,6 +690,7 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
             </div>
             <div class="meta-line">
               <span v-if="update?.available && update.size > 0">安装包大小：{{ formatSize(update.size) }}</span>
+              <span v-if="update?.checked_at">上次检查：{{ formatCheckedAt(update.checked_at) }}</span>
               <span>更新通道：GitHub Releases (正式版)</span>
               <span>SHA-256 自动校验并重启</span>
             </div>
@@ -705,6 +739,18 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
           </div>
           <div v-if="renderedReleaseNotes" class="md-body" v-html="renderedReleaseNotes" />
           <div v-else class="row-desc">此版本未提供更新说明。</div>
+        </div>
+
+        <div class="setting-row">
+          <div class="row-info">
+            <div class="row-title">定期自动检查更新</div>
+            <div class="row-desc">启动后延迟 30 秒及每 6 小时在后台静默检查正式版，发现新版本时在顶栏提示</div>
+          </div>
+          <NSwitch
+            :value="update?.auto_check ?? true"
+            :loading="autoCheckBusy"
+            @update:value="toggleAutoCheck"
+          />
         </div>
       </div>
     </section>
@@ -1260,6 +1306,9 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
       <NAlert v-else type="info" :bordered="false">
         即将安装版本 <strong>{{ update?.latest }}</strong> 并重启 PrinterConsole 服务，期间实时画面会短暂断开。
       </NAlert>
+      <NAlert v-if="!updateBusy && hasActiveTasksBeforeRestart" type="warning" :bordered="false" style="margin-top: 10px">
+        当前存在进行中的固件升级或设备控制会话，重启将会中断连接。
+      </NAlert>
       <div v-if="updateExecutable" class="update-target row-desc">
         将原位更新
         <div class="update-path mono">{{ updateExecutable }}</div>
@@ -1346,6 +1395,14 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
   font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.seg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pc-info);
+  flex-shrink: 0;
 }
 
 .setting-section {

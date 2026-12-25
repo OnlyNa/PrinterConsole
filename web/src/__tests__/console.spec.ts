@@ -2238,4 +2238,93 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
 
     updateSpy.mockRestore()
   })
+
+  it('surfaces available updates in topbar pill and sidebar badge and navigates to updates settings', async () => {
+    const pinia = createPinia()
+    const store = useConsoleStore(pinia)
+    vi.spyOn(store, 'refreshDevices').mockResolvedValue()
+    vi.spyOn(store, 'startEvents').mockImplementation(() => {})
+    const checkSpy = vi.spyOn(api, 'checkUpdate').mockResolvedValue({
+      current: 'v0.2.14',
+      latest: 'v0.2.15',
+      available: true,
+      notes: '### ✨ 新功能\n- 定期检查更新',
+      size: 1024 * 1024,
+      checked_at: '2026-12-25T07:00:00Z',
+      auto_check: true,
+    })
+    const autoCheckSpy = vi.spyOn(api, 'setUpdateAutoCheck').mockResolvedValue({ auto_check: false })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(App).use(pinia)
+    app.mount(host)
+
+    try {
+      expect(host.querySelector('.update-pill-btn')).toBeNull()
+      expect(host.querySelector('.nav-badge-dot')).toBeNull()
+
+      await store.refreshUpdate(true)
+      await nextTick()
+
+      const pill = host.querySelector('.update-pill-btn') as HTMLButtonElement | null
+      expect(pill).not.toBeNull()
+      expect(pill?.textContent).toContain('新版本 v0.2.15')
+      expect(host.querySelector('.nav-badge-dot')).not.toBeNull()
+
+      pill?.click()
+      await nextTick()
+      expect(store.nav).toBe('settings')
+      expect(store.settingsTab).toBe('updates')
+
+      await store.setUpdateAutoCheck(false)
+      expect(store.updateInfo?.auto_check).toBe(false)
+    } finally {
+      app.unmount()
+      host.remove()
+      checkSpy.mockRestore()
+      autoCheckSpy.mockRestore()
+    }
+  })
+
+  it('opens single-device page on double-clicking machine card while ignoring interactive controls', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const dev = makeView('dev-dbl-1', 'SK3-Dbl')
+    const onOpenControl = vi.fn()
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const { NMessageProvider } = await import('naive-ui')
+    const app = createApp({
+      components: { NMessageProvider, PrinterCard },
+      setup() {
+        return { dev, onOpenControl }
+      },
+      template:
+        '<NMessageProvider><PrinterCard :view="dev" session-id="tab-1" :stream-active="false" :selectable="true" @open-control="onOpenControl" /></NMessageProvider>',
+    })
+    app.use(pinia)
+    app.mount(host)
+
+    try {
+      const card = host.querySelector('.printer-card') as HTMLElement
+      const header = host.querySelector('.card-header') as HTMLElement
+      const renameBtn = host.querySelector('.device-name-wrap') as HTMLElement
+
+      renameBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      expect(onOpenControl).not.toHaveBeenCalled()
+
+      header.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      expect(onOpenControl).toHaveBeenCalledTimes(1)
+      expect(onOpenControl).toHaveBeenLastCalledWith('dev-dbl-1', false)
+
+      card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      expect(onOpenControl).toHaveBeenCalledTimes(2)
+      expect(onOpenControl).toHaveBeenLastCalledWith('dev-dbl-1', false)
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
 })
