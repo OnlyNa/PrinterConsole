@@ -1,11 +1,12 @@
 import { createApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { NMessageProvider } from 'naive-ui'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import DeviceCameraPanel from '../components/DeviceCameraPanel.vue'
 import ControlView from '../views/ControlView.vue'
 import { useConsoleStore } from '../stores/console'
+import { MjpegFrameExtractor, parseMultipartBoundary } from '../utils/mjpegStream'
 import type { DeviceView } from '../types'
 
 vi.mock('../components/VncScreen.vue', () => ({
@@ -19,12 +20,12 @@ vi.mock('../components/VncScreen.vue', () => ({
   },
 }))
 
-function makeDeviceView(): DeviceView {
+function makeDeviceView(id = 'dev-cam-1', name = 'Printer-Cam', host = '192.168.1.99'): DeviceView {
   return {
     device: {
-      id: 'dev-cam-1',
-      name: 'Printer-Cam',
-      host: '192.168.1.99',
+      id,
+      name,
+      host,
       ssh_port: 22,
       ssh_user: 'anisoprint',
       auth_type: 'key',
@@ -44,7 +45,7 @@ function makeDeviceView(): DeviceView {
       updated_at: '2026-01-01T00:00:00Z',
     },
     status: {
-      device_id: 'dev-cam-1',
+      device_id: id,
       ssh_state: 'CONNECTED',
       vnc_state: 'CONNECTED',
       stream_state: 'STREAMING',
@@ -58,14 +59,77 @@ function makeDeviceView(): DeviceView {
   }
 }
 
+function makeMjpegResponse(frameBytes: Uint8Array, keepOpen = true): Response {
+  const enc = new TextEncoder()
+  const header = enc.encode(
+    `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${frameBytes.length}\r\n\r\n`,
+  )
+  const payload = new Uint8Array(header.length + frameBytes.length + 2)
+  payload.set(header, 0)
+  payload.set(frameBytes, header.length)
+  payload.set(enc.encode('\r\n'), header.length + frameBytes.length)
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(payload)
+      if (!keepOpen) {
+        controller.close()
+      }
+    },
+  })
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
+    },
+  })
+}
+
+describe('MjpegFrameExtractor', () => {
+  it('parses multipart boundary and extracts frames across split chunks', () => {
+    expect(parseMultipartBoundary('multipart/x-mixed-replace; boundary="frame-1"')).toBe('frame-1')
+    expect(parseMultipartBoundary('multipart/x-mixed-replace; boundary=--myboundary')).toBe('myboundary')
+
+    const extractor = new MjpegFrameExtractor('frame')
+    const enc = new TextEncoder()
+    const part1 = enc.encode('--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\nAB')
+    const part2 = enc.encode('CD\r\n--frame\r\nContent-Type: image/jpeg\r\n\r\nEFGH\r\n--frame--')
+
+    expect(extractor.push(part1)).toHaveLength(0)
+    const frames = extractor.push(part2)
+    expect(frames).toHaveLength(2)
+    expect(new TextDecoder().decode(frames[0].data)).toBe('ABCD')
+    expect(new TextDecoder().decode(frames[1].data)).toBe('EFGH')
+  })
+
+  it('falls back to raw JPEG SOI/EOI framing when boundary is absent', () => {
+    const extractor = new MjpegFrameExtractor(null)
+    const raw = new Uint8Array([0x00, 0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9, 0xff, 0xd8, 0x33])
+    const frames = extractor.push(raw)
+    expect(frames).toHaveLength(1)
+    expect(Array.from(frames[0].data)).toEqual([0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9])
+  })
+})
+
 describe('DeviceCameraPanel & ControlView camera integration', () => {
+  const originalFetch = globalThis.fetch
+  let objectUrlSeq = 0
+
   beforeEach(() => {
     vi.restoreAllMocks()
     localStorage.clear()
     sessionStorage.clear()
+    objectUrlSeq = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:mock-frame-${++objectUrlSeq}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   })
 
-  it('loads cameras and applies flip/rotation transform', async () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  it('loads cameras, renders MJPEG frame via abortable fetch, applies transform, and aborts on unmount', async () => {
     vi.spyOn(api, 'getDeviceCameras').mockResolvedValue({
       device_id: 'dev-cam-1',
       endpoint: 'http://192.168.1.99:7125',
@@ -90,6 +154,12 @@ describe('DeviceCameraPanel & ControlView camera integration', () => {
       ],
     })
 
+    let streamSignal: AbortSignal | undefined
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      streamSignal = init?.signal ?? undefined
+      return makeMjpegResponse(new Uint8Array([0xff, 0xd8, 0xaa, 0xff, 0xd9]), true)
+    }) as typeof fetch
+
     const host = document.createElement('div')
     document.body.appendChild(host)
     const app = createApp({
@@ -101,13 +171,91 @@ describe('DeviceCameraPanel & ControlView camera integration', () => {
     })
     app.mount(host)
     await nextTick()
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise((r) => setTimeout(r, 30))
 
     const img = host.querySelector('.camera-img') as HTMLImageElement | null
     expect(img).toBeTruthy()
-    expect(img!.getAttribute('src')).toContain('/api/v1/devices/dev-cam-1/camera/stream?cam=cam-1')
+    expect(img!.getAttribute('src')).toBe('blob:mock-frame-1')
+    expect(img!.getAttribute('data-source-url')).toContain('/api/v1/devices/dev-cam-1/camera/stream?cam=cam-1')
     expect(img!.style.transform).toContain('scaleX(-1)')
     expect(img!.style.transform).toContain('rotate(180deg)')
+    expect(streamSignal?.aborted).toBe(false)
+
+    app.unmount()
+    host.remove()
+    expect(streamSignal?.aborted).toBe(true)
+  })
+
+  it('aborts a hanging camera stream when switching to another device so it never blocks the new device', async () => {
+    const devA = makeDeviceView('dev-bad', 'BadCam', '192.168.1.10')
+    const devB = makeDeviceView('dev-good', 'GoodCam', '192.168.1.20')
+
+    vi.spyOn(api, 'getDeviceCameras').mockImplementation(async (deviceId: string) => ({
+      device_id: deviceId,
+      endpoint: deviceId === 'dev-bad' ? 'http://192.168.1.10:7125' : 'http://192.168.1.20:7125',
+      reachable: true,
+      cameras: [
+        {
+          id: 'cam-1',
+          name: `${deviceId}-cam`,
+          service: 'mjpegstreamer',
+          enabled: true,
+          flip_horizontal: false,
+          flip_vertical: false,
+          rotation: 0,
+          has_stream: true,
+          has_snapshot: true,
+          stream_url: `/api/v1/devices/${deviceId}/camera/stream?cam=cam-1`,
+          snapshot_url: `/api/v1/devices/${deviceId}/camera/snapshot?cam=cam-1`,
+        },
+      ],
+    }))
+
+    let badStreamSignal: AbortSignal | undefined
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/dev-bad/camera/stream')) {
+        badStreamSignal = init?.signal ?? undefined
+        // Simulate a permanently hanging upstream camera connection until aborted.
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        })
+      }
+      return Promise.resolve(makeMjpegResponse(new Uint8Array([0xff, 0xd8, 0xbb, 0xff, 0xd9]), true))
+    }) as typeof fetch
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      components: { NMessageProvider, DeviceCameraPanel },
+      template: '<NMessageProvider><DeviceCameraPanel :dev-view="view" /></NMessageProvider>',
+      data() {
+        return { view: devA }
+      },
+    })
+    const vm = app.mount(host) as any
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(badStreamSignal).toBeTruthy()
+    expect(badStreamSignal?.aborted).toBe(false)
+
+    // Switch to healthy device B while device A is still hanging.
+    vm.view = devB
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 30))
+
+    // Device A's hanging stream must have been aborted immediately.
+    expect(badStreamSignal?.aborted).toBe(true)
+    // Device B renders its live frame cleanly.
+    const img = host.querySelector('.camera-img') as HTMLImageElement | null
+    expect(img).toBeTruthy()
+    expect(img!.getAttribute('src')).toBe('blob:mock-frame-1')
+    expect(img!.getAttribute('data-source-url')).toContain('/api/v1/devices/dev-good/camera/stream?cam=cam-1')
 
     app.unmount()
     host.remove()

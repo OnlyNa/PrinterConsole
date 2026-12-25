@@ -158,6 +158,9 @@ func (s *Service) OpenCameraStream(ctx context.Context, deviceID, camID string) 
 	client := discovery.NewCameraStreamClient()
 	var lastErr error
 	for _, targetURL := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 		if err != nil {
 			lastErr = err
@@ -165,6 +168,9 @@ func (s *Service) OpenCameraStream(ctx context.Context, deviceID, camID string) 
 		}
 		resp, err := client.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
 			continue
 		}
@@ -205,6 +211,9 @@ func (s *Service) FetchCameraSnapshot(ctx context.Context, deviceID, camID strin
 
 	var lastErr error
 	for _, targetURL := range candidates {
+		if reqCtx.Err() != nil {
+			return nil, "", reqCtx.Err()
+		}
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 		if err != nil {
 			lastErr = err
@@ -212,6 +221,9 @@ func (s *Service) FetchCameraSnapshot(ctx context.Context, deviceID, camID strin
 		}
 		resp, err := client.Do(req)
 		if err != nil {
+			if reqCtx.Err() != nil {
+				return nil, "", reqCtx.Err()
+			}
 			lastErr = err
 			continue
 		}

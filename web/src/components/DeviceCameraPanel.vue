@@ -1,10 +1,24 @@
+<script lang="ts">
+// Module-level guards ensure at most one camera probe and one camera media
+// connection are active at any time across device switches and remounts,
+// preventing a failing/hanging device from saturating the browser's HTTP/1.1
+// per-origin connection pool.
+let globalProbeAbort: AbortController | null = null
+let globalMediaStop: (() => void) | null = null
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NSelect, useMessage } from 'naive-ui'
 import { api, cameraSnapshotUrl, cameraStreamUrl, downloadFileWithProgress } from '../api/client'
+import { startMjpegStream } from '../utils/mjpegStream'
 import type { DeviceCamera, DeviceCamerasState, DeviceView } from '../types'
 
-const SNAPSHOT_POLL_INTERVAL_MS = 1000
+const CAMERA_PROBE_TIMEOUT_MS = 8_000
+const STREAM_CONNECT_TIMEOUT_MS = 10_000
+const STREAM_IDLE_TIMEOUT_MS = 15_000
+const SNAPSHOT_FETCH_TIMEOUT_MS = 6_000
+const SNAPSHOT_POLL_INTERVAL_MS = 1_000
 
 const props = defineProps<{
   devView: DeviceView
@@ -22,16 +36,18 @@ const cameraState = ref<DeviceCamerasState | null>(null)
 const selectedCameraId = ref<string>('')
 const viewMode = ref<'stream' | 'snapshot'>('stream')
 const paused = ref(false)
-const streamNonce = ref(Date.now())
-const snapshotNonce = ref(Date.now())
+const frameObjectUrl = ref('')
 const imgLoaded = ref(false)
 const imgError = ref(false)
 const imgErrorText = ref('')
 const naturalDims = ref<{ w: number; h: number } | null>(null)
 const downloadingSnapshot = ref(false)
 
-let snapshotTimer: number | null = null
 let unmounted = false
+let probeSeq = 0
+let localProbeAbort: AbortController | null = null
+let localMediaStop: (() => void) | null = null
+let pendingRevokeUrl: string | null = null
 
 const cameras = computed<DeviceCamera[]>(() => cameraState.value?.cameras ?? [])
 
@@ -83,20 +99,29 @@ const statusBadge = computed(() => {
   return { label: '加载中', cls: 'connecting' }
 })
 
-const activeImgUrl = computed(() => {
+const activeMediaUrl = computed(() => {
   const cam = activeCamera.value
   if (!cam || paused.value) return ''
   const deviceId = props.devView.device.id
   if (viewMode.value === 'stream' && cam.has_stream) {
-    return `${cameraStreamUrl(deviceId, cam.id)}&_t=${streamNonce.value}`
+    return cameraStreamUrl(deviceId, cam.id)
   }
   if (cam.has_snapshot) {
-    return `${cameraSnapshotUrl(deviceId, cam.id)}&_t=${snapshotNonce.value}`
+    return cameraSnapshotUrl(deviceId, cam.id)
   }
   if (cam.has_stream) {
-    return `${cameraStreamUrl(deviceId, cam.id)}&_t=${streamNonce.value}`
+    return cameraStreamUrl(deviceId, cam.id)
   }
   return ''
+})
+
+const effectiveMediaMode = computed<'stream' | 'snapshot' | null>(() => {
+  const cam = activeCamera.value
+  if (!cam || paused.value) return null
+  if (viewMode.value === 'stream' && cam.has_stream) return 'stream'
+  if (cam.has_snapshot) return 'snapshot'
+  if (cam.has_stream) return 'stream'
+  return null
 })
 
 const imgTransformStyle = computed(() => {
@@ -110,31 +135,171 @@ const imgTransformStyle = computed(() => {
   return { transform: transforms.join(' ') }
 })
 
-function stopSnapshotPolling() {
-  if (snapshotTimer !== null) {
-    window.clearInterval(snapshotTimer)
-    snapshotTimer = null
+function revokePendingUrl() {
+  if (pendingRevokeUrl) {
+    URL.revokeObjectURL(pendingRevokeUrl)
+    pendingRevokeUrl = null
   }
 }
 
-function startSnapshotPolling() {
-  stopSnapshotPolling()
-  if (viewMode.value !== 'snapshot' || paused.value || !activeCamera.value?.has_snapshot) {
-    return
+function clearFrameUrl() {
+  revokePendingUrl()
+  if (frameObjectUrl.value) {
+    URL.revokeObjectURL(frameObjectUrl.value)
+    frameObjectUrl.value = ''
   }
-  snapshotTimer = window.setInterval(() => {
-    if (!paused.value && viewMode.value === 'snapshot') {
-      snapshotNonce.value = Date.now()
+}
+
+function presentFrameBlob(blob: Blob) {
+  if (unmounted) return
+  const nextUrl = URL.createObjectURL(blob)
+  revokePendingUrl()
+  if (frameObjectUrl.value) {
+    pendingRevokeUrl = frameObjectUrl.value
+  }
+  frameObjectUrl.value = nextUrl
+  imgError.value = false
+  imgErrorText.value = ''
+}
+
+function abortProbe() {
+  if (localProbeAbort) {
+    const ctrl = localProbeAbort
+    localProbeAbort = null
+    if (globalProbeAbort === ctrl) globalProbeAbort = null
+    ctrl.abort()
+  }
+}
+
+function stopMedia(clearImage = false) {
+  if (localMediaStop) {
+    const stop = localMediaStop
+    localMediaStop = null
+    if (globalMediaStop === stop) globalMediaStop = null
+    stop()
+  }
+  if (clearImage) {
+    clearFrameUrl()
+  }
+}
+
+function startSnapshotLoop(baseUrl: string): () => void {
+  let stopped = false
+  let pollTimer: number | null = null
+  let fetchTimer: number | null = null
+  let activeAbort: AbortController | null = null
+
+  const clearTimers = () => {
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer)
+      pollTimer = null
     }
-  }, SNAPSHOT_POLL_INTERVAL_MS)
+    if (fetchTimer !== null) {
+      window.clearTimeout(fetchTimer)
+      fetchTimer = null
+    }
+  }
+
+  const scheduleNext = () => {
+    if (stopped) return
+    pollTimer = window.setTimeout(() => {
+      pollTimer = null
+      void fetchOnce()
+    }, SNAPSHOT_POLL_INTERVAL_MS)
+  }
+
+  const fetchOnce = async () => {
+    if (stopped) return
+    const controller = new AbortController()
+    activeAbort = controller
+    let timedOut = false
+    fetchTimer = window.setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, SNAPSHOT_FETCH_TIMEOUT_MS)
+
+    try {
+      const sep = baseUrl.includes('?') ? '&' : '?'
+      const res = await fetch(`${baseUrl}${sep}_t=${Date.now()}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (stopped) return
+      if (!res.ok) {
+        imgLoaded.value = false
+        imgError.value = true
+        imgErrorText.value = `无法获取摄像头抓拍画面 (HTTP ${res.status})`
+        scheduleNext()
+        return
+      }
+      const blob = await res.blob()
+      if (stopped) return
+      if (blob.size > 0) {
+        presentFrameBlob(blob)
+      } else {
+        imgLoaded.value = false
+        imgError.value = true
+        imgErrorText.value = '摄像头返回空抓拍画面'
+      }
+      scheduleNext()
+    } catch (err: any) {
+      if (stopped) return
+      if (!timedOut && err?.name === 'AbortError') return
+      imgLoaded.value = false
+      imgError.value = true
+      imgErrorText.value = timedOut ? '获取摄像头抓拍超时，请检查摄像头服务' : '无法获取摄像头抓拍画面'
+      scheduleNext()
+    } finally {
+      if (fetchTimer !== null) {
+        window.clearTimeout(fetchTimer)
+        fetchTimer = null
+      }
+      if (activeAbort === controller) {
+        activeAbort = null
+      }
+    }
+  }
+
+  void fetchOnce()
+
+  return () => {
+    if (stopped) return
+    stopped = true
+    clearTimers()
+    if (activeAbort) {
+      activeAbort.abort()
+      activeAbort = null
+    }
+  }
 }
 
 async function loadCameras(showToast = false) {
-  if (loading.value) return
+  abortProbe()
+  stopMedia(true)
+  if (globalProbeAbort) {
+    globalProbeAbort.abort()
+    globalProbeAbort = null
+  }
+  if (globalMediaStop) {
+    globalMediaStop()
+    globalMediaStop = null
+  }
+
+  const seq = ++probeSeq
+  const deviceId = props.devView.device.id
+  const controller = new AbortController()
+  localProbeAbort = controller
+  globalProbeAbort = controller
+  let timedOut = false
+  const timeoutId = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, CAMERA_PROBE_TIMEOUT_MS)
+
   loading.value = true
   try {
-    const res = await api.getDeviceCameras(props.devView.device.id)
-    if (unmounted) return
+    const res = await api.getDeviceCameras(deviceId, { signal: controller.signal })
+    if (unmounted || seq !== probeSeq) return
     cameraState.value = res
     if (res.cameras.length > 0) {
       const stillExists = res.cameras.some((c) => c.id === selectedCameraId.value)
@@ -152,30 +317,68 @@ async function loadCameras(showToast = false) {
       message.success('已刷新摄像头列表')
     }
   } catch (err: any) {
-    if (unmounted) return
+    if (unmounted || seq !== probeSeq) return
+    if (!timedOut && err?.name === 'AbortError') return
     cameraState.value = {
-      device_id: props.devView.device.id,
+      device_id: deviceId,
       reachable: false,
-      error: err?.message || '获取摄像头配置失败',
+      error: timedOut ? '探测摄像头超时，请检查设备网络或 Moonraker 服务' : err?.message || '获取摄像头配置失败',
       cameras: [],
     }
   } finally {
-    loading.value = false
+    window.clearTimeout(timeoutId)
+    if (localProbeAbort === controller) localProbeAbort = null
+    if (globalProbeAbort === controller) globalProbeAbort = null
+    if (!unmounted && seq === probeSeq) {
+      loading.value = false
+    }
   }
 }
 
 function reconnectMedia() {
+  stopMedia(true)
+  if (globalMediaStop) {
+    globalMediaStop()
+    globalMediaStop = null
+  }
+
   imgLoaded.value = false
   imgError.value = false
   imgErrorText.value = ''
   naturalDims.value = null
-  streamNonce.value = Date.now()
-  snapshotNonce.value = Date.now()
-  startSnapshotPolling()
+
+  const mode = effectiveMediaMode.value
+  const url = activeMediaUrl.value
+  if (!mode || !url || paused.value || unmounted) return
+
+  if (mode === 'stream') {
+    const sep = url.includes('?') ? '&' : '?'
+    const handle = startMjpegStream(`${url}${sep}_t=${Date.now()}`, {
+      connectTimeoutMs: STREAM_CONNECT_TIMEOUT_MS,
+      idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
+      onFrame: (blob) => {
+        presentFrameBlob(blob)
+      },
+      onError: (msg) => {
+        if (unmounted || paused.value) return
+        imgLoaded.value = false
+        imgError.value = true
+        imgErrorText.value = msg
+      },
+    })
+    localMediaStop = handle.stop
+    globalMediaStop = handle.stop
+    return
+  }
+
+  const stop = startSnapshotLoop(url)
+  localMediaStop = stop
+  globalMediaStop = stop
 }
 
 function handleImgLoad(ev: Event) {
   const img = ev.target as HTMLImageElement | null
+  revokePendingUrl()
   imgLoaded.value = true
   imgError.value = false
   imgErrorText.value = ''
@@ -185,11 +388,12 @@ function handleImgLoad(ev: Event) {
 }
 
 function handleImgError() {
-  if (paused.value || !activeImgUrl.value) return
+  revokePendingUrl()
+  if (paused.value || !frameObjectUrl.value) return
   imgLoaded.value = false
   imgError.value = true
   imgErrorText.value =
-    viewMode.value === 'stream' ? '无法读取实时视频流，请检查摄像头服务或尝试抓拍模式' : '无法获取摄像头抓拍画面'
+    viewMode.value === 'stream' ? '无法解码摄像头实时画面，请尝试抓拍模式' : '无法解码摄像头抓拍画面'
 }
 
 function switchViewMode(mode: 'stream' | 'snapshot') {
@@ -201,7 +405,7 @@ function switchViewMode(mode: 'stream' | 'snapshot') {
 function togglePaused() {
   paused.value = !paused.value
   if (paused.value) {
-    stopSnapshotPolling()
+    stopMedia(true)
   } else {
     reconnectMedia()
   }
@@ -225,7 +429,9 @@ async function handleSaveSnapshot() {
   }
 }
 
-watch(selectedCameraId, () => {
+function handleCameraSelect(nextId: string) {
+  if (!nextId || nextId === selectedCameraId.value) return
+  selectedCameraId.value = nextId
   const cam = activeCamera.value
   if (cam) {
     if (!cam.has_stream && cam.has_snapshot) {
@@ -235,11 +441,13 @@ watch(selectedCameraId, () => {
     }
   }
   reconnectMedia()
-})
+}
 
 watch(
   () => props.devView.device.id,
   () => {
+    abortProbe()
+    stopMedia(true)
     cameraState.value = null
     selectedCameraId.value = ''
     paused.value = false
@@ -254,7 +462,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true
   paused.value = true
-  stopSnapshotPolling()
+  abortProbe()
+  stopMedia(true)
 })
 </script>
 
@@ -276,7 +485,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="camera-head-actions">
-        <button type="button" class="camera-icon-btn" title="刷新摄像头" :disabled="loading" @click="loadCameras(true)">
+        <button type="button" class="camera-icon-btn" title="刷新摄像头" @click="loadCameras(true)">
           刷新
         </button>
         <button
@@ -297,10 +506,11 @@ onBeforeUnmount(() => {
       <div class="camera-controls-left">
         <NSelect
           v-if="cameras.length > 1"
-          v-model:value="selectedCameraId"
+          :value="selectedCameraId"
           size="tiny"
           :options="cameraOptions"
           class="camera-select"
+          @update:value="handleCameraSelect"
         />
         <span v-else class="camera-name truncate" :title="activeCamera.name">{{ activeCamera.name }}</span>
         <span v-if="activeCamera.location" class="camera-meta-chip">{{ activeCamera.location }}</span>
@@ -358,8 +568,9 @@ onBeforeUnmount(() => {
 
       <template v-else>
         <img
-          v-if="activeImgUrl"
-          :src="activeImgUrl"
+          v-if="frameObjectUrl"
+          :src="frameObjectUrl"
+          :data-source-url="activeMediaUrl"
           :alt="activeCamera.name"
           class="camera-img"
           :class="{ 'is-hidden': imgError }"

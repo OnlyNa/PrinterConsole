@@ -343,8 +343,10 @@ export const api = {
     request<{ deleted: boolean }>(`/api/v1/gcode/presets/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  getDeviceCameras: (deviceId: string) =>
-    request<DeviceCamerasState>(`/api/v1/devices/${encodeURIComponent(deviceId)}/cameras`),
+  getDeviceCameras: (deviceId: string, opts?: { signal?: AbortSignal }) =>
+    request<DeviceCamerasState>(`/api/v1/devices/${encodeURIComponent(deviceId)}/cameras`, {
+      signal: opts?.signal,
+    }),
 }
 
 export interface DownloadProgress {

@@ -325,20 +325,26 @@ func isAllowedDeviceHost(dev *device.Device, hostname string) bool {
 	return false
 }
 
+// sharedCameraStreamTransport is shared across MJPEG stream requests with
+// DisableKeepAlives enabled so long-lived streams never pollute or leak idle
+// connection pools.
+var sharedCameraStreamTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
+	DialContext: (&net.Dialer{
+		Timeout:   2500 * time.Millisecond,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+	TLSHandshakeTimeout:   3 * time.Second,
+	ResponseHeaderTimeout: 4 * time.Second,
+	DisableKeepAlives:     true,
+}
+
 // NewCameraStreamClient returns an HTTP client suitable for long-lived MJPEG streams
 // (no overall request timeout, bounded dial & response header timeouts).
 func NewCameraStreamClient() *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   5 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
-			ResponseHeaderTimeout: 6 * time.Second,
-			IdleConnTimeout:       30 * time.Second,
-		},
+		Transport: sharedCameraStreamTransport,
 	}
 }
 

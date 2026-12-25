@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"printer-console/internal/api"
 	"printer-console/internal/application"
@@ -145,5 +146,113 @@ func TestDeviceCameraEndpoints(t *testing.T) {
 	}
 	if recStream.Body.String() == "" {
 		t.Fatalf("expected non-empty stream body")
+	}
+	if recStream.Header().Get("Connection") != "close" {
+		t.Fatalf("expected Connection: close header on stream response, got %q", recStream.Header().Get("Connection"))
+	}
+}
+
+func TestDeviceCameraStream_ClientCancelStopsHangingUpstream(t *testing.T) {
+	upstreamStarted := make(chan struct{}, 1)
+	mockMoonraker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/server/webcams/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"webcams": []map[string]any{
+						{
+							"uid":        "cam-hang",
+							"name":       "HangCam",
+							"service":    "mjpegstreamer",
+							"enabled":    true,
+							"stream_url": "/webcam/?action=stream",
+						},
+					},
+				},
+			})
+		case "/webcam/":
+			w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case upstreamStarted <- struct{}{}:
+			default:
+			}
+			// Stall indefinitely until the client cancels the request.
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockMoonraker.Close()
+
+	u, err := url.Parse(mockMoonraker.URL)
+	if err != nil {
+		t.Fatalf("parse mock url: %v", err)
+	}
+	host, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		t.Fatalf("split host port: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+
+	st, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = t.TempDir()
+	cfg.DBPath = ":memory:"
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sec, err := security.NewSecretStore(cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := application.NewService(cfg, st, sec, log)
+	defer svc.Close()
+
+	created, err := svc.CreateDevice(context.Background(), device.DeviceInput{
+		Name:          "HangPrinter",
+		Host:          host,
+		SSHPort:       22,
+		SSHUser:       "anisoprint",
+		AuthType:      device.AuthKey,
+		MoonrakerPort: port,
+	})
+	if err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+
+	handler := api.NewServer(cfg, svc, nil, nil, log).Handler()
+	reqCtx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/devices/"+created.Device.ID+"/camera/stream?cam=cam-hang", nil).WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(rec, req)
+	}()
+
+	select {
+	case <-upstreamStarted:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for upstream camera stream to start")
+	}
+
+	// Cancel client request while upstream is stalled; handler must exit promptly.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("camera stream handler did not exit promptly after client cancellation")
 	}
 }

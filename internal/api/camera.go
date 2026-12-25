@@ -18,6 +18,8 @@ func (s *Server) handleListDeviceCameras(w http.ResponseWriter, r *http.Request)
 	s.writeJSON(w, http.StatusOK, state)
 }
 
+const cameraStreamReadIdleTimeout = 15 * time.Second
+
 func (s *Server) handleDeviceCameraStream(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	camID := strings.TrimSpace(r.URL.Query().Get("cam"))
@@ -37,13 +39,31 @@ func (s *Server) handleDeviceCameraStream(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Connection", "close")
 	w.WriteHeader(http.StatusOK)
+
+	// Close upstream body immediately when either the client disconnects or
+	// the upstream stalls without sending any bytes for cameraStreamReadIdleTimeout.
+	done := make(chan struct{})
+	defer close(done)
+	idleTimer := time.AfterFunc(cameraStreamReadIdleTimeout, func() {
+		_ = resp.Body.Close()
+	})
+	defer idleTimer.Stop()
+	go func() {
+		select {
+		case <-r.Context().Done():
+			_ = resp.Body.Close()
+		case <-done:
+		}
+	}()
 
 	flusher, canFlush := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			idleTimer.Reset(cameraStreamReadIdleTimeout)
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
 				return
 			}
