@@ -121,7 +121,7 @@ func probeExistingInstance(listenAddr string) (string, bool) {
 	}
 	baseURL := "http://" + net.JoinHostPort(host, port)
 	client := &http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := client.Get(baseURL + "/api/v1/update")
+	resp, err := client.Get(baseURL + "/api/v1/update?progress=1")
 	if err != nil {
 		return "", false
 	}

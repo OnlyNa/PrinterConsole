@@ -20,7 +20,8 @@ import (
 	"time"
 )
 
-const releaseURL = "https://api.github.com/repos/OnlyNa/PrinterConsole/releases/latest"
+const repoURL = "https://api.github.com/repos/OnlyNa/PrinterConsole"
+const releaseURL = repoURL + "/releases/latest"
 const maxUpdateSize = 128 << 20
 
 var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -35,6 +36,8 @@ type updateInfo struct {
 	Current   string `json:"current"`
 	Latest    string `json:"latest"`
 	Available bool   `json:"available"`
+	Notes     string `json:"notes"`
+	Size      int64  `json:"size"`
 	asset     releaseAsset
 }
 
@@ -58,6 +61,7 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 	}
 	var release struct {
 		Tag        string         `json:"tag_name"`
+		Body       string         `json:"body"`
 		Draft      bool           `json:"draft"`
 		Prerelease bool           `json:"prerelease"`
 		Assets     []releaseAsset `json:"assets"`
@@ -71,6 +75,7 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 		return info, errors.New("invalid stable release version")
 	}
 	info.Latest = release.Tag
+	info.Notes = strings.TrimSpace(release.Body)
 	newer := false
 	for i := 1; i <= 3; i++ {
 		next, nextErr := strconv.ParseUint(latest[i], 10, 64)
@@ -98,6 +103,7 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 	for _, asset := range release.Assets {
 		if asset.Name == name {
 			info.asset = asset
+			info.Size = asset.Size
 			info.Available = true
 			return info, nil
 		}
@@ -105,66 +111,162 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 	return info, errors.New("release asset missing for this platform")
 }
 
-func installUpdate(ctx context.Context, client *http.Client, info updateInfo) (string, error) {
-	digest, ok := strings.CutPrefix(info.asset.Digest, "sha256:")
-	if decoded, err := hex.DecodeString(digest); !ok || err != nil || len(decoded) != sha256.Size {
-		return "", errors.New("release asset has no valid SHA-256 digest")
+// GitHub can generate just a comparison link for releases without pull requests.
+// Fetch commit subjects only for the preview. A missing tag or timeout must
+// never prevent the user from installing a valid release.
+func previewNotes(ctx context.Context, client *http.Client, info updateInfo) string {
+	notes := info.Notes
+	if before, _, found := strings.Cut(notes, "**Full Changelog**:"); found {
+		notes = strings.TrimSpace(before)
 	}
-	if info.asset.Size <= 0 || info.asset.Size > maxUpdateSize {
-		return "", errors.New("invalid release asset size")
+	if notes != "" && notes != "## What's Changed" {
+		return notes
 	}
-	url := "https://github.com/OnlyNa/PrinterConsole/releases/download/" + info.Latest + "/" + info.asset.Name
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	url := repoURL + "/compare/" + info.Current + "..." + info.Latest + "?per_page=30"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", err
+		return ""
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return ""
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitHub download: HTTP %d", res.StatusCode)
+	var comparison struct {
+		Commits []struct {
+			Commit struct {
+				Message string `json:"message"`
+			} `json:"commit"`
+		} `json:"commits"`
 	}
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&comparison) != nil {
+		return ""
+	}
+	var subjects []string
+	for _, item := range comparison.Commits {
+		line, _, _ := strings.Cut(item.Commit.Message, "\n")
+		if subject := strings.TrimSpace(line); subject != "" {
+			subjects = append(subjects, "• "+subject)
+		}
+	}
+	return strings.Join(subjects, "\n")
+}
+
+// Progress reads must remain available while the installer holds its lock.
+type updateProgress struct {
+	mu                sync.Mutex
+	stage             string
+	downloaded, total int64
+}
+
+func (p *updateProgress) set(stage string, total int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stage = stage
+	p.total = total
+	if stage == "checking" || stage == "downloading" {
+		p.downloaded = 0
+	}
+}
+
+func (p *updateProgress) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.downloaded += int64(len(b))
+	return len(b), nil
+}
+
+func (p *updateProgress) snapshot() map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return map[string]any{
+		"current": "v" + Version, "stage": p.stage,
+		"downloaded": p.downloaded, "total": p.total,
+	}
+}
+
+func writeUpdate(dst io.Writer, src io.Reader, size int64, digest string, progress *updateProgress) error {
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, hash, progress), io.LimitReader(src, size+1))
+	if err != nil {
+		return err
+	}
+	progress.set("verifying", size)
+	if n != size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), digest) {
+		return errors.New("release asset failed size or SHA-256 verification")
+	}
+	return nil
+}
+
+// Resolve the running binary once at startup. The browser, working directory
+// and release asset name must never determine the installation destination.
+func updateTarget() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil {
-		return "", err
+	return filepath.EvalSymlinks(exe)
+}
+
+func installUpdate(ctx context.Context, client *http.Client, info updateInfo, progress *updateProgress, exe string) error {
+	digest, ok := strings.CutPrefix(info.asset.Digest, "sha256:")
+	if decoded, err := hex.DecodeString(digest); !ok || err != nil || len(decoded) != sha256.Size {
+		return errors.New("release asset has no valid SHA-256 digest")
 	}
+	if info.asset.Size <= 0 || info.asset.Size > maxUpdateSize {
+		return errors.New("invalid release asset size")
+	}
+	// Open the temporary file before requesting the asset. A failed write
+	// check must stop the update, with no fallback to a different directory.
 	temp, err := os.CreateTemp(filepath.Dir(exe), ".printer-console-update-*")
 	if err != nil {
-		return "", err
+		return fmt.Errorf("无法在程序目录 %s 创建更新文件，请检查写入权限: %w", filepath.Dir(exe), err)
 	}
 	defer os.Remove(temp.Name())
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(temp, hash), io.LimitReader(res.Body, info.asset.Size+1))
-	closeErr := temp.Close()
-	if err := errors.Join(err, closeErr); err != nil {
-		return "", err
+	err = downloadUpdate(ctx, client, info, progress, temp, digest)
+	if err := errors.Join(err, temp.Close()); err != nil {
+		return err
 	}
-	if n != info.asset.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), digest) {
-		return "", errors.New("release asset failed size or SHA-256 verification")
-	}
+	progress.set("installing", info.asset.Size)
 	if err := os.Chmod(temp.Name(), 0o755); err != nil {
-		return "", err
+		return err
 	}
 	backup := exe + ".previous"
 	_ = os.Remove(backup)
 	if err := os.Rename(exe, backup); err != nil {
-		return "", fmt.Errorf("back up current executable: %w", err)
+		return fmt.Errorf("back up current executable: %w", err)
 	}
 	if err := os.Rename(temp.Name(), exe); err != nil {
-		return "", errors.Join(err, os.Rename(backup, exe))
+		return errors.Join(err, os.Rename(backup, exe))
 	}
-	return exe, nil
+	return nil
+}
+
+func downloadUpdate(ctx context.Context, client *http.Client, info updateInfo, progress *updateProgress, dst io.Writer, digest string) error {
+	progress.set("downloading", info.asset.Size)
+	url := "https://github.com/OnlyNa/PrinterConsole/releases/download/" + info.Latest + "/" + info.asset.Name
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("GitHub download: HTTP %d", res.StatusCode)
+	}
+	return writeUpdate(dst, res.Body, info.asset.Size, digest, progress)
 }
 
 func updateHandler(ready chan<- string) http.Handler {
+	exe, targetErr := updateTarget()
 	client := &http.Client{Timeout: 2 * time.Minute}
 	var mu sync.Mutex
+	progress := &updateProgress{stage: "idle"}
 	installed := false
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -183,6 +285,16 @@ func updateHandler(ready chan<- string) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		if targetErr != nil {
+			fail(http.StatusInternalServerError, fmt.Errorf("无法确定当前程序路径: %w", targetErr))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Query().Get("progress") == "1" {
+			status := progress.snapshot()
+			status["executable"] = exe
+			_ = json.NewEncoder(w).Encode(status)
+			return
+		}
 		if r.Method == http.MethodPost {
 			if !releaseTag.MatchString(r.Header.Get("X-PrinterConsole-Update")) {
 				fail(http.StatusBadRequest, errors.New("missing confirmed release version"))
@@ -197,6 +309,12 @@ func updateHandler(ready chan<- string) http.Handler {
 				fail(http.StatusConflict, errors.New("update already installed"))
 				return
 			}
+			progress.set("checking", 0)
+			defer func() {
+				if !installed {
+					progress.set("failed", 0)
+				}
+			}()
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		info, err := latestUpdate(ctx, client)
@@ -206,6 +324,9 @@ func updateHandler(ready chan<- string) http.Handler {
 			return
 		}
 		if r.Method == http.MethodGet {
+			if info.Available {
+				info.Notes = previewNotes(r.Context(), client, info)
+			}
 			_ = json.NewEncoder(w).Encode(info)
 			return
 		}
@@ -213,12 +334,12 @@ func updateHandler(ready chan<- string) http.Handler {
 			fail(http.StatusConflict, errors.New("release changed, check for updates again"))
 			return
 		}
-		exe, err := installUpdate(r.Context(), client, info)
-		if err != nil {
+		if err := installUpdate(r.Context(), client, info, progress, exe); err != nil {
 			fail(http.StatusInternalServerError, err)
 			return
 		}
 		installed = true
+		progress.set("restarting", info.Size)
 		w.WriteHeader(http.StatusAccepted)
 		ready <- exe
 	})

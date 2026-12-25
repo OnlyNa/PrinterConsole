@@ -90,8 +90,18 @@ export function terminalWsUrl(deviceId: string, sessionId: string, cols?: number
   return `${wsBaseUrl()}/ws/v1/devices/${encodeURIComponent(deviceId)}/terminal?${params.toString()}`
 }
 
+export interface UpdateProgress {
+  current: string
+  executable: string
+  stage: 'idle' | 'checking' | 'downloading' | 'verifying' | 'installing' | 'restarting' | 'failed'
+  downloaded: number
+  total: number
+}
+
 export const api = {
-  checkUpdate: () => request<{ current: string; latest: string; available: boolean }>('/api/v1/update'),
+  checkUpdate: () =>
+    request<{ current: string; latest: string; available: boolean; notes: string; size: number }>('/api/v1/update'),
+  updateProgress: (signal?: AbortSignal) => request<UpdateProgress>('/api/v1/update?progress=1', { signal }),
   installUpdate: (version: string) =>
     request('/api/v1/update', { method: 'POST', headers: { 'X-PrinterConsole-Update': version } }),
   listDevices: () => request<{ devices: DeviceView[] }>('/api/v1/devices'),

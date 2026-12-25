@@ -7,6 +7,7 @@ import {
   NInput,
   NInputNumber,
   NModal,
+  NProgress,
   NRadio,
   NRadioGroup,
   NSelect,
@@ -58,11 +59,46 @@ const credPassword = ref('')
 const credSyncMode = ref<DefaultCredentialsSyncMode>('new_only')
 const credImpact = ref<DefaultCredentialsImpact | null>(null)
 const update = ref<Awaited<ReturnType<typeof api.checkUpdate>> | null>(null)
+const updateExecutable = ref('')
+const startedFromDownloads = computed(() => /[\\/](Downloads|下载)[\\/]/i.test(updateExecutable.value))
 const updateBusy = ref(false)
 const updateStatus = ref('')
 const updateRestarting = ref(false)
-const updateConfirmOpen = ref(false)
 const pendingLeaveTab = ref<SettingsTab | null>(null)
+const updateConfirmOpen = ref(false)
+const progress = ref<Awaited<ReturnType<typeof api.updateProgress>> | null>(null)
+let progressController: AbortController | undefined
+
+const progressLabel = computed(() => {
+  switch (progress.value?.stage) {
+    case 'downloading': return '正在下载更新'
+    case 'verifying': return '正在校验安装包'
+    case 'installing': return '正在替换程序文件'
+    case 'restarting': return '正在重启服务'
+    default: return '正在确认版本'
+  }
+})
+const downloadPercent = computed(() => {
+  const p = progress.value
+  return p && p.total > 0 ? Math.min(100, Math.floor(p.downloaded * 100 / p.total)) : 0
+})
+
+function formatSize(bytes: number) {
+  return (bytes / 1024 / 1024).toFixed(1) + ' MiB'
+}
+
+async function pollUpdateProgress(signal: AbortSignal) {
+  while (!signal.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    if (signal.aborted) return
+    try {
+      const status = await api.updateProgress(signal)
+      if (!signal.aborted && status.stage !== 'idle' && status.stage !== 'failed') progress.value = status
+    } catch {
+      // The install request reports errors, including a rejected or changed version.
+    }
+  }
+}
 
 async function checkUpdate() {
   updateBusy.value = true
@@ -89,8 +125,8 @@ async function waitForRestartAndReload(targetVersion: string) {
   for (let i = 0; i < 25; i++) {
     await new Promise((resolve) => setTimeout(resolve, 800))
     try {
-      const info = await api.checkUpdate()
-      if (info.current === targetVersion || !info.available) {
+      const info = await api.updateProgress(AbortSignal.timeout(1500))
+      if (info.current === targetVersion) {
         updateStatus.value = `已重启至 ${info.current}，正在刷新页面...`
         window.location.reload()
         return
@@ -104,17 +140,24 @@ async function waitForRestartAndReload(targetVersion: string) {
 
 async function confirmInstallUpdate() {
   const version = update.value?.latest
-  if (!version) return
+  if (!version || updateBusy.value) return
   updateBusy.value = true
+  updateStatus.value = ''
+  progress.value = null
+  progressController = new AbortController()
+  void pollUpdateProgress(progressController.signal)
   try {
     await api.installUpdate(version)
-    updateConfirmOpen.value = false
     updateRestarting.value = true
     updateStatus.value = '更新已安装，PrinterConsole 正在重启并等待服务恢复...'
     void waitForRestartAndReload(version)
   } catch (err) {
-    message.error(`安装更新失败：${err instanceof Error ? err.message : String(err)}`)
+    updateStatus.value = `安装更新失败：${err instanceof Error ? err.message : String(err)}`
+    message.error(updateStatus.value)
   } finally {
+    updateConfirmOpen.value = false
+    progressController.abort()
+    progressController = undefined
     updateBusy.value = false
   }
 }
@@ -188,6 +231,7 @@ const mcpTokenConfirmAction = ref<'rotate' | 'revoke' | null>(null)
 const mutatingToken = ref(false)
 
 onBeforeUnmount(() => {
+  progressController?.abort()
   if (revealHideTimer !== null) {
     clearTimeout(revealHideTimer)
     revealHideTimer = null
@@ -269,6 +313,9 @@ async function loadCredentialsModule() {
 
 async function load() {
   await Promise.allSettled([
+    api.updateProgress().then((status) => {
+      updateExecutable.value = status.executable
+    }),
     loadMcpModule(),
     loadKnownHostsModule(),
     loadDiscoveryModule(),
@@ -574,6 +621,23 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
             </NButton>
             <span v-if="updateStatus" role="status" style="font-size: 12px; color: var(--pc-muted)">{{ updateStatus }}</span>
           </NSpace>
+        </div>
+        <div v-if="updateExecutable" class="setting-block">
+          <div class="row-title">更新位置</div>
+          <div class="update-path mono">{{ updateExecutable }}</div>
+          <div v-if="startedFromDownloads" class="row-desc update-location-hint">
+            当前程序从下载目录启动。要更新其他目录中的程序，请先退出当前实例，再从目标目录启动。
+          </div>
+          <div v-else class="row-desc">新版将下载到此程序所在目录，校验后自动替换并重启。</div>
+        </div>
+        <div v-if="update?.available" class="setting-block">
+          <div class="row-title">
+            {{ update.latest }} 更新内容
+            <span v-if="update.size > 0" class="row-desc"> · {{ formatSize(update.size) }}</span>
+          </div>
+          <div class="release-notes">{{ update.notes || '此版本未提供更新说明。' }}</div>
+          <a class="release-link" :href="'https://github.com/OnlyNa/PrinterConsole/releases/tag/' + update.latest"
+            target="_blank" rel="noopener noreferrer">查看完整发布说明 ↗</a>
         </div>
       </div>
     </section>
@@ -1111,18 +1175,32 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
     <NModal
       v-model:show="updateConfirmOpen"
       preset="card"
-      title="确认安装软件更新"
+      :title="updateBusy ? '正在更新至 ' + update?.latest : '确认安装软件更新'"
+      :closable="!updateBusy"
       style="width: 440px; max-width: 94vw"
       :mask-closable="!updateBusy"
       :close-on-esc="!updateBusy"
     >
-      <NAlert type="info" :bordered="false">
+      <div v-if="updateBusy" class="update-progress" role="status">
+        <div class="row-title">{{ progressLabel }}</div>
+        <NProgress type="line" :percentage="downloadPercent" :show-indicator="false" processing />
+        <div v-if="progress && progress.total > 0" class="download-size mono">
+          <span>{{ formatSize(progress.downloaded) }} / {{ formatSize(progress.total) }}</span>
+          <span>{{ downloadPercent }}%</span>
+        </div>
+        <div class="row-desc">安装完成后将自动重启，请保持程序运行。</div>
+      </div>
+      <NAlert v-else type="info" :bordered="false">
         即将安装版本 <strong>{{ update?.latest }}</strong> 并重启 PrinterConsole 服务，期间实时画面会短暂断开。
       </NAlert>
-      <template #footer>
+      <div v-if="updateExecutable" class="update-target row-desc">
+        将原位更新
+        <div class="update-path mono">{{ updateExecutable }}</div>
+      </div>
+      <template v-if="!updateBusy" #footer>
         <NSpace justify="end">
-          <NButton :disabled="updateBusy" @click="updateConfirmOpen = false">取消</NButton>
-          <NButton type="primary" :loading="updateBusy" @click="confirmInstallUpdate">确认安装并重启</NButton>
+          <NButton @click="updateConfirmOpen = false">取消</NButton>
+          <NButton type="primary" @click="confirmInstallUpdate">确认安装并重启</NButton>
         </NSpace>
       </template>
     </NModal>
@@ -1227,6 +1305,44 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
 .section-sub {
   font-size: 12px;
   color: var(--pc-muted);
+}
+
+.update-target {
+  margin-top: 12px;
+}
+.update-path {
+  font-size: 12px;
+  color: var(--pc-text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.update-location-hint {
+  color: var(--pc-amber);
+}
+.release-notes {
+  max-height: 28vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.65;
+  user-select: text;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pc-muted) transparent;
+}
+.release-link {
+  align-self: flex-start;
+  font-size: 12px;
+  color: var(--pc-green);
+}
+.update-progress {
+  display: grid;
+  gap: 12px;
+}
+.download-size {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
 }
 
 .setting-group {

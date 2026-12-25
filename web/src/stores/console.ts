@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ApiError, api, eventsWsUrl, getTabSessionId } from '../api/client'
 import type {
   AttentionCategory,
@@ -134,12 +134,22 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
+  const groupDevices = computed(() =>
+    selectedGroup.value === 'ALL'
+      ? devices.value
+      : devices.value.filter((v) => (v.device.group_name || '默认分组') === selectedGroup.value),
+  )
+
+  // A group can disappear when its last device is deleted or moved.
+  watch(groups, (list) => {
+    if (selectedGroup.value !== 'ALL' && !list.some((group) => group.name === selectedGroup.value)) {
+      selectedGroup.value = 'ALL'
+    }
+  })
+
   const filteredDevices = computed(() => {
     const q = searchQuery.value.trim().toLowerCase()
-    const list = devices.value.filter((v) => {
-      if (selectedGroup.value !== 'ALL' && v.device.group_name !== selectedGroup.value) {
-        return false
-      }
+    const list = groupDevices.value.filter((v) => {
       if (statusFilter.value === 'streaming') {
         if (localStreamStates.value[v.device.id] !== 'live_frame') return false
       } else if (statusFilter.value === 'attention') {
@@ -290,6 +300,18 @@ export const useConsoleStore = defineStore('console', () => {
 
   const activeControlDevice = computed(() =>
     devices.value.find((v) => v.device.id === activeControlDeviceId.value) ?? null,
+  )
+
+  // An external edit may move the active device to a different group.
+  watch(
+    () => activeControlDevice.value?.device,
+    (device) => {
+      if (!device && activeControlDeviceId.value) {
+        void closeDeviceControl()
+      } else if (device && selectedGroup.value !== 'ALL') {
+        selectedGroup.value = device.group_name || '默认分组'
+      }
+    },
   )
 
   function setTheme(next: 'dark' | 'light') {
@@ -487,7 +509,7 @@ export const useConsoleStore = defineStore('console', () => {
           delete desiredStreams.value[msg.device_id]
           delete heldLeases.value[msg.device_id]
           if (activeControlDeviceId.value === msg.device_id) {
-            activeControlDeviceId.value = null
+            void closeDeviceControl()
           }
         } else if (msg.type === 'discovery.progress' && msg.payload) {
           latestScanTask.value = msg.payload as ScanTask
@@ -651,7 +673,7 @@ export const useConsoleStore = defineStore('console', () => {
     devices.value = devices.value.filter((v) => v.device.id !== id)
     selectedDeviceIds.value = selectedDeviceIds.value.filter((x) => x !== id)
     if (activeControlDeviceId.value === id) {
-      activeControlDeviceId.value = null
+      await closeDeviceControl()
     }
     if (logDrawerDeviceId.value === id) {
       logDrawerDeviceId.value = null
@@ -893,9 +915,14 @@ export const useConsoleStore = defineStore('console', () => {
   }
 
   async function acquireControl(id: string, takeover = false) {
+    const requestedFromControl = activeControlDeviceId.value === id
     const res = await api.acquireControl(id, tabSessionId, takeover)
     if (res.lease.owner_session_id && res.lease.owner_session_id !== tabSessionId) {
       throw new Error('服务端确认的控制者并非当前窗口')
+    }
+    if (requestedFromControl && activeControlDeviceId.value !== id) {
+      await api.releaseControl(id, tabSessionId, res.lease.lease_id)
+      return res.lease
     }
     heldLeases.value[id] = res.lease.lease_id
     const idx = devices.value.findIndex((v) => v.device.id === id)
@@ -934,6 +961,7 @@ export const useConsoleStore = defineStore('console', () => {
     const leaseId = heldLeases.value[id] || ''
     try {
       const res = await api.renewControl(id, tabSessionId, leaseId)
+      if ((heldLeases.value[id] || '') !== leaseId) return res.lease
       heldLeases.value[id] = res.lease.lease_id
       const idx = devices.value.findIndex((v) => v.device.id === id)
       if (idx >= 0) {
@@ -949,6 +977,7 @@ export const useConsoleStore = defineStore('console', () => {
       }
       return res.lease
     } catch (err) {
+      if ((heldLeases.value[id] || '') !== leaseId) throw err
       if (err instanceof ApiError && (err.status === 403 || err.code === 'lease_invalid')) {
         delete heldLeases.value[id]
         const idx = devices.value.findIndex((v) => v.device.id === id)
@@ -997,8 +1026,21 @@ export const useConsoleStore = defineStore('console', () => {
     return acquireControl(id, true)
   }
 
+  function openControlTab() {
+    const candidates = groupDevices.value
+    const lastId = activeControlDeviceId.value || localStorage.getItem('pc-last-control-device')
+    const target = candidates.find((v) => v.device.id === lastId) ?? candidates[0]
+    if (target && target.device.id !== activeControlDeviceId.value) {
+      openDeviceControl(target.device.id)
+    }
+  }
+
   function openDeviceControl(id: string, opts?: { requestControl?: boolean }) {
-    if (!activeControlDeviceId.value) {
+    const previous = activeControlDeviceId.value
+    if (previous && previous !== id && heldLeases.value[previous]) {
+      void releaseControl(previous).catch(() => {})
+    }
+    if (!previous) {
       const mainPane =
         typeof document !== 'undefined' ? (document.querySelector('.main-pane') as HTMLElement | null) : null
       controlReturnContext.value = {
@@ -1009,11 +1051,13 @@ export const useConsoleStore = defineStore('console', () => {
     rememberStream(id)
     controlAutoAcquire.value = Boolean(opts?.requestControl)
     activeControlDeviceId.value = id
+    localStorage.setItem('pc-last-control-device', id)
   }
 
   async function closeDeviceControl() {
     const id = activeControlDeviceId.value
     const ctx = controlReturnContext.value
+    controlReturnContext.value = null
     controlAutoAcquire.value = false
     activeControlDeviceId.value = null
     if (ctx) {
@@ -1024,12 +1068,12 @@ export const useConsoleStore = defineStore('console', () => {
     }
     if (ctx && typeof document !== 'undefined') {
       await nextTick()
+      if (activeControlDeviceId.value || nav.value !== ctx.fromNav) return
       const mainPane = document.querySelector('.main-pane') as HTMLElement | null
       if (mainPane) {
         mainPane.scrollTop = ctx.scrollTop
       }
     }
-    controlReturnContext.value = null
   }
 
   async function openSettings(tab: SettingsTab = 'all', returnNav?: NavSection) {
@@ -1097,6 +1141,7 @@ export const useConsoleStore = defineStore('console', () => {
     defaultCredentials,
     latestScanTask,
     groups,
+    groupDevices,
     filteredDevices,
     streamingCount,
     liveFrameCount,
@@ -1154,6 +1199,7 @@ export const useConsoleStore = defineStore('console', () => {
     stopAIControl,
     takeoverControl,
     isMyControl,
+    openControlTab,
     openDeviceControl,
     closeDeviceControl,
   }

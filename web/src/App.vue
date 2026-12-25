@@ -158,8 +158,11 @@ function selectNav(n: NavSection) {
 }
 
 function selectGroupFromSidebar(groupName: string) {
-  store.closeDeviceControl()
   store.selectedGroup = groupName
+  if (store.activeControlDeviceId) {
+    store.openControlTab()
+    return
+  }
   if (store.nav !== 'devices') {
     store.nav = 'overview'
   }
@@ -244,6 +247,22 @@ function selectGroupFromSidebar(groupName: string) {
                   <rect x="14" y="14" width="7" height="7" rx="1" />
                 </svg>
                 <span v-if="!store.sidebarCollapsed">设备总览</span>
+              </button>
+
+              <button
+                type="button"
+                class="nav-item"
+                :class="{ active: !!store.activeControlDeviceId }"
+                :disabled="!store.groupDevices.length"
+                :title="!store.groupDevices.length ? '当前分组暂无设备' : store.sidebarCollapsed ? '单设备控制' : undefined"
+                aria-label="单设备控制"
+                @click="store.openControlTab()"
+              >
+                <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <path d="M12 17v4M7 21h10M9 7l5 3-5 3z" />
+                </svg>
+                <span v-if="!store.sidebarCollapsed">单设备控制</span>
               </button>
 
               <button
@@ -572,7 +591,11 @@ function selectGroupFromSidebar(groupName: string) {
   text-align: left;
   transition: all 0.15s;
 }
-.nav-item:hover {
+.nav-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.nav-item:hover:not(:disabled) {
   background: var(--pc-hover);
   color: var(--pc-text);
 }

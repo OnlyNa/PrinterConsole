@@ -580,7 +580,7 @@ function autoResizeTextarea() {
   const el = inputRef.value
   if (!el) return
   el.style.height = 'auto'
-  const nextHeight = Math.min(96, Math.max(28, el.scrollHeight))
+  const nextHeight = Math.min(96, Math.max(28, el.scrollHeight + el.offsetHeight - el.clientHeight))
   el.style.height = `${nextHeight}px`
 }
 
@@ -732,7 +732,7 @@ onBeforeUnmount(() => {
         @contextmenu.prevent="openEditPresetModal(preset)"
       >
         <span class="preset-star">★</span>
-        <span>{{ preset.name }}</span>
+        <span class="truncate">{{ preset.name }}</span>
         <span
           class="preset-edit-hit"
           title="编辑或删除此常用指令"
@@ -834,7 +834,8 @@ onBeforeUnmount(() => {
           v-model="commandInput"
           rows="1"
           class="gcode-input mono"
-          placeholder="输入 G-code (Enter 发送, Shift+Enter 换行, Tab 补全)"
+          placeholder="输入 G-code，Enter 发送"
+          title="Enter 发送，Shift+Enter 换行，Tab 补全"
           autocomplete="off"
           spellcheck="false"
           @input="handleInput"
@@ -1003,6 +1004,7 @@ onBeforeUnmount(() => {
 }
 
 .gcode-head {
+  flex-wrap: wrap;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1014,6 +1016,8 @@ onBeforeUnmount(() => {
 }
 
 .gcode-head-left {
+  container-type: inline-size;
+  flex: 1 1 235px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1063,6 +1067,12 @@ onBeforeUnmount(() => {
   color: var(--pc-text);
 }
 
+@container (max-width: 287px) {
+  .gcode-host {
+    display: none;
+  }
+}
+
 .gcode-host {
   font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
@@ -1093,6 +1103,7 @@ onBeforeUnmount(() => {
 }
 
 .gcode-head-actions {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1168,6 +1179,11 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+:is(.gcode-presets-bar, .gcode-output, .gcode-input, .autocomplete-menu) {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(132, 144, 163, 0.5) transparent;
+}
+
 .gcode-presets-bar {
   flex-shrink: 0;
   display: flex;
@@ -1175,10 +1191,13 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--pc-border);
-  overflow-x: auto;
+  flex-wrap: wrap;
+  max-height: 91px;
+  overflow: hidden auto;
 }
 
 .preset-chip {
+  max-width: 100%;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -1274,6 +1293,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .gcode-msg {
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
 }
@@ -1392,7 +1412,7 @@ onBeforeUnmount(() => {
 .gcode-input {
   flex: 1;
   min-width: 0;
-  min-height: 28px;
+  min-height: 29px;
   max-height: 96px;
   resize: none;
   padding: 5px 8px;

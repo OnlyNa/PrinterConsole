@@ -1353,6 +1353,64 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     host.remove()
   })
 
+  it('limits the control selector to the group and reopens the last device read-only', async () => {
+    const store = useConsoleStore()
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => makeView(id, id))
+    a.device.group_name = b.device.group_name = '常用机器'
+    c.device.group_name = ''
+    store.devices = [a, b, c]
+    store.selectedGroup = '常用机器'
+    store.searchQuery = 'no match'
+    expect(store.filteredDevices).toHaveLength(0)
+    expect(store.groupDevices.map((v) => v.device.id)).toEqual(['a', 'b'])
+
+    store.openDeviceControl('b', { requestControl: true })
+    await store.closeDeviceControl()
+    store.openControlTab()
+    expect(store.activeControlDeviceId).toBe('b')
+    expect(store.controlAutoAcquire).toBe(false)
+    const release = vi.spyOn(api, 'releaseControl').mockResolvedValue({ released: true })
+    store.heldLeases.b = 'old-lease'
+    store.selectedGroup = '默认分组'
+    store.openControlTab()
+    expect(store.activeControlDeviceId).toBe('c')
+    expect(store.controlAutoAcquire).toBe(false)
+    expect(release).toHaveBeenCalledWith('b', store.tabSessionId, 'old-lease')
+    store.selectedGroup = 'ALL'
+    store.openControlTab()
+    expect(store.groupDevices).toHaveLength(3)
+    expect(store.activeControlDeviceId).toBe('c')
+    await store.closeDeviceControl()
+    store.devices = []
+    store.openControlTab()
+    expect(store.activeControlDeviceId).toBeNull()
+    release.mockRestore()
+  })
+
+  it('releases a late control grant after switching to another group', async () => {
+    const store = useConsoleStore()
+    store.devices = [makeView('a', 'device A', 'A'), makeView('b', 'device B', 'B')]
+    store.openDeviceControl('a')
+    vi.spyOn(api, 'acquireControl').mockResolvedValue({
+      lease: {
+        lease_id: 'late', owner_type: 'web', client_id: 'operator',
+        acquired_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString(),
+      },
+    })
+    const release = vi.spyOn(api, 'releaseControl').mockResolvedValue({ released: true })
+    const pending = store.acquireControl('a')
+    store.selectedGroup = 'B'
+    store.openControlTab()
+    await pending
+    expect(release).toHaveBeenCalledWith('a', store.tabSessionId, 'late')
+    expect(store.heldLeases).toEqual({})
+    expect(store.activeControlDeviceId).toBe('b')
+    store.devices = []
+    await nextTick()
+    expect(store.activeControlDeviceId).toBeNull()
+    expect(store.selectedGroup).toBe('ALL')
+  })
+
   it('preserves return context label, scroll position, and DevicesView pagination across ControlView open/close', async () => {
     const pinia = createPinia()
     const store = useConsoleStore(pinia)

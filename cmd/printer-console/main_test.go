@@ -25,7 +25,7 @@ func TestEnsureNoBrowserArg(t *testing.T) {
 
 func TestProbeExistingInstance(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/update" {
+		if r.URL.Path == "/api/v1/update" && r.URL.Query().Get("progress") == "1" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"current": "v0.2.0", "available": false})
 			return
 		}

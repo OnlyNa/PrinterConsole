@@ -461,6 +461,7 @@ onBeforeUnmount(() => {
 }
 
 .term-head {
+  flex-wrap: wrap;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -472,6 +473,8 @@ onBeforeUnmount(() => {
 }
 
 .term-head-left {
+  container-type: inline-size;
+  flex: 1 1 180px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -531,6 +534,12 @@ onBeforeUnmount(() => {
   color: var(--pc-text);
 }
 
+@container (max-width: 225px) {
+  .term-host {
+    display: none;
+  }
+}
+
 .term-host {
   font-size: var(--pc-fs-meta);
   color: var(--pc-muted);
@@ -543,6 +552,7 @@ onBeforeUnmount(() => {
 }
 
 .term-head-actions {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -571,6 +581,11 @@ onBeforeUnmount(() => {
   background: var(--pc-hover);
 }
 
+:is(.term-presets) {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(132, 144, 163, 0.5) transparent;
+}
+
 .term-presets {
   flex-shrink: 0;
   display: flex;
@@ -578,10 +593,13 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--pc-border);
-  overflow-x: auto;
+  flex-wrap: wrap;
+  max-height: 91px;
+  overflow: hidden auto;
 }
 
 .preset-chip {
+  max-width: 100%;
   flex-shrink: 0;
   height: 22px;
   padding: 0 8px;
@@ -654,6 +672,14 @@ onBeforeUnmount(() => {
 }
 
 .xterm-host :deep(.xterm-viewport) {
+  background-color: transparent;
   scrollbar-width: thin;
+  scrollbar-color: rgba(132, 144, 163, 0.5) transparent;
+}
+
+.xterm-host :deep(.scrollbar.vertical > .slider) {
+  border-inline: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 8px;
 }
 </style>

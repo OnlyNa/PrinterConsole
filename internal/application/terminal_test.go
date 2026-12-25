@@ -199,10 +199,10 @@ func setupMockPTYService(
 
 func TestTerminalPTYSessionResizeExitAndAudit(t *testing.T) {
 	var (
-		mu       sync.Mutex
-		initPTY  ptyReqPayload
-		lastWin  winChangePayload
-		resized  = make(chan struct{}, 1)
+		mu      sync.Mutex
+		initPTY ptyReqPayload
+		lastWin winChangePayload
+		resized = make(chan struct{}, 1)
 	)
 
 	svc, dev := setupMockPTYService(t, true, func(ch gossh.Channel, reqs <-chan *gossh.Request, pty ptyReqPayload) {

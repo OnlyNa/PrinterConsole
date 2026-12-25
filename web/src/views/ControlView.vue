@@ -67,7 +67,7 @@ const devView = computed(() => store.activeControlDevice)
 const printJobMeta = computed(() => formatPrintJobSummary(devView.value?.status.print_job))
 
 const deviceSwitchOptions = computed(() =>
-  store.devices.map((v) => ({
+  store.groupDevices.map((v) => ({
     label: v.device.name.trim() === v.device.host.trim() ? v.device.name : `${v.device.name} (${v.device.host})`,
     value: v.device.id,
   })),
