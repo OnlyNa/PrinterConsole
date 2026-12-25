@@ -1,4 +1,5 @@
 """One-shot helper, sent over a trusted SSH channel. No daemon is installed."""
+import errno
 import hashlib
 import json
 import os
@@ -238,6 +239,7 @@ def launch():
     require(all(now[k] == expected[k] for k in ("boot", "serial", "current", "model", "hw", "identity")),
             "设备信息发生变化，已停止安装")
     old = job / "previous"
+    old.mkdir(mode=0o700, exist_ok=True)
     with socket.socket(socket.AF_UNIX) as sock:
         sock.bind(str(job / "ipc"))
         sock.listen(1)
@@ -245,19 +247,31 @@ def launch():
         before = LOG.stat() if LOG.exists() else None
         (job / "cursor").write_text(json.dumps([before.st_ino, before.st_size] if before else [0, 0]))
         shutil.copy2(OTA / "release_info.json", stage / "release_info.json")
-        OTA.rename(old)
+        moved_old, moved_stage = [], []
         try:
-            stage.rename(OTA)
+            # Move contents rather than renaming OTA itself; on OverlayFS (redirect_dir=N),
+            # renaming a directory present in lowerdir fails with EXDEV.
+            for item in list(OTA.iterdir()):
+                dst = old / item.name
+                item.rename(dst)
+                moved_old.append((dst, OTA / item.name))
+            for item in list(stage.iterdir()):
+                dst = OTA / item.name
+                item.rename(dst)
+                moved_stage.append((dst, stage / item.name))
             result = run("systemd-run", "--user", "--collect", "--unit=pc-ota-" + req["id"],
                          "--", sys.executable, "-c", EXEC, str(job / "ipc"), str(OTA / "fibreseek-installer"),
                          str(OTA), lang, now["model"])
             require(result.returncode == 0, "无法启动独立安装任务")
             conn, _ = sock.accept()
         except Exception:
-            if not stage.exists():
-                OTA.rename(stage)
-            old.rename(OTA)
-            (job / "cursor").unlink()
+            for dst, src in moved_stage:
+                if dst.exists():
+                    dst.rename(src)
+            for dst, src in moved_old:
+                if dst.exists():
+                    dst.rename(src)
+            (job / "cursor").unlink(missing_ok=True)
             raise Refused("安装器启动失败，已恢复升级目录")
         with conn:
             conn.sendall(json.dumps([req["password"], env]).encode())
@@ -340,5 +354,9 @@ if __name__ == "__main__":
         print(json.dumps(action()))
     except Refused as exc:
         print(json.dumps({"error": str(exc)}))
+    except OSError as exc:
+        code = errno.errorcode.get(exc.errno, exc.errno) if exc.errno else ""
+        detail = f"{type(exc).__name__}[{code}]" if code else type(exc).__name__
+        print(json.dumps({"error": "设备操作异常 " + detail}))
     except Exception as exc:
         print(json.dumps({"error": "设备操作异常 " + type(exc).__name__}))

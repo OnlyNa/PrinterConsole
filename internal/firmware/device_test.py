@@ -1,4 +1,5 @@
 """Offline contract tests. Never invoke the system manager or any network endpoint."""
+import errno
 import hashlib
 import shutil
 import subprocess
@@ -120,6 +121,28 @@ echo "$3 $4" > "$2/observed"
             device.launch()
         self.assertTrue((device.OTA / "release_info.json").is_file())
         self.assertFalse((device.OTA / "example").exists())
+        self.assertTrue((stage / "example").exists())
+
+    def test_launch_avoids_renaming_ota_dir_for_overlayfs(self):
+        stage = device.job / "stage"
+        stage.mkdir()
+        (stage / "example").touch()
+        device.req.update(expected=device.check(), id="test")
+        orig_rename = Path.rename
+
+        def guard_rename(self_path, target):
+            if self_path == device.OTA:
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return orig_rename(self_path, target)
+
+        previous = self.run.side_effect
+        self.run.side_effect = lambda *args: (unittest.mock.Mock(returncode=1)
+                                               if args[0] == "systemd-run" else previous(*args))
+        with patch.object(device, "stage", stage, create=True), \
+             patch.object(Path, "rename", autospec=True, side_effect=guard_rename), \
+             self.assertRaises(device.Refused):
+            device.launch()
+        self.assertTrue((device.OTA / "release_info.json").is_file())
         self.assertTrue((stage / "example").exists())
 
     def test_only_fresh_markers_across_rotation(self):
