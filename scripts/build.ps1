@@ -18,6 +18,14 @@ New-Item -ItemType Directory -Force -Path "dist" | Out-Null
 
 $env:CGO_ENABLED = "0"
 
+Write-Host "==> Ensuring Windows icon resource..."
+$sysoPath = "cmd/printer-console/rsrc_windows_amd64.syso"
+$icoPath = "web/public/favicon.ico"
+if (-not (Test-Path $sysoPath) -or ((Get-Item $icoPath).LastWriteTimeUtc -gt (Get-Item $sysoPath).LastWriteTimeUtc)) {
+    go run github.com/akavel/rsrc@v0.10.2 -ico $icoPath -o $sysoPath
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 Write-Host "==> Building Windows amd64 binaries..."
 $env:GOOS = "windows"
 $env:GOARCH = "amd64"
