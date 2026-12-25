@@ -27,15 +27,47 @@ func TestLatestUpdateIncludesNotesAndSize(t *testing.T) {
 		if r.URL.String() != releaseURL {
 			t.Fatalf("unexpected request %s", r.URL)
 		}
-		body := `{"tag_name":"v999.0.0","body":"  第一项\n第二项  ","assets":[
-			{"name":"PrinterConsole-windows-amd64.exe","size":36},
-			{"name":"printer-console-linux-amd64","size":36}
-		]}`
+		body := `[
+			{"tag_name":"v999.0.1-rc1","prerelease":true,"body":"预览版"},
+			{"tag_name":"v999.0.0","body":"  第一项\n第二项\n\n**Full Changelog**: https://example.org/  ","assets":[
+				{"name":"PrinterConsole-windows-amd64.exe","size":36},
+				{"name":"printer-console-linux-amd64","size":36}
+			]}
+		]`
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	info, err := latestUpdate(context.Background(), client)
-	if err != nil || !info.Available || info.Notes != "第一项\n第二项" || info.Size != 36 {
+	if err != nil || !info.Available || info.Latest != "v999.0.0" || info.Notes != "第一项\n第二项" || info.Size != 36 {
 		t.Fatalf("unexpected release %+v: %v", info, err)
+	}
+}
+
+func TestLatestUpdateMergesMultiVersionNotes(t *testing.T) {
+	if runtime.GOARCH != "amd64" || (runtime.GOOS != "windows" && runtime.GOOS != "linux") {
+		t.Skip("platform has no release asset")
+	}
+	oldVer := Version
+	Version = "0.2.1"
+	t.Cleanup(func() { Version = oldVer })
+	client := &http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+		body := `[
+			{"tag_name":"v0.2.4","body":"新增固件进度\n\n**Full Changelog**: https://example.org/4","assets":[
+				{"name":"PrinterConsole-windows-amd64.exe","size":40},
+				{"name":"printer-console-linux-amd64","size":40}
+			]},
+			{"tag_name":"v0.2.3","body":"修复发现连接\n\n**Full Changelog**: https://example.org/3"},
+			{"tag_name":"v0.2.2","body":"## What's Changed\n\n**Full Changelog**: https://example.org/2"},
+			{"tag_name":"v0.2.1","body":"旧版本不应出现"}
+		]`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	info, err := latestUpdate(context.Background(), client)
+	if err != nil || !info.Available || info.Latest != "v0.2.4" {
+		t.Fatalf("unexpected release %+v: %v", info, err)
+	}
+	want := "v0.2.4\n新增固件进度\n\nv0.2.3\n修复发现连接"
+	if info.Notes != want {
+		t.Fatalf("unexpected merged notes:\ngot:  %q\nwant: %q", info.Notes, want)
 	}
 }
 

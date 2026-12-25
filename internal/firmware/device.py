@@ -105,33 +105,66 @@ def validate(z):
     return total
 
 
+def emit(progress, message):
+    print(json.dumps({"progress": progress, "message": message}), flush=True)
+
+
+def probe_entry(z):
+    entries = [e for e in z.infolist() if not e.is_dir()]
+    encrypted = [e for e in entries if (e.flag_bits & 1) and e.file_size > 0]
+    if encrypted:
+        return min(encrypted, key=lambda e: e.file_size)
+    non_empty = [e for e in entries if e.file_size > 0]
+    if non_empty:
+        return min(non_empty, key=lambda e: e.file_size)
+    return entries[0] if entries else None
+
+
 def prepare():
+    emit(31, "正在校验上传包 SHA-256")
     digest = hashlib.sha256()
     with (job / "upload.part").open("rb") as f:
         for chunk in iter(lambda: f.read(262144), b""):
             digest.update(chunk)
     require(digest.hexdigest() == req["sha"], "上传校验失败")
+    emit(33, "正在解压固件包")
     stage.mkdir(mode=0o700)
     with zipfile.ZipFile(job / "upload.part") as z:
         require(shutil.disk_usage(HOME).free > validate(z) + (256 << 20), "设备解压空间不足")
-        for entry in z.infolist():
-            dest = Path(z.extract(entry, stage))
-            if not entry.is_dir():
-                dest.chmod(0o755 if entry.external_attr >> 16 & 0o111 else 0o644)
+        unzip_bin = shutil.which("unzip")
+        if isinstance(unzip_bin, str):
+            res = subprocess.run(
+                [unzip_bin, "-q", "-o", str(job / "upload.part"), "-d", str(stage)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            require(res.returncode == 0, "固件解压失败")
+        else:
+            for entry in z.infolist():
+                dest = Path(z.extract(entry, stage))
+                if not entry.is_dir():
+                    dest.chmod(0o755 if entry.external_attr >> 16 & 0o111 else 0o644)
     for name in ("anisotouch", "fibreseek-installer"):
         (stage / name).chmod(0o755)
     expanded = 0
-    for name in req["components"]:
+    total_comps = len(req["components"])
+    for idx, name in enumerate(req["components"], 1):
+        pct = 34 + (idx * 5) // max(total_comps, 1)
+        emit(pct, f"正在验证组件与安装密码 ({idx}/{total_comps}): {name}")
         with zipfile.ZipFile(stage / name) as z:
             expanded += validate(z)
             require(shutil.disk_usage(HOME).free > expanded + (256 << 20), "组件安装空间不足")
             if name == "anisotouch-config.zip":
                 require(z.getinfo(req["config"] + "/printer.cfg").flag_bits & 1, "缺少加密的机型配置")
             z.setpassword(req["password"].encode())
-            try:
-                require(z.testzip() is None, "组件校验失败")
-            except (RuntimeError, zipfile.BadZipFile):
-                raise Refused("安装密码错误或组件损坏")
+            entry = probe_entry(z)
+            if entry is not None:
+                try:
+                    with z.open(entry) as stream:
+                        while stream.read(65536):
+                            pass
+                except (RuntimeError, zipfile.BadZipFile):
+                    raise Refused("安装密码错误或组件损坏")
+    emit(39, "正在清理临时上传文件")
     (job / "upload.part").unlink()
     return {"validated": True}
 

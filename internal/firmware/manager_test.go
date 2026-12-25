@@ -384,3 +384,29 @@ func TestMissingReplyAndCacheRecovery(t *testing.T) {
 		t.Fatal("late response relaunched installation")
 	}
 }
+
+func (f *simulated) callWithProgress(ctx context.Context, d *device.Device, mode string, row Row, p Package, password string, onProgress func(int, string)) (response, error) {
+	if mode == "prepare" && onProgress != nil {
+		onProgress(31, "正在校验上传包 SHA-256")
+		onProgress(33, "正在解压固件包")
+		onProgress(36, "正在验证组件与安装密码 (1/1): anisotouch-config.zip")
+	}
+	return f.call(ctx, d, mode, row, p, password)
+}
+
+func TestPrepareProgressStreaming(t *testing.T) {
+	m, _, in := setup(t, 1)
+	id := start(t, m, in)
+	m.Wait()
+	logs := strings.Join(m.Tasks(id)[0].Rows[0].Logs, "\n")
+	for _, want := range []string{"正在校验上传包 SHA-256", "正在解压固件包", "正在验证组件与安装密码"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing progress log %q in:\n%s", want, logs)
+		}
+	}
+	raw := []byte("{\"progress\":31,\"message\":\"step1\"}\n{\"validated\":true}\n")
+	var rep response
+	if err := json.Unmarshal(lastNonEmptyLine(raw), &rep); err != nil || !rep.Validated {
+		t.Fatalf("unexpected lastNonEmptyLine result: %+v err=%v", rep, err)
+	}
+}

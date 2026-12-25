@@ -47,11 +47,19 @@ type transport interface {
 	upload(context.Context, *device.Device, string, string, int64, func(int, float64)) error
 }
 
+type progressTransport interface {
+	callWithProgress(context.Context, *device.Device, string, Row, Package, string, func(int, string)) (response, error)
+}
+
 type remote struct{ ssh *ssh.Manager }
 
 var command = "python3 -c '" + strings.ReplaceAll(helper, "'", "'\\''") + "'"
 
 func (r remote) call(ctx context.Context, d *device.Device, mode string, row Row, p Package, secret string) (response, error) {
+	return r.callWithProgress(ctx, d, mode, row, p, secret, nil)
+}
+
+func (r remote) callWithProgress(ctx context.Context, d *device.Device, mode string, row Row, p Package, secret string, onProgress func(int, string)) (response, error) {
 	port := d.MoonrakerPort
 	if port == 0 {
 		port = 7125
@@ -61,18 +69,40 @@ func (r remote) call(ctx context.Context, d *device.Device, mode string, row Row
 		config += "_pro"
 	}
 	data, _ := json.Marshal(map[string]any{"mode": mode, "port": port, "id": row.Job, "expected": row.Info, "components": components, "config": config, "sha": p.SHA, "target": p.Version, "password": secret})
-	b, err := r.ssh.RunWithInput(ctx, d, command, bytes.NewReader(data))
+	b, err := r.ssh.RunWithInputStream(ctx, d, command, bytes.NewReader(data), func(line string) {
+		if onProgress == nil {
+			return
+		}
+		var ev struct {
+			Progress int    `json:"progress"`
+			Message  string `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Progress > 0 && ev.Message != "" {
+			onProgress(ev.Progress, ev.Message)
+		}
+	})
 	var reply response
 	if err != nil {
 		return reply, fmt.Errorf("SSH %s 失败，检查连接、指纹与权限 (%w)", mode, err)
 	}
-	if json.Unmarshal(b, &reply) != nil {
+	if json.Unmarshal(lastNonEmptyLine(b), &reply) != nil {
 		return reply, errors.New("设备响应无效")
 	}
 	if reply.Error != "" {
 		return reply, errors.New(reply.Error)
 	}
 	return reply, nil
+}
+
+func lastNonEmptyLine(b []byte) []byte {
+	lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		trimmed := bytes.TrimSpace(lines[i])
+		if len(trimmed) > 0 {
+			return trimmed
+		}
+	}
+	return nil
 }
 
 type uploadReader struct {

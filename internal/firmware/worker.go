@@ -112,8 +112,15 @@ func (w *worker) abort(err error) {
 }
 
 func (w *worker) call(mode string, timeout time.Duration, secret string) (response, error) {
+	return w.callWithProgress(mode, timeout, secret, nil)
+}
+
+func (w *worker) callWithProgress(mode string, timeout time.Duration, secret string, onProgress func(int, string)) (response, error) {
 	ctx, cancel := context.WithTimeout(w.ctx, timeout)
 	defer cancel()
+	if pt, ok := w.remote.(progressTransport); ok {
+		return pt.callWithProgress(ctx, w.d, mode, w.row, w.t.Package, secret, onProgress)
+	}
 	return w.remote.call(ctx, w.d, mode, w.row, w.t.Package, secret)
 }
 
@@ -163,7 +170,11 @@ func (w *worker) execute(secret string) {
 		w.clean()
 		return
 	}
-	res, e := w.call("prepare", 20*time.Minute, secret)
+	res, e := w.callWithProgress("prepare", 20*time.Minute, secret, func(pct int, msg string) {
+		if w.ctx.Err() == nil && pct > 0 && msg != "" {
+			w.publish("verify", msg, pct)
+		}
+	})
 	if e != nil || !res.Validated {
 		if e == nil {
 			e = errors.New("未收到组件验证结果")

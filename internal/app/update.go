@@ -21,8 +21,9 @@ import (
 )
 
 const repoURL = "https://api.github.com/repos/OnlyNa/PrinterConsole"
-const releaseURL = repoURL + "/releases/latest"
+const releaseURL = repoURL + "/releases?per_page=20"
 const maxUpdateSize = 128 << 20
+const maxExpandedReleases = 5
 
 var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
@@ -30,6 +31,14 @@ type releaseAsset struct {
 	Name   string `json:"name"`
 	Digest string `json:"digest"`
 	Size   int64  `json:"size"`
+}
+
+type githubRelease struct {
+	Tag        string         `json:"tag_name"`
+	Body       string         `json:"body"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []releaseAsset `json:"assets"`
 }
 
 type updateInfo struct {
@@ -41,8 +50,79 @@ type updateInfo struct {
 	asset     releaseAsset
 }
 
+func parseSemver(tag string) ([3]uint64, bool) {
+	var parts [3]uint64
+	m := releaseTag.FindStringSubmatch(tag)
+	if m == nil {
+		return parts, false
+	}
+	for i := 0; i < 3; i++ {
+		v, err := strconv.ParseUint(m[i+1], 10, 64)
+		if err != nil {
+			return parts, false
+		}
+		parts[i] = v
+	}
+	return parts, true
+}
+
+func compareSemver(a, b string) (int, bool) {
+	va, okA := parseSemver(a)
+	vb, okB := parseSemver(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if va[i] < vb[i] {
+			return -1, true
+		}
+		if va[i] > vb[i] {
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+func cleanReleaseBody(body string) string {
+	if before, _, found := strings.Cut(body, "**Full Changelog**:"); found {
+		body = before
+	}
+	body = strings.TrimSpace(body)
+	if body == "" || body == "## What's Changed" {
+		return ""
+	}
+	return body
+}
+
+func mergeReleaseNotes(releases []githubRelease) string {
+	var sections []string
+	omitted := 0
+	for _, rel := range releases {
+		body := cleanReleaseBody(rel.Body)
+		if body == "" {
+			continue
+		}
+		if len(sections) >= maxExpandedReleases {
+			omitted++
+			continue
+		}
+		if len(releases) == 1 {
+			sections = append(sections, body)
+		} else {
+			sections = append(sections, rel.Tag+"\n"+body)
+		}
+	}
+	if omitted > 0 {
+		sections = append(sections, fmt.Sprintf("…… 还有 %d 个更早版本的更新说明", omitted))
+	}
+	return strings.Join(sections, "\n\n")
+}
+
 func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) {
 	info := updateInfo{Current: "v" + Version}
+	if _, ok := parseSemver(info.Current); !ok {
+		return info, errors.New("invalid stable release version")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseURL, nil)
 	if err != nil {
 		return info, err
@@ -59,38 +139,43 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 	if res.StatusCode != http.StatusOK {
 		return info, fmt.Errorf("GitHub release: HTTP %d", res.StatusCode)
 	}
-	var release struct {
-		Tag        string         `json:"tag_name"`
-		Body       string         `json:"body"`
-		Draft      bool           `json:"draft"`
-		Prerelease bool           `json:"prerelease"`
-		Assets     []releaseAsset `json:"assets"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&release); err != nil {
+	var releases []githubRelease
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&releases); err != nil {
 		return info, err
 	}
-	latest := releaseTag.FindStringSubmatch(release.Tag)
-	current := releaseTag.FindStringSubmatch(info.Current)
-	if latest == nil || current == nil || release.Draft || release.Prerelease {
+	var stable []githubRelease
+	for _, rel := range releases {
+		if rel.Draft || rel.Prerelease {
+			continue
+		}
+		if _, ok := parseSemver(rel.Tag); ok {
+			stable = append(stable, rel)
+		}
+	}
+	if len(stable) == 0 {
 		return info, errors.New("invalid stable release version")
 	}
-	info.Latest = release.Tag
-	info.Notes = strings.TrimSpace(release.Body)
-	newer := false
-	for i := 1; i <= 3; i++ {
-		next, nextErr := strconv.ParseUint(latest[i], 10, 64)
-		old, oldErr := strconv.ParseUint(current[i], 10, 64)
-		if nextErr != nil || oldErr != nil {
-			return info, errors.New("invalid release version number")
-		}
-		if next != old {
-			newer = next > old
-			break
+	// Sort stable releases descending by semver (newest first).
+	for i := 0; i < len(stable); i++ {
+		for j := i + 1; j < len(stable); j++ {
+			if cmp, ok := compareSemver(stable[j].Tag, stable[i].Tag); ok && cmp > 0 {
+				stable[i], stable[j] = stable[j], stable[i]
+			}
 		}
 	}
-	if !newer {
+	latest := stable[0]
+	info.Latest = latest.Tag
+	cmp, _ := compareSemver(latest.Tag, info.Current)
+	if cmp <= 0 {
 		return info, nil
 	}
+	var inRange []githubRelease
+	for _, rel := range stable {
+		if c, ok := compareSemver(rel.Tag, info.Current); ok && c > 0 {
+			inRange = append(inRange, rel)
+		}
+	}
+	info.Notes = mergeReleaseNotes(inRange)
 	name := ""
 	switch {
 	case runtime.GOOS == "windows" && runtime.GOARCH == "amd64":
@@ -100,7 +185,7 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 	default:
 		return info, errors.New("no updater for this platform")
 	}
-	for _, asset := range release.Assets {
+	for _, asset := range latest.Assets {
 		if asset.Name == name {
 			info.asset = asset
 			info.Size = asset.Size
@@ -115,11 +200,7 @@ func latestUpdate(ctx context.Context, client *http.Client) (updateInfo, error) 
 // Fetch commit subjects only for the preview. A missing tag or timeout must
 // never prevent the user from installing a valid release.
 func previewNotes(ctx context.Context, client *http.Client, info updateInfo) string {
-	notes := info.Notes
-	if before, _, found := strings.Cut(notes, "**Full Changelog**:"); found {
-		notes = strings.TrimSpace(before)
-	}
-	if notes != "" && notes != "## What's Changed" {
+	if notes := cleanReleaseBody(info.Notes); notes != "" {
 		return notes
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)

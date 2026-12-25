@@ -781,6 +781,38 @@ func (m *Manager) CloseAll() {
 // RunWithInput transfers a bounded-memory stream on its own SSH channel.
 // Never retry a command after it may have started.
 func (m *Manager) RunWithInput(ctx context.Context, dev *device.Device, cmd string, src io.Reader) ([]byte, error) {
+	return m.RunWithInputStream(ctx, dev, cmd, src, nil)
+}
+
+type lineWriter struct {
+	buf     bytes.Buffer
+	partial string
+	onLine  func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.buf.Write(p)
+	if w.onLine == nil {
+		return len(p), nil
+	}
+	w.partial += string(p)
+	for {
+		idx := strings.IndexByte(w.partial, '\n')
+		if idx < 0 {
+			break
+		}
+		line := strings.TrimSpace(w.partial[:idx])
+		w.partial = w.partial[idx+1:]
+		if line != "" {
+			w.onLine(line)
+		}
+	}
+	return len(p), nil
+}
+
+// RunWithInputStream transfers a bounded-memory stream on its own SSH channel
+// and invokes onLine for each newline-delimited stdout line as it arrives.
+func (m *Manager) RunWithInputStream(ctx context.Context, dev *device.Device, cmd string, src io.Reader, onLine func(string)) ([]byte, error) {
 	client, err := m.EnsureConnected(ctx, dev)
 	if err != nil {
 		return nil, err
@@ -800,8 +832,8 @@ func (m *Manager) RunWithInput(ctx context.Context, dev *device.Device, cmd stri
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	var stdout bytes.Buffer
-	sess.Stdout = &stdout
+	stdout := &lineWriter{onLine: onLine}
+	sess.Stdout = stdout
 	sess.Stdin = src
 	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
 	defer stop()
@@ -813,5 +845,5 @@ func (m *Manager) RunWithInput(ctx context.Context, dev *device.Device, cmd stri
 	if err != nil {
 		return nil, err
 	}
-	return stdout.Bytes(), nil
+	return stdout.buf.Bytes(), nil
 }
