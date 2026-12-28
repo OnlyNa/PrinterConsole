@@ -112,6 +112,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/devices/{id}/gcode/store", s.handleGcodeStore)
 	mux.HandleFunc("POST /api/v1/devices/{id}/gcode/execute", s.handleGcodeExecute)
 	mux.HandleFunc("POST /api/v1/devices/{id}/gcode/emergency-stop", s.handleGcodeEmergencyStop)
+	mux.HandleFunc("GET /api/v1/devices/{id}/power/overview", s.handleDevicePowerOverview)
+	mux.HandleFunc("POST /api/v1/devices/{id}/power/action", s.handleDevicePowerAction)
 	mux.HandleFunc("GET /api/v1/devices/{id}/cameras", s.handleListDeviceCameras)
 	mux.HandleFunc("GET /api/v1/devices/{id}/camera/stream", s.handleDeviceCameraStream)
 	mux.HandleFunc("GET /api/v1/devices/{id}/camera/snapshot", s.handleDeviceCameraSnapshot)
@@ -610,6 +612,47 @@ func (s *Server) handleGcodeEmergencyStop(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDevicePowerOverview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	overview, err := s.svc.GetDevicePowerOverview(r.Context(), id)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, overview)
+}
+
+func (s *Server) handleDevicePowerAction(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Action    string `json:"action"`
+		Service   string `json:"service"`
+		Confirmed bool   `json:"confirmed"`
+		ClientID  string `json:"client_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		return
+	}
+	if !req.Confirmed {
+		s.writeError(w, r, http.StatusBadRequest, "confirmation_required", "power action requires confirmed=true", nil)
+		return
+	}
+	clientID := strings.TrimSpace(req.ClientID)
+	if clientID == "" {
+		clientID = "web-console"
+	}
+	res, err := s.svc.ExecuteDevicePowerAction(r.Context(), id, clientID, application.DevicePowerActionInput{
+		Action:  application.PowerActionType(req.Action),
+		Service: req.Service,
+	})
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleListGcodePresets(w http.ResponseWriter, r *http.Request) {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -462,12 +463,130 @@ type MoonrakerGcodeCommand struct {
 	IsMacro bool   `json:"is_macro,omitempty"`
 }
 
+// MoonrakerMacroParam describes one parameter parsed from a Klipper gcode_macro template.
+type MoonrakerMacroParam struct {
+	Name         string `json:"name"`
+	DefaultValue string `json:"default_value,omitempty"`
+}
+
+// MoonrakerGcodeMacro describes one Klipper gcode_macro with optional description and parameters.
+type MoonrakerGcodeMacro struct {
+	Name        string                `json:"name"`
+	Description string                `json:"description,omitempty"`
+	Internal    bool                  `json:"internal,omitempty"`
+	Params      []MoonrakerMacroParam `json:"params,omitempty"`
+}
+
 // MoonrakerGcodeCapabilities summarizes Klipper runtime state, registered commands, and macros.
 type MoonrakerGcodeCapabilities struct {
 	KlippyState  string                  `json:"klippy_state"`
 	StateMessage string                  `json:"state_message,omitempty"`
 	Commands     []MoonrakerGcodeCommand `json:"commands"`
 	Macros       []string                `json:"macros"`
+	MacroDetails []MoonrakerGcodeMacro   `json:"macro_details"`
+}
+
+var (
+	// Matches:
+	// - params.NAME | default(VAL) / params.NAME|d(VAL)
+	// - params['NAME'] | default(VAL) / params["NAME"]|default(VAL)
+	// - params.get('NAME', VAL) / params.get("NAME", VAL)
+	// - params.NAME / params['NAME'] / params["NAME"]
+	macroParamPattern = regexp.MustCompile(
+		`(?i)\bparams(?:\s*\.\s*get\s*\(\s*['"]([A-Za-z0-9_]+)['"](?:\s*,\s*([^)]+))?\s*\)|\s*\.\s*([A-Za-z0-9_]+)(?:\s*\|\s*(?:default|d)\s*\(\s*([^)]*)\s*\))?|\s*\[\s*['"]([A-Za-z0-9_]+)['"]\s*\](?:\s*\|\s*(?:default|d)\s*\(\s*([^)]*)\s*\))?)`,
+	)
+	macroReservedParamNames = map[string]struct{}{
+		"GET":    {},
+		"ITEMS":  {},
+		"KEYS":   {},
+		"VALUES": {},
+		"COPY":   {},
+		"POP":    {},
+		"UPDATE": {},
+	}
+)
+
+func cleanMacroDefaultValue(raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return ""
+	}
+	// If default(val, true) has a second boolean arg, strip the trailing comma argument.
+	if idx := strings.Index(val, ","); idx >= 0 {
+		prefix := strings.TrimSpace(val[:idx])
+		if prefix != "" && !strings.HasPrefix(prefix, "'") && !strings.HasPrefix(prefix, `"`) {
+			val = prefix
+		} else if (strings.HasPrefix(prefix, "'") && strings.HasSuffix(prefix, "'")) ||
+			(strings.HasPrefix(prefix, `"`) && strings.HasSuffix(prefix, `"`)) {
+			val = prefix
+		}
+	}
+	if len(val) >= 2 && ((val[0] == '\'' && val[len(val)-1] == '\'') || (val[0] == '"' && val[len(val)-1] == '"')) {
+		val = val[1 : len(val)-1]
+	}
+	val = strings.TrimSpace(val)
+	// Skip complex Jinja expressions (e.g. printer.configfile.settings...) as literal defaults.
+	if strings.Contains(val, "printer.") || strings.Contains(val, "(") || strings.Contains(val, "{") {
+		return ""
+	}
+	if len(val) > 64 {
+		val = val[:64]
+	}
+	return val
+}
+
+// ParseKlipperMacroParams extracts unique parameter names and literal defaults from a gcode_macro template.
+func ParseKlipperMacroParams(gcode string) []MoonrakerMacroParam {
+	if strings.TrimSpace(gcode) == "" {
+		return nil
+	}
+	matches := macroParamPattern.FindAllStringSubmatch(gcode, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	order := make([]string, 0, len(matches))
+	defaults := make(map[string]string, len(matches))
+	for _, m := range matches {
+		var name, defRaw string
+		switch {
+		case m[1] != "":
+			name = m[1]
+			defRaw = m[2]
+		case m[3] != "":
+			name = m[3]
+			defRaw = m[4]
+		case m[5] != "":
+			name = m[5]
+			defRaw = m[6]
+		default:
+			continue
+		}
+		upper := strings.ToUpper(strings.TrimSpace(name))
+		if upper == "" {
+			continue
+		}
+		if _, reserved := macroReservedParamNames[upper]; reserved {
+			continue
+		}
+		cleanedDef := cleanMacroDefaultValue(defRaw)
+		if _, exists := defaults[upper]; !exists {
+			order = append(order, upper)
+			defaults[upper] = cleanedDef
+		} else if defaults[upper] == "" && cleanedDef != "" {
+			defaults[upper] = cleanedDef
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]MoonrakerMacroParam, 0, len(order))
+	for _, name := range order {
+		out = append(out, MoonrakerMacroParam{
+			Name:         name,
+			DefaultValue: defaults[name],
+		})
+	}
+	return out
 }
 
 // MoonrakerBaseURLs builds candidate HTTP/HTTPS Moonraker base URLs with sanitized route_prefix.
@@ -670,8 +789,9 @@ func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (Mo
 
 	client := newMoonrakerHTTPClient(timeout)
 	out := MoonrakerGcodeCapabilities{
-		Commands: []MoonrakerGcodeCommand{},
-		Macros:   []string{},
+		Commands:     []MoonrakerGcodeCommand{},
+		Macros:       []string{},
+		MacroDetails: []MoonrakerGcodeMacro{},
 	}
 
 	var infoResp struct {
@@ -714,10 +834,20 @@ func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (Mo
 				Objects []string `json:"objects"`
 			} `json:"result"`
 		}
-		objErr error
+		objErr  error
+		cfgResp struct {
+			Result struct {
+				Status struct {
+					Configfile struct {
+						Settings map[string]json.RawMessage `json:"settings"`
+					} `json:"configfile"`
+				} `json:"status"`
+			} `json:"result"`
+		}
+		cfgErr error
 		wg     sync.WaitGroup
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		_, helpErr = doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/gcode/help", nil, &helpResp)
@@ -725,6 +855,10 @@ func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (Mo
 	go func() {
 		defer wg.Done()
 		_, objErr = doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/objects/list", nil, &objsResp)
+	}()
+	go func() {
+		defer wg.Done()
+		_, cfgErr = doMoonrakerJSON(reqCtx, client, activeTargets, http.MethodGet, "/printer/objects/query?configfile", nil, &cfgResp)
 	}()
 	wg.Wait()
 
@@ -757,10 +891,46 @@ func FetchMoonrakerGcodeCapabilities(ctx context.Context, baseURLs []string) (Mo
 		}
 	}
 
+	type macroConfigEntry struct {
+		Gcode       string `json:"gcode"`
+		Description string `json:"description"`
+	}
+	macroConfigMap := make(map[string]macroConfigEntry)
+	if cfgErr == nil {
+		for section, rawSection := range cfgResp.Result.Status.Configfile.Settings {
+			const prefix = "gcode_macro "
+			if len(section) > len(prefix) && strings.EqualFold(section[:len(prefix)], prefix) {
+				macroName := strings.TrimSpace(section[len(prefix):])
+				if macroName == "" {
+					continue
+				}
+				var entry macroConfigEntry
+				if err := json.Unmarshal(rawSection, &entry); err == nil {
+					macroConfigMap[strings.ToLower(macroName)] = entry
+				}
+			}
+		}
+	}
+
 	for macro := range macroSet {
 		out.Macros = append(out.Macros, macro)
 	}
 	sort.Strings(out.Macros)
+
+	out.MacroDetails = make([]MoonrakerGcodeMacro, 0, len(out.Macros))
+	for _, macro := range out.Macros {
+		cfgEntry := macroConfigMap[strings.ToLower(macro)]
+		desc := strings.TrimSpace(cfgEntry.Description)
+		if desc == "" {
+			desc = strings.TrimSpace(helpMap[macro])
+		}
+		out.MacroDetails = append(out.MacroDetails, MoonrakerGcodeMacro{
+			Name:        macro,
+			Description: desc,
+			Internal:    strings.HasPrefix(macro, "_"),
+			Params:      ParseKlipperMacroParams(cfgEntry.Gcode),
+		})
+	}
 
 	cmdNames := make([]string, 0, len(helpMap))
 	for name := range helpMap {

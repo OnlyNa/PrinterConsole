@@ -4,6 +4,8 @@ import type {
   DeviceCamera,
   DeviceCamerasState,
   DeviceInput,
+  DevicePowerActionResult,
+  DevicePowerOverview,
   DeviceStatus,
   DeviceLogFile,
   DeviceView,
@@ -23,6 +25,7 @@ import type {
   LogPreviewResult,
   MCPInfo,
   NetworkInterfaceInfo,
+  PowerActionType,
   ScanTask,
 } from '../types'
 
@@ -323,6 +326,18 @@ export const api = {
     request<{ ok: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}/gcode/emergency-stop`, {
       method: 'POST',
       body: JSON.stringify({ confirmed: true, client_id: 'web-console' }),
+    }),
+  getDevicePowerOverview: (id: string) =>
+    request<DevicePowerOverview>(`/api/v1/devices/${encodeURIComponent(id)}/power/overview`),
+  executeDevicePowerAction: (id: string, action: PowerActionType, service = '') =>
+    request<DevicePowerActionResult>(`/api/v1/devices/${encodeURIComponent(id)}/power/action`, {
+      method: 'POST',
+      body: JSON.stringify({
+        action,
+        service: service || undefined,
+        confirmed: true,
+        client_id: 'web-console',
+      }),
     }),
 
   listGcodePresets: (deviceId = '') => {

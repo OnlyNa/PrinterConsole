@@ -366,6 +366,18 @@ export interface GcodeCommandSpec {
   is_macro?: boolean
 }
 
+export interface GcodeMacroParam {
+  name: string
+  default_value?: string
+}
+
+export interface GcodeMacroSpec {
+  name: string
+  description?: string
+  internal?: boolean
+  params?: GcodeMacroParam[]
+}
+
 export interface GcodeStoreEntry {
   message: string
   time: number
@@ -382,7 +394,41 @@ export interface GcodeConsoleState {
   state_message?: string
   commands: GcodeCommandSpec[]
   macros: string[]
+  macro_details?: GcodeMacroSpec[]
   store: GcodeStoreEntry[]
+}
+
+export interface MoonrakerServiceStatus {
+  name: string
+  active_state?: string
+  sub_state?: string
+}
+
+export interface DevicePowerOverview {
+  device_id: string
+  endpoint: string
+  reachable: boolean
+  auth_required?: boolean
+  error?: string
+  klippy_state?: string
+  state_message?: string
+  services: MoonrakerServiceStatus[]
+}
+
+export type PowerActionType =
+  | 'klipper_restart'
+  | 'firmware_restart'
+  | 'service_restart'
+  | 'service_start'
+  | 'service_stop'
+  | 'host_reboot'
+  | 'host_shutdown'
+
+export interface DevicePowerActionResult {
+  ok: boolean
+  action: PowerActionType
+  service?: string
+  duration_ms: number
 }
 
 export interface GcodeExecResult {

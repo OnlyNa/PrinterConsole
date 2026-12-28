@@ -37,6 +37,7 @@ type GcodeConsoleState struct {
 	StateMessage string                               `json:"state_message,omitempty"`
 	Commands     []discovery.MoonrakerGcodeCommand    `json:"commands"`
 	Macros       []string                             `json:"macros"`
+	MacroDetails []discovery.MoonrakerGcodeMacro      `json:"macro_details"`
 	Store        []discovery.MoonrakerGcodeStoreEntry `json:"store"`
 }
 
@@ -126,11 +127,12 @@ func (s *Service) GetGcodeConsoleState(ctx context.Context, deviceID string) (Gc
 		endpoint = urls[0]
 	}
 	out := GcodeConsoleState{
-		DeviceID: dev.ID,
-		Endpoint: endpoint,
-		Commands: []discovery.MoonrakerGcodeCommand{},
-		Macros:   []string{},
-		Store:    []discovery.MoonrakerGcodeStoreEntry{},
+		DeviceID:     dev.ID,
+		Endpoint:     endpoint,
+		Commands:     []discovery.MoonrakerGcodeCommand{},
+		Macros:       []string{},
+		MacroDetails: []discovery.MoonrakerGcodeMacro{},
+		Store:        []discovery.MoonrakerGcodeStoreEntry{},
 	}
 
 	var (
@@ -168,6 +170,9 @@ func (s *Service) GetGcodeConsoleState(ctx context.Context, deviceID string) (Gc
 	out.StateMessage = caps.StateMessage
 	out.Commands = caps.Commands
 	out.Macros = caps.Macros
+	if caps.MacroDetails != nil {
+		out.MacroDetails = caps.MacroDetails
+	}
 	if storeErr == nil && storeEntries != nil {
 		out.Store = storeEntries
 	}

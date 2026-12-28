@@ -1,12 +1,24 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NInput, NModal, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
+import { NCheckbox, NInput, NModal, NRadioButton, NRadioGroup, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { ApiError, api } from '../api/client'
 import { BUILTIN_GCODE_QUICK_ACTIONS, STANDARD_GCODES, assessPrintingRisk } from '../data/standardGcodes'
+import {
+  buildMacroCommand,
+  compileConsoleFilterMatcher,
+  getDefaultConsoleFilterConfig,
+  loadConsoleFilterConfig,
+  saveConsoleFilterConfig,
+  validateFilterPattern,
+  type ConsoleFilterConfig,
+  type ConsoleFilterMatchType,
+  type ConsoleFilterRule,
+} from '../utils/gcodeFilters'
 import type {
   DeviceView,
   GcodeCommandSpec,
   GcodeConsoleState,
+  GcodeMacroSpec,
   GcodePreset,
   GcodeStoreEntry,
 } from '../types'
@@ -90,6 +102,46 @@ const pendingRiskCommands = ref<string[]>([])
 const showEmergencyModal = ref(false)
 const emergencyStopping = ref(false)
 
+// Macro panel state
+const showMacroPanel = ref(localStorage.getItem('pc-gcode-macro-panel-open') === '1')
+const showInternalMacros = ref(false)
+const macroSearch = ref('')
+const showMacroParamModal = ref(false)
+const activeMacroSpec = ref<GcodeMacroSpec | null>(null)
+const macroParamValues = ref<Record<string, string>>({})
+
+watch(showMacroPanel, (open) => {
+  try {
+    localStorage.setItem('pc-gcode-macro-panel-open', open ? '1' : '0')
+  } catch {
+    // ignore storage errors
+  }
+})
+
+// Console output spam filter state
+const filterConfig = ref<ConsoleFilterConfig>(loadConsoleFilterConfig())
+const showFilterModal = ref(false)
+const newFilterName = ref('')
+const newFilterType = ref<ConsoleFilterMatchType>('contains')
+const newFilterPattern = ref('')
+const newFilterError = ref('')
+
+const FILTER_TYPE_OPTIONS = [
+  { label: '包含', value: 'contains' },
+  { label: '前缀', value: 'starts_with' },
+  { label: '正则', value: 'regex' },
+]
+
+watch(
+  filterConfig,
+  (next) => {
+    saveConsoleFilterConfig(next)
+  },
+  { deep: true },
+)
+
+const activeFilterMatcher = computed(() => compileConsoleFilterMatcher(filterConfig.value))
+
 let pollTimer: number | null = null
 let pollingStore = false
 let noticeSeq = 0
@@ -155,6 +207,126 @@ const displayLines = computed<ConsoleDisplayItem[]>(() => {
   items.sort((a, b) => a.time - b.time)
   return items
 })
+
+const filteredDisplayLines = computed<ConsoleDisplayItem[]>(() => {
+  const match = activeFilterMatcher.value
+  return displayLines.value.filter((item) => {
+    // Never hide error lines or local meta notices.
+    if (item.kind === 'error' || item.kind === 'meta') {
+      return true
+    }
+    return !match(item.text)
+  })
+})
+
+const hiddenLineCount = computed(() => Math.max(0, displayLines.value.length - filteredDisplayLines.value.length))
+
+const macroCatalog = computed<GcodeMacroSpec[]>(() => {
+  const details = consoleState.value?.macro_details
+  if (Array.isArray(details) && details.length > 0) {
+    return details
+  }
+  const helpMap = new Map<string, string>()
+  for (const cmd of consoleState.value?.commands ?? []) {
+    if (cmd.is_macro && cmd.help) {
+      helpMap.set(cmd.name.toUpperCase(), cmd.help)
+    }
+  }
+  return (consoleState.value?.macros ?? []).map((name) => ({
+    name,
+    description: helpMap.get(name.toUpperCase()) || '',
+    internal: name.startsWith('_'),
+    params: [],
+  }))
+})
+
+const visibleMacros = computed<GcodeMacroSpec[]>(() => {
+  const q = macroSearch.value.trim().toLowerCase()
+  return macroCatalog.value.filter((m) => {
+    if (!showInternalMacros.value && m.internal) return false
+    if (!q) return true
+    return (
+      m.name.toLowerCase().includes(q) ||
+      (m.description && m.description.toLowerCase().includes(q))
+    )
+  })
+})
+
+const publicMacroCount = computed(() => macroCatalog.value.filter((m) => !m.internal).length)
+
+const macroPreviewCommand = computed(() => {
+  if (!activeMacroSpec.value) return ''
+  return buildMacroCommand(activeMacroSpec.value.name, macroParamValues.value)
+})
+
+function handleMacroButtonClick(macro: GcodeMacroSpec, ev: MouseEvent) {
+  if (ev.shiftKey) {
+    fillInput(macro.name)
+    return
+  }
+  if (macro.params && macro.params.length > 0) {
+    activeMacroSpec.value = macro
+    const init: Record<string, string> = {}
+    for (const p of macro.params) {
+      init[p.name] = p.default_value || ''
+    }
+    macroParamValues.value = init
+    showMacroParamModal.value = true
+    return
+  }
+  requestSendScript(macro.name)
+}
+
+function fillActiveMacroCommand() {
+  const cmd = macroPreviewCommand.value.trim()
+  if (!cmd) return
+  showMacroParamModal.value = false
+  fillInput(cmd)
+}
+
+function executeActiveMacroCommand() {
+  const cmd = macroPreviewCommand.value.trim()
+  if (!cmd) return
+  showMacroParamModal.value = false
+  requestSendScript(cmd)
+}
+
+function addCustomFilterRule() {
+  const err = validateFilterPattern(newFilterType.value, newFilterPattern.value)
+  if (err) {
+    newFilterError.value = err
+    return
+  }
+  newFilterError.value = ''
+  const pattern = newFilterPattern.value.trim()
+  const name = newFilterName.value.trim() || pattern
+  const rule: ConsoleFilterRule = {
+    id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    type: newFilterType.value,
+    pattern,
+    enabled: true,
+    builtin: false,
+  }
+  filterConfig.value = {
+    ...filterConfig.value,
+    rules: [...filterConfig.value.rules, rule],
+  }
+  newFilterName.value = ''
+  newFilterPattern.value = ''
+}
+
+function deleteCustomFilterRule(id: string) {
+  filterConfig.value = {
+    ...filterConfig.value,
+    rules: filterConfig.value.rules.filter((r) => r.id !== id),
+  }
+}
+
+function resetFilterRules() {
+  filterConfig.value = getDefaultConsoleFilterConfig()
+  newFilterError.value = ''
+}
 
 const mergedCatalog = computed<
   Array<{ name: string; source: 'macro' | 'firmware' | 'standard'; description: string; syntax?: string }>
@@ -706,6 +878,15 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="gcode-head-actions">
+        <button
+          type="button"
+          class="gcode-icon-btn"
+          :class="{ active: filterConfig.enabled && hiddenLineCount > 0 }"
+          title="配置控制台刷屏输出过滤规则"
+          @click="showFilterModal = true"
+        >
+          {{ hiddenLineCount > 0 ? `过滤 (-${hiddenLineCount})` : '过滤' }}
+        </button>
         <button type="button" class="gcode-icon-btn" title="刷新状态与记录" @click="loadConsole(false)">刷新</button>
         <button type="button" class="gcode-icon-btn" title="清空当前视图 (Ctrl+L)" @click="clearConsoleView">清屏</button>
         <button
@@ -768,6 +949,15 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="preset-chip utility"
+        :class="{ active: showMacroPanel }"
+        title="展开或收起 Klipper 自定义宏快捷按钮面板"
+        @click="showMacroPanel = !showMacroPanel"
+      >
+        宏面板 ({{ publicMacroCount }}) {{ showMacroPanel ? '▴' : '▾' }}
+      </button>
+      <button
+        type="button"
+        class="preset-chip utility"
         title="查看设备支持的 Klipper 指令、自定义宏与标准 G/M 码"
         @click="showCatalogModal = true"
       >
@@ -783,15 +973,61 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <div v-if="showMacroPanel" class="gcode-macro-drawer">
+      <div class="macro-drawer-head">
+        <input
+          v-model="macroSearch"
+          type="text"
+          class="macro-search-input"
+          placeholder="筛选宏名称或说明..."
+          aria-label="筛选宏"
+        />
+        <label class="macro-internal-toggle">
+          <NCheckbox v-model:checked="showInternalMacros" size="small" />
+          <span>显示内部宏 (_)</span>
+        </label>
+      </div>
+      <div v-if="visibleMacros.length === 0" class="macro-drawer-empty">
+        {{ macroCatalog.length === 0 ? '未检测到自定义 Klipper 宏' : '无匹配的宏' }}
+      </div>
+      <div v-else class="macro-grid">
+        <button
+          v-for="macro in visibleMacros"
+          :key="macro.name"
+          type="button"
+          class="macro-btn"
+          :class="{ internal: macro.internal, parameterized: (macro.params?.length ?? 0) > 0 }"
+          :title="`${macro.name}${macro.description ? `\n${macro.description}` : ''}${macro.params?.length ? `\n参数: ${macro.params.map((p) => p.name).join(', ')}` : ''}\n左键执行 · Shift+左键填入 · 右键收藏`"
+          @click="handleMacroButtonClick(macro, $event)"
+          @contextmenu.prevent="openCreatePresetModal(macro.name)"
+        >
+          <span class="macro-btn-name mono truncate">{{ macro.name }}</span>
+          <span v-if="macro.params && macro.params.length > 0" class="macro-param-badge">
+            {{ macro.params.length }}参
+          </span>
+        </button>
+      </div>
+    </div>
+
     <div ref="outputRef" class="gcode-output mono" @scroll="handleOutputScroll">
-      <div v-if="displayLines.length === 0" class="gcode-empty">
-        <div>已就绪，输入 G-code 后按 Enter 发送（Shift+Enter 换行，↑/↓ 翻历史，Tab 自动补全）。</div>
-        <div class="gcode-empty-sub">
-          非打印状态下指令直接下发不弹窗；仅在打印中发送高危指令时弹出确认。
-        </div>
+      <div v-if="filteredDisplayLines.length === 0" class="gcode-empty">
+        <template v-if="hiddenLineCount > 0">
+          <div>当前共有 {{ hiddenLineCount }} 条输出被刷屏过滤规则隐藏。</div>
+          <div class="gcode-empty-sub">
+            <button type="button" class="gcode-inline-link" @click="filterConfig.enabled = false">临时显示全部输出</button>
+            ·
+            <button type="button" class="gcode-inline-link" @click="showFilterModal = true">管理过滤规则</button>
+          </div>
+        </template>
+        <template v-else>
+          <div>已就绪，输入 G-code 后按 Enter 发送（Shift+Enter 换行，↑/↓ 翻历史，Tab 自动补全）。</div>
+          <div class="gcode-empty-sub">
+            非打印状态下指令直接下发不弹窗；仅在打印中发送高危指令时弹出确认。
+          </div>
+        </template>
       </div>
 
-      <div v-for="item in displayLines" :key="item.key" class="gcode-row" :class="item.kind">
+      <div v-for="item in filteredDisplayLines" :key="item.key" class="gcode-row" :class="item.kind">
         <span class="gcode-time">{{ formatTime(item.time) }}</span>
         <span v-if="item.kind === 'command'" class="gcode-sign">&gt;</span>
         <span class="gcode-msg">{{ item.text }}</span>
@@ -813,7 +1049,7 @@ onBeforeUnmount(() => {
     </div>
 
     <button
-      v-if="!followScroll && displayLines.length > 0"
+      v-if="!followScroll && filteredDisplayLines.length > 0"
       type="button"
       class="scroll-bottom-pill"
       @click="followScroll = true; scrollToBottom(true)"
@@ -997,6 +1233,96 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </template>
+    </NModal>
+
+    <NModal
+      v-model:show="showMacroParamModal"
+      preset="card"
+      :title="`执行宏: ${activeMacroSpec?.name || ''}`"
+      style="width: 460px; max-width: 92vw"
+    >
+      <div v-if="activeMacroSpec" class="macro-param-form">
+        <div v-if="activeMacroSpec.description" class="macro-param-desc">{{ activeMacroSpec.description }}</div>
+        <div class="macro-param-list">
+          <label v-for="param in activeMacroSpec.params || []" :key="param.name" class="pf-field">
+            <span class="mono">{{ param.name }}</span>
+            <NInput
+              v-model:value="macroParamValues[param.name]"
+              size="small"
+              :placeholder="param.default_value ? `默认: ${param.default_value}` : '留空则使用宏默认值'"
+              clearable
+            />
+          </label>
+        </div>
+        <div class="macro-preview-box">
+          <span class="macro-preview-label">将发送的指令</span>
+          <pre class="risk-script mono">{{ macroPreviewCommand }}</pre>
+        </div>
+      </div>
+      <template #footer>
+        <div class="modal-footer-row">
+          <button type="button" class="gcode-icon-btn" @click="fillActiveMacroCommand">填入输入框</button>
+          <div style="flex: 1" />
+          <button type="button" class="gcode-icon-btn" @click="showMacroParamModal = false">取消</button>
+          <button type="button" class="gcode-send-btn" :disabled="executing" @click="executeActiveMacroCommand">
+            立即执行
+          </button>
+        </div>
+      </template>
+    </NModal>
+
+    <NModal v-model:show="showFilterModal" preset="card" title="控制台输出刷屏过滤" style="width: 540px; max-width: 94vw">
+      <div class="filter-modal-body">
+        <div class="filter-top-bar">
+          <div class="filter-master-toggle">
+            <NSwitch v-model:value="filterConfig.enabled" size="small" />
+            <span>启用输出过滤（当前已隐藏 {{ hiddenLineCount }} 条，错误行始终保留）</span>
+          </div>
+          <button type="button" class="gcode-icon-btn" @click="resetFilterRules">恢复默认</button>
+        </div>
+
+        <div class="filter-rule-list">
+          <div v-for="rule in filterConfig.rules" :key="rule.id" class="filter-rule-row">
+            <NCheckbox v-model:checked="rule.enabled" size="small" />
+            <div class="filter-rule-main">
+              <div class="filter-rule-head">
+                <span class="filter-rule-name">{{ rule.name }}</span>
+                <span class="ac-tag" :class="rule.builtin ? 'firmware' : 'preset'">
+                  {{ rule.type === 'regex' ? '正则' : rule.type === 'starts_with' ? '前缀' : '包含' }}
+                </span>
+              </div>
+              <div class="filter-rule-pattern mono truncate" :title="rule.pattern">{{ rule.pattern }}</div>
+            </div>
+            <button
+              v-if="!rule.builtin"
+              type="button"
+              class="gcode-icon-btn"
+              title="删除此规则"
+              @click="deleteCustomFilterRule(rule.id)"
+            >
+              删除
+            </button>
+          </div>
+        </div>
+
+        <div class="filter-add-box">
+          <div class="filter-add-title">添加自定义过滤规则</div>
+          <div class="filter-add-grid">
+            <NInput v-model:value="newFilterName" size="small" placeholder="规则名称（可选）" />
+            <NSelect v-model:value="newFilterType" size="small" :options="FILTER_TYPE_OPTIONS" />
+          </div>
+          <div class="filter-add-row">
+            <NInput
+              v-model:value="newFilterPattern"
+              size="small"
+              placeholder="匹配关键词、前缀或正则表达式..."
+              @keydown.enter.prevent="addCustomFilterRule"
+            />
+            <button type="button" class="gcode-send-btn" @click="addCustomFilterRule">添加</button>
+          </div>
+          <div v-if="newFilterError" class="filter-add-error">{{ newFilterError }}</div>
+        </div>
+      </div>
     </NModal>
   </aside>
 </template>
@@ -1577,5 +1903,224 @@ onBeforeUnmount(() => {
   font-size: 12px;
   max-height: 160px;
   overflow-y: auto;
+}
+
+.gcode-icon-btn.active,
+.preset-chip.utility.active {
+  border-color: var(--pc-accent);
+  color: var(--pc-accent);
+  background: color-mix(in srgb, var(--pc-accent) 12%, transparent);
+}
+
+.gcode-macro-drawer {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--pc-border);
+  background: var(--pc-surface-alt);
+  max-height: 190px;
+  overflow: hidden;
+}
+
+.macro-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.macro-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+  color: var(--pc-text);
+  font-size: 12px;
+  outline: none;
+}
+.macro-search-input:focus {
+  border-color: var(--pc-accent);
+}
+
+.macro-internal-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--pc-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.macro-drawer-empty {
+  font-size: 11px;
+  color: var(--pc-muted);
+  text-align: center;
+  padding: 8px 0;
+}
+
+.macro-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.macro-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+  color: var(--pc-text);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.macro-btn:hover {
+  border-color: var(--pc-accent);
+  color: var(--pc-accent);
+}
+.macro-btn.internal {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.macro-btn-name {
+  max-width: 180px;
+}
+
+.macro-param-badge {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pc-accent) 14%, transparent);
+  color: var(--pc-accent);
+  flex-shrink: 0;
+}
+
+.gcode-inline-link {
+  border: none;
+  background: transparent;
+  color: var(--pc-accent);
+  font-size: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  text-decoration: underline;
+}
+
+.macro-param-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.macro-param-desc {
+  font-size: 12px;
+  color: var(--pc-muted);
+}
+.macro-param-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.macro-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.macro-preview-label {
+  font-size: 11px;
+  color: var(--pc-muted);
+}
+
+.filter-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.filter-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.filter-master-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pc-text);
+}
+.filter-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.filter-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--pc-border);
+  border-radius: 6px;
+  background: var(--pc-surface-alt);
+}
+.filter-rule-main {
+  flex: 1;
+  min-width: 0;
+}
+.filter-rule-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.filter-rule-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pc-text);
+}
+.filter-rule-pattern {
+  font-size: 11px;
+  color: var(--pc-muted);
+  margin-top: 2px;
+}
+.filter-add-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--pc-border);
+}
+.filter-add-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pc-text);
+}
+.filter-add-grid {
+  display: grid;
+  grid-template-columns: 1fr 110px;
+  gap: 6px;
+}
+.filter-add-row {
+  display: flex;
+  gap: 6px;
+}
+.filter-add-error {
+  font-size: 11px;
+  color: var(--pc-red);
 }
 </style>

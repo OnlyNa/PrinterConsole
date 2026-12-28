@@ -245,6 +245,101 @@ describe('G-code console and risk policy', () => {
     await new Promise((r) => setTimeout(r, 20))
 
     expect(host.querySelector('.gcode-panel')).toBeTruthy()
+    const powerBtn = Array.from(host.querySelectorAll('.dock-item')).find((el) =>
+      el.textContent?.includes('电源 / 服务'),
+    )
+    expect(powerBtn).toBeTruthy()
+
+    app.unmount()
+    host.remove()
+  })
+
+  it('filters spam lines by default and executes parameterized macros via macro panel', async () => {
+    vi.spyOn(api, 'getGcodeConsole').mockResolvedValue({
+      device_id: 'dev-gc-1',
+      endpoint: 'http://192.168.1.88:7125',
+      reachable: true,
+      klippy_state: 'ready',
+      commands: [],
+      macros: ['START_PRINT', '_INTERNAL_INIT'],
+      macro_details: [
+        {
+          name: 'START_PRINT',
+          description: 'Start job',
+          internal: false,
+          params: [
+            { name: 'BED', default_value: '60' },
+            { name: 'HOTEND', default_value: '210' },
+          ],
+        },
+        {
+          name: '_INTERNAL_INIT',
+          internal: true,
+          params: [],
+        },
+      ],
+      store: [
+        { message: 'ok T:210.0 /210.0 B:60.0 /60.0', time: 1700000001, type: 'response' },
+        { message: '// Klipper state: Ready', time: 1700000002, type: 'response' },
+      ],
+    })
+    vi.spyOn(api, 'listGcodePresets').mockResolvedValue({ presets: [] })
+    vi.spyOn(api, 'getGcodeStore').mockResolvedValue({ store: [] })
+    const execSpy = vi.spyOn(api, 'executeGcode').mockResolvedValue({
+      ok: true,
+      script: 'START_PRINT BED=60 HOTEND=210',
+      duration_ms: 20,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      components: { NMessageProvider, DeviceGcodePanel },
+      setup() {
+        return { devView: makeDeviceView('standby') }
+      },
+      template: '<NMessageProvider><DeviceGcodePanel :dev-view="devView" /></NMessageProvider>',
+    })
+    app.mount(host)
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+
+    // Temperature spam line should be filtered out by default, leaving 1 visible row.
+    const rows = host.querySelectorAll('.gcode-row')
+    expect(rows.length).toBe(1)
+    expect(rows[0].textContent).toContain('Klipper state: Ready')
+
+    // Filter button shows hidden count badge.
+    const filterBtn = Array.from(host.querySelectorAll('.gcode-icon-btn')).find((el) =>
+      el.textContent?.includes('过滤 (-1)'),
+    )
+    expect(filterBtn).toBeTruthy()
+
+    // Expand macro panel and verify internal macro is hidden by default.
+    const macroToggle = Array.from(host.querySelectorAll('.preset-chip')).find((el) =>
+      el.textContent?.includes('宏面板 (1)'),
+    ) as HTMLButtonElement | undefined
+    expect(macroToggle).toBeTruthy()
+    macroToggle!.click()
+    await nextTick()
+
+    const macroBtns = Array.from(host.querySelectorAll('.macro-btn'))
+    expect(macroBtns.length).toBe(1)
+    expect(macroBtns[0].textContent).toContain('START_PRINT')
+
+    // Click parameterized macro opens parameter modal; confirm executes built command.
+    ;(macroBtns[0] as HTMLButtonElement).click()
+    await nextTick()
+
+    const execBtn = Array.from(document.querySelectorAll('button')).find(
+      (el) => el.textContent?.trim() === '立即执行',
+    ) as HTMLButtonElement | undefined
+    expect(execBtn).toBeTruthy()
+    execBtn!.click()
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(execSpy).toHaveBeenCalledWith('dev-gc-1', 'START_PRINT BED=60 HOTEND=210')
 
     app.unmount()
     host.remove()

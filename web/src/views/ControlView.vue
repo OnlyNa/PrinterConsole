@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import { NDropdown, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
+import DevicePowerMenu from '../components/DevicePowerMenu.vue'
 import VncScreen from '../components/VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
 import { formatPrintJobSummary } from '../utils/statusMeta'
@@ -631,6 +632,10 @@ onBeforeUnmount(() => {
             </svg>
             <span>{{ isFullscreen ? '退出' : '全屏' }}</span>
           </button>
+
+          <span class="dock-sep" />
+
+          <DevicePowerMenu :dev-view="devView" />
 
           <span class="dock-sep" />
 
