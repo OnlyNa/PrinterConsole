@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
+import { NButton, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
 import DevicePowerMenu from '../components/DevicePowerMenu.vue'
 import VncScreen from '../components/VncScreen.vue'
@@ -135,7 +135,7 @@ async function handleOpsAction(key: string) {
       break
     case 'disconnect':
       await store.disconnectDevices([id], { persistManualDisconnect: false }).catch(() => {})
-      message.info('已断开本窗画面流')
+      message.info('已断开实时画面流')
       break
   }
 }
@@ -433,12 +433,12 @@ onBeforeUnmount(() => {
     <header class="control-toolbar" role="toolbar" aria-label="单设备控制工具栏">
       <!-- Zone 1: Object & Control Lease -->
       <div class="ctrl-left" role="group" aria-label="设备与控制权">
-        <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" @click="handleBackToList">
+        <NButton size="small" secondary @click="handleBackToList">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="15 18 9 12 15 6" />
           </svg>
           <span>{{ returnLabel }}</span>
-        </button>
+        </NButton>
 
         <div class="ctrl-identity">
           <NSelect
@@ -457,7 +457,7 @@ onBeforeUnmount(() => {
             <span class="lease-dot" />
             你正在控制
           </span>
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" @click="handleReleaseControl">切回只读</button>
+          <NButton size="small" secondary @click="handleReleaseControl">切回只读</NButton>
         </template>
         <span v-else-if="acquiring" class="pc-status-pill amber">
           <span class="lease-dot" />
@@ -468,31 +468,33 @@ onBeforeUnmount(() => {
             <span class="lease-dot" />
             AI 控制中 ({{ devView.status.control_lease?.client_id }})
           </span>
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" @click="handleStopAI">停止 AI</button>
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-danger-soft" @click="handleTakeover">人工接管</button>
+          <NButton size="small" secondary @click="handleStopAI">停止 AI</NButton>
+          <NButton size="small" type="error" secondary @click="handleTakeover">人工接管</NButton>
         </template>
         <template v-else-if="isOtherWebControlling">
           <span class="pc-status-pill info">
             <span class="lease-dot" />
             其他窗口控制中
           </span>
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-danger-soft" @click="handleTakeover">人工接管</button>
+          <NButton size="small" type="error" secondary @click="handleTakeover">人工接管</NButton>
         </template>
         <template v-else>
           <span class="pc-status-pill">
             <span class="lease-dot" />
             只读观察
           </span>
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-primary" @click="handleRequestControl">申请控制</button>
+          <NButton size="small" type="primary" @click="handleRequestControl">申请控制</NButton>
         </template>
       </div>
 
       <div class="ctrl-right">
         <!-- Zone 2: VNC Display Group -->
         <div class="pc-toolbar-group" role="group" aria-label="画面显示控制">
-          <button
-            type="button"
-            class="pc-btn pc-btn-sm pc-btn-ghost"
+          <NButton
+            size="small"
+            :type="scaleViewport ? 'primary' : undefined"
+            :secondary="scaleViewport"
+            :quaternary="!scaleViewport"
             :aria-pressed="scaleViewport"
             @click="scaleViewport = !scaleViewport"
           >
@@ -500,26 +502,27 @@ onBeforeUnmount(() => {
               <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
             </svg>
             <span>{{ scaleViewport ? '适应窗口' : '1:1 原尺寸' }}</span>
-          </button>
+          </NButton>
 
           <NPopover trigger="click" placement="bottom">
             <template #trigger>
-              <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" title="VNC 画质设置">
+              <NButton size="small" quaternary title="VNC 画质设置">
                 <span>{{ `画质 ${qualityLevel} ▾` }}</span>
-              </button>
+              </NButton>
             </template>
             <div style="width: 240px; padding: 6px 4px">
               <div class="quality-presets">
-                <button
+                <NButton
                   v-for="p in VNC_QUALITY_PRESETS"
                   :key="p.label"
-                  type="button"
-                  class="pc-btn pc-btn-xs pc-btn-secondary"
+                  size="tiny"
+                  :type="qualityLevel === p.quality && compressionLevel === p.compression ? 'primary' : undefined"
+                  secondary
                   :aria-pressed="qualityLevel === p.quality && compressionLevel === p.compression"
                   @click="applyVncPreset(p.quality, p.compression)"
                 >
                   {{ p.label }}
-                </button>
+                </NButton>
               </div>
               <div style="font-size: 12px; margin-bottom: 4px">画质等级 (0-9): {{ qualityLevel }}</div>
               <NSlider v-model:value="qualityLevel" :min="0" :max="9" :step="1" />
@@ -528,17 +531,20 @@ onBeforeUnmount(() => {
             </div>
           </NPopover>
 
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" title="保存当前 VNC 屏幕截图" @click="handleSaveScreenshot">
+          <NButton size="small" quaternary title="保存当前 VNC 屏幕截图" @click="handleSaveScreenshot">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
               <circle cx="12" cy="13" r="4" />
             </svg>
             <span>截屏</span>
-          </button>
+          </NButton>
 
-          <button
-            type="button"
-            class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon"
+          <NButton
+            size="small"
+            class="pc-icon-btn"
+            :type="isFullscreen ? 'primary' : undefined"
+            :secondary="isFullscreen"
+            :quaternary="!isFullscreen"
             :aria-pressed="isFullscreen"
             :aria-label="isFullscreen ? '退出全屏' : '全屏'"
             :title="isFullscreen ? '退出全屏' : '全屏'"
@@ -550,43 +556,49 @@ onBeforeUnmount(() => {
               <line x1="21" y1="3" x2="14" y2="10" />
               <line x1="3" y1="21" x2="10" y2="14" />
             </svg>
-          </button>
+          </NButton>
         </div>
 
         <span class="pc-sep" role="separator" aria-orientation="vertical" />
 
         <!-- Zone 3: Single-source Auxiliary Side Panels -->
         <div class="pc-toolbar-group" role="group" aria-label="右侧调试面板">
-          <button
-            type="button"
-            class="pc-btn pc-btn-sm pc-btn-ghost"
+          <NButton
+            size="small"
+            :type="rightPaneMode === 'gcode' ? 'primary' : undefined"
+            :secondary="rightPaneMode === 'gcode'"
+            :quaternary="rightPaneMode !== 'gcode'"
             data-pane-btn="gcode"
             :aria-pressed="rightPaneMode === 'gcode'"
             @click="toggleRightPane('gcode')"
           >
             G-code
-          </button>
-          <button
-            type="button"
-            class="pc-btn pc-btn-sm pc-btn-ghost"
+          </NButton>
+          <NButton
+            size="small"
+            :type="rightPaneMode === 'terminal' ? 'primary' : undefined"
+            :secondary="rightPaneMode === 'terminal'"
+            :quaternary="rightPaneMode !== 'terminal'"
             data-pane-btn="terminal"
             :aria-pressed="rightPaneMode === 'terminal'"
             @click="toggleRightPane('terminal')"
           >
             SSH 终端
-          </button>
-          <button
-            type="button"
-            class="pc-btn pc-btn-sm pc-btn-ghost"
+          </NButton>
+          <NButton
+            size="small"
+            :type="rightPaneMode === 'camera' ? 'primary' : undefined"
+            :secondary="rightPaneMode === 'camera'"
+            :quaternary="rightPaneMode !== 'camera'"
             data-pane-btn="camera"
             :aria-pressed="rightPaneMode === 'camera'"
             @click="toggleRightPane('camera')"
           >
             摄像头
-          </button>
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" @click="store.logDrawerDeviceId = devView.device.id">
+          </NButton>
+          <NButton size="small" quaternary @click="store.logDrawerDeviceId = devView.device.id">
             日志
-          </button>
+          </NButton>
         </div>
 
         <span class="pc-sep" role="separator" aria-orientation="vertical" />
@@ -631,16 +643,16 @@ onBeforeUnmount(() => {
         />
         <div v-if="showReadOnlyHint && !hasMyControl && streamState === 'connected'" class="stage-banner">
           <span>当前为只读观看模式，点击“申请控制”后即可操控屏幕</span>
-          <button
+          <NButton
             v-if="!isAIControlling && !isOtherWebControlling"
-            type="button"
-            class="banner-action-btn"
+            size="tiny"
+            type="primary"
             @click.stop="handleRequestControl"
           >
             申请控制
-          </button>
-          <button v-else type="button" class="banner-action-btn" @click.stop="handleTakeover">人工接管</button>
-          <button type="button" class="banner-action-btn" @click.stop="showReadOnlyHint = false">知道了</button>
+          </NButton>
+          <NButton v-else size="tiny" type="error" secondary @click.stop="handleTakeover">人工接管</NButton>
+          <NButton size="tiny" quaternary @click.stop="showReadOnlyHint = false">知道了</NButton>
         </div>
         <div v-if="streamState !== 'connected'" class="stage-banner">
           <span>
@@ -652,22 +664,22 @@ onBeforeUnmount(() => {
                   : streamDetail || streamState
             }}
           </span>
-          <button
+          <NButton
             v-if="streamState === 'reconnecting' || streamState === 'error'"
-            type="button"
-            class="banner-action-btn"
+            size="tiny"
+            type="primary"
             @click="vncRef?.connectNow()"
           >
             立即重连
-          </button>
-          <button
+          </NButton>
+          <NButton
             v-if="streamState === 'reconnecting' && reconnectMeta && !reconnectMeta.paused"
-            type="button"
-            class="banner-action-btn"
+            size="tiny"
+            quaternary
             @click="vncRef?.stopRetry()"
           >
             停止重试
-          </button>
+          </NButton>
         </div>
       </div>
 

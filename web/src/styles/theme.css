@@ -129,141 +129,45 @@ body,
   box-shadow: 0 0 0 2px var(--pc-bg), 0 0 0 4px var(--pc-blue);
 }
 
+/* Naive UI inputs, selects, tabs, checkboxes, and switches render their own focus rings;
+   suppress the global shadow on their internal focus targets to prevent double borders. */
+.n-input__input-el:focus-visible,
+.n-input__textarea-el:focus-visible,
+.n-base-selection:focus-visible,
+.n-base-selection-label:focus-visible,
+.n-base-selection-input:focus-visible,
+.n-tabs-tab:focus-visible,
+.n-checkbox:focus-visible,
+.n-switch:focus-visible {
+  box-shadow: none;
+}
+
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-/* =========================================================================
-   Unified Button Primitives (.pc-btn) — 3 Sizes x 6 Variants
-   ========================================================================= */
-.pc-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+/* Consistent icon/dot + text gap inside Naive UI <NButton> (matches old .pc-btn rhythm) */
+.n-button .n-button__content {
   gap: 5px;
-  min-block-size: var(--pc-btn-h-sm);
-  min-inline-size: var(--pc-btn-h-sm);
-  padding: 0 var(--pc-btn-px-sm);
-  border-radius: var(--pc-radius-btn);
-  border: 1px solid var(--pc-border-strong);
-  background: var(--pc-surface);
-  color: var(--pc-text);
-  font-family: inherit;
-  font-size: var(--pc-fs-meta);
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-  text-decoration: none;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
-
-.pc-btn-xs {
-  min-block-size: var(--pc-btn-h-xs);
-  min-inline-size: var(--pc-btn-h-xs);
-  padding: 0 var(--pc-btn-px-xs);
-  border-radius: var(--pc-radius-btn-xs);
-  font-size: var(--pc-fs-meta);
+.n-button.n-button--tiny-type .n-button__content {
   gap: 4px;
 }
-
-.pc-btn-sm {
-  min-block-size: var(--pc-btn-h-sm);
-  min-inline-size: var(--pc-btn-h-sm);
-  padding: 0 var(--pc-btn-px-sm);
-  border-radius: var(--pc-radius-btn);
-  font-size: var(--pc-fs-meta);
-  gap: 5px;
-}
-
-.pc-btn-md {
-  min-block-size: var(--pc-btn-h-md);
-  min-inline-size: var(--pc-btn-h-md);
-  padding: 0 var(--pc-btn-px-md);
-  border-radius: var(--pc-radius-btn);
-  font-size: var(--pc-fs-control);
+.n-button.n-button--medium-type .n-button__content {
   gap: 6px;
 }
 
-.pc-btn-icon {
-  padding: 0;
+/* Square icon-only helper for Naive UI <NButton> */
+.pc-icon-btn {
+  padding: 0 !important;
+  min-inline-size: var(--pc-btn-h-sm);
 }
-
-.pc-btn-primary {
-  background: var(--pc-primary);
-  border-color: transparent;
-  color: var(--pc-primary-fg);
-  font-weight: 600;
+.pc-icon-btn.n-button--tiny-type {
+  min-inline-size: var(--pc-btn-h-xs);
 }
-.pc-btn-primary:hover:not(:disabled) {
-  background: var(--pc-primary-hover);
-}
-.pc-btn-primary:active:not(:disabled) {
-  background: var(--pc-primary-pressed);
-}
-
-.pc-btn-soft {
-  background: var(--pc-primary-soft);
-  border-color: var(--pc-primary-border);
-  color: var(--pc-primary);
-  font-weight: 600;
-}
-.pc-btn-soft:hover:not(:disabled) {
-  background: var(--pc-primary-soft-hover);
-}
-
-.pc-btn-secondary {
-  background: var(--pc-surface);
-  border-color: var(--pc-border-strong);
-  color: var(--pc-text);
-}
-.pc-btn-secondary:hover:not(:disabled) {
-  background: var(--pc-hover);
-}
-
-.pc-btn-ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--pc-text-secondary);
-}
-.pc-btn-ghost:hover:not(:disabled) {
-  background: var(--pc-hover);
-  color: var(--pc-text);
-}
-
-.pc-btn-danger {
-  background: var(--pc-red-solid);
-  border-color: transparent;
-  color: #ffffff;
-  font-weight: 600;
-}
-.pc-btn-danger:hover:not(:disabled) {
-  background: var(--pc-red-solid-hover);
-}
-
-.pc-btn-danger-soft {
-  background: var(--pc-red-soft);
-  border-color: var(--pc-red-border);
-  color: var(--pc-red);
-  font-weight: 600;
-}
-.pc-btn-danger-soft:hover:not(:disabled) {
-  background: var(--pc-red-soft-hover);
-}
-
-.pc-btn[aria-pressed='true'] {
-  background: var(--pc-primary-soft);
-  border-color: var(--pc-primary-border);
-  color: var(--pc-primary);
-  font-weight: 600;
-}
-
-.pc-btn:disabled,
-.pc-btn[aria-disabled='true'] {
-  opacity: 0.45;
-  cursor: not-allowed;
+.pc-icon-btn.n-button--medium-type {
+  min-inline-size: var(--pc-btn-h-md);
 }
 
 /* Non-interactive Status Pill (999px strictly reserved for read-only badges) */

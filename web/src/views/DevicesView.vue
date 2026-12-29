@@ -41,21 +41,50 @@ onBeforeUnmount(() => {
   if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer)
 })
 const checkedRowKeys = ref<DataTableRowKey[]>([])
+const batchTrusting = ref(false)
 const groupMoveOpen = ref(false)
 const groupMoveIds = ref<string[]>([])
 const batchRenameOpen = ref(false)
 const batchRenameIds = ref<string[]>([])
 
+watch(
+  () => store.filteredDevices,
+  (list) => {
+    if (checkedRowKeys.value.length === 0) return
+    const visibleIds = new Set(list.map((v) => v.device.id))
+    const pruned = checkedRowKeys.value.filter((k) => visibleIds.has(String(k)))
+    if (pruned.length !== checkedRowKeys.value.length) {
+      checkedRowKeys.value = pruned
+    }
+  },
+)
+
+const selectedDevices = computed(() => {
+  const idSet = new Set(checkedRowKeys.value.map(String))
+  return store.devices.filter((v) => idSet.has(v.device.id))
+})
+
+const selectedUntrustedCount = computed(
+  () =>
+    selectedDevices.value.filter(
+      (v) => Boolean(v.status.host_key_challenge) && !v.status.host_key_challenge?.mismatch,
+    ).length,
+)
+
+const selectedMismatchCount = computed(
+  () => selectedDevices.value.filter((v) => Boolean(v.status.host_key_challenge?.mismatch)).length,
+)
+
 const statusOptions: Array<{ label: string; value: StatusFilter }> = [
   { label: '全部状态', value: 'all' },
-  { label: '本窗画面中', value: 'streaming' },
+  { label: '实时画面中', value: 'streaming' },
   { label: '待处理异常', value: 'attention' },
   { label: '离线设备', value: 'offline' },
 ]
 
 const statusLabels: Record<StatusFilter, string> = {
   all: '全部状态',
-  streaming: '本窗画面中',
+  streaming: '实时画面中',
   attention: '待处理异常',
   offline: '离线设备',
 }
@@ -96,14 +125,63 @@ watch(versionOptions, (opts) => {
   }
 })
 
-const hasActiveFilters = computed(
+const hasNarrowedFilters = computed(
   () =>
     store.searchQuery.trim() !== '' ||
-    store.selectedGroup !== 'ALL' ||
     store.statusFilter !== 'all' ||
     store.versionFilter !== 'ALL' ||
     store.attentionCategory !== 'all',
 )
+
+function resetViewFilters() {
+  searchDraft.value = ''
+  store.searchQuery = ''
+  store.statusFilter = 'all'
+  store.attentionCategory = 'all'
+  store.versionFilter = 'ALL'
+}
+
+function openBatchDelete() {
+  if (selectedDevices.value.length === 0) return
+  store.openDeleteConfirm(selectedDevices.value)
+}
+
+async function handleBatchTrustHostKeys() {
+  const ids = checkedRowKeys.value.map(String)
+  if (ids.length === 0 || batchTrusting.value) return
+  batchTrusting.value = true
+  try {
+    const res = await store.batchTrustHostKeys(ids)
+    if (res.failed.length > 0) {
+      message.warning(
+        `批量信任完成：成功 ${res.succeeded} 台，失败 ${res.failed.length} 台${res.skippedMismatch > 0 ? `（跳过 ${res.skippedMismatch} 台指纹变更设备，需逐台核实）` : ''}`,
+      )
+    } else if (res.skippedMismatch > 0) {
+      message.success(
+        `已批量信任 ${res.succeeded} 台首次连接设备（跳过 ${res.skippedMismatch} 台高危指纹变更设备，请逐台核实）`,
+      )
+    } else {
+      message.success(`已批量信任 ${res.succeeded} 台设备指纹并开始连接`)
+    }
+    checkedRowKeys.value = []
+  } finally {
+    batchTrusting.value = false
+  }
+}
+
+function handleConfirmHostKey(r: DeviceView) {
+  if (r.status.host_key_challenge) {
+    store.enqueueHostKeyPrompt(
+      {
+        deviceId: r.device.id,
+        deviceName: r.device.name,
+        challenge: r.status.host_key_challenge,
+      },
+      true,
+      true,
+    )
+  }
+}
 
 function openBatchRename() {
   if (checkedRowKeys.value.length === 0) return
@@ -329,10 +407,33 @@ const columns: DataTableColumns<DeviceView> = [
   {
     title: '操作',
     key: 'actions',
-    width: 196,
-    render: (r) =>
-      h(NSpace, { size: 'small', wrap: false }, () => [
-        h(NButton, { size: 'tiny', type: 'primary', secondary: true, onClick: () => handleConnect(r) }, () => '控制'),
+    width: 214,
+    render: (r) => {
+      const primaryBtn = r.status.host_key_challenge
+        ? h(
+            NButton,
+            {
+              size: 'tiny',
+              type: r.status.host_key_challenge.mismatch ? 'error' : 'warning',
+              secondary: true,
+              onClick: () => handleConfirmHostKey(r),
+            },
+            () => '确认指纹',
+          )
+        : r.status.vnc_state === 'VNC_NOT_INSTALLED'
+          ? h(
+              NButton,
+              {
+                size: 'tiny',
+                type: 'warning',
+                secondary: true,
+                onClick: () => store.startInstallVnc(r.device.id, '').then(() => message.info(`已开始为 ${r.device.name} 安装画面服务`)).catch((err: any) => message.error(err?.message || '触发安装失败')),
+              },
+              () => '安装服务',
+            )
+          : h(NButton, { size: 'tiny', type: 'primary', secondary: true, onClick: () => handleConnect(r) }, () => '控制')
+      return h(NSpace, { size: 'small', wrap: false }, () => [
+        primaryBtn,
         h(
           NButton,
           {
@@ -355,7 +456,8 @@ const columns: DataTableColumns<DeviceView> = [
             default: () => h(NButton, { size: 'tiny', quaternary: true }, () => '更多 ▾'),
           },
         ),
-      ]),
+      ])
+    },
   },
 ]
 </script>
@@ -365,7 +467,17 @@ const columns: DataTableColumns<DeviceView> = [
     <div class="view-head">
       <div class="view-head-left">
         <h3>设备与日志管理</h3>
-        <span class="scope-count">显示 {{ store.filteredDevices.length }} 台，共 {{ store.devices.length }} 台</span>
+        <span class="scope-count mono">
+          <template v-if="hasNarrowedFilters">
+            显示 {{ store.filteredDevices.length }} / {{ store.groupDevices.length }} 台
+          </template>
+          <template v-else-if="store.selectedGroup !== 'ALL'">
+            共 {{ store.groupDevices.length }} 台（全局 {{ store.devices.length }} 台）
+          </template>
+          <template v-else>
+            共 {{ store.devices.length }} 台
+          </template>
+        </span>
       </div>
       <NSpace size="small">
         <NButton size="small" secondary @click="store.openFirmwareHistory()">升级记录</NButton>
@@ -373,6 +485,16 @@ const columns: DataTableColumns<DeviceView> = [
     </div>
 
     <div class="devices-filter-bar">
+      <NTag
+        v-if="store.selectedGroup !== 'ALL'"
+        size="small"
+        type="info"
+        closable
+        class="scope-tag"
+        @close="store.selectedGroup = 'ALL'"
+      >
+        分组: {{ store.selectedGroup }}
+      </NTag>
       <NInput
         :value="searchDraft"
         size="small"
@@ -394,40 +516,23 @@ const columns: DataTableColumns<DeviceView> = [
         :options="versionOptions"
         style="width: 170px"
       />
-      <div v-if="hasActiveFilters" class="active-filter-chips">
-        <NTag v-if="store.searchQuery.trim()" size="small" closable @close="store.searchQuery = ''">
-          关键词: {{ store.searchQuery.trim() }}
-        </NTag>
-        <NTag v-if="store.selectedGroup !== 'ALL'" size="small" closable @close="store.selectedGroup = 'ALL'">
-          分组: {{ store.selectedGroup }}
-        </NTag>
-        <NTag
-          v-if="store.statusFilter !== 'all'"
-          size="small"
-          closable
-          @close="store.statusFilter = 'all'; store.attentionCategory = 'all'"
-        >
-          状态: {{ statusLabels[store.statusFilter] }}
-        </NTag>
-        <NTag
-          v-if="store.versionFilter !== 'ALL'"
-          size="small"
-          closable
-          @close="store.versionFilter = 'ALL'"
-        >
-          固件版本: {{ store.versionFilter === '__EMPTY__' ? '未获取版本' : `v${store.versionFilter}` }}
-        </NTag>
-        <NButton size="tiny" quaternary type="primary" @click="store.clearFilters()">清空筛选</NButton>
-      </div>
+      <NButton v-if="hasNarrowedFilters" size="tiny" quaternary type="primary" @click="resetViewFilters">
+        重置筛选
+      </NButton>
     </div>
 
     <DeviceBatchBar
       :count="checkedRowKeys.length"
+      :untrusted-count="selectedUntrustedCount"
+      :mismatch-count="selectedMismatchCount"
+      :trusting="batchTrusting"
+      @trust-hostkeys="handleBatchTrustHostKeys"
       @upgrade="store.openFirmwareUpgrade(checkedRowKeys.map(String))"
       @reconnect="handleBatchReconnect"
       @move-group="openBatchMoveGroup"
       @rename="openBatchRename"
       @disconnect="handleBatchDisconnect"
+      @delete="openBatchDelete"
       @clear="checkedRowKeys = []"
     />
 

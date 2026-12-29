@@ -222,9 +222,9 @@ watch(
     @update:show="handlePopoverUpdate"
   >
     <template #trigger>
-      <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary power-trigger" title="电源、系统服务与远程画面运维">
+      <NButton size="small" secondary class="power-trigger" title="电源、系统服务与远程画面运维">
         <span>电源与运维 ▾</span>
-      </button>
+      </NButton>
     </template>
 
     <div class="power-popover">
@@ -233,9 +233,9 @@ watch(
           <span class="power-title">Klipper 与上位机</span>
           <span class="power-pill" :class="klippyBadge.cls">{{ klippyBadge.label }}</span>
         </div>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" :disabled="loading" @click="loadOverview">
+        <NButton size="tiny" quaternary :disabled="loading" @click="loadOverview">
           {{ loading ? '刷新中' : '刷新' }}
-        </button>
+        </NButton>
       </div>
 
       <div v-if="overview && (!overview.reachable || overview.auth_required || overview.error)" class="power-err">
@@ -244,22 +244,25 @@ watch(
 
       <div class="power-section">
         <div class="power-btn-grid">
-          <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="requestKlipperRestart">重启 Klipper</button>
-          <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="requestFirmwareRestart">固件重启</button>
+          <NButton size="tiny" secondary @click="requestKlipperRestart">重启 Klipper</NButton>
+          <NButton size="tiny" secondary @click="requestFirmwareRestart">固件重启</NButton>
         </div>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-danger-soft full" @click="requestHostReboot">重启上位机</button>
+        <NButton size="tiny" type="error" secondary class="full" @click="requestHostReboot">重启上位机</NButton>
       </div>
 
       <div class="power-section power-advanced-section">
-        <button
-          type="button"
+        <NButton
+          size="tiny"
+          quaternary
           class="power-collapse-toggle"
           :aria-expanded="servicesExpanded"
           @click="servicesExpanded = !servicesExpanded"
         >
-          <span>系统服务 ({{ overview?.services?.length ?? 0 }})</span>
-          <span class="collapse-chevron">{{ servicesExpanded ? '▴' : '▾' }}</span>
-        </button>
+          <span class="collapse-row-inner">
+            <span>系统服务 ({{ overview?.services?.length ?? 0 }})</span>
+            <span class="collapse-chevron">{{ servicesExpanded ? '▴' : '▾' }}</span>
+          </span>
+        </NButton>
 
         <template v-if="servicesExpanded">
           <div v-if="loading && !overview" class="power-loading">
@@ -277,24 +280,24 @@ watch(
                 <span v-if="svc.active_state" class="svc-state">{{ svc.active_state }}</span>
               </div>
               <div class="power-service-ops">
-                <button
+                <NButton
                   v-if="(svc.active_state || '').toLowerCase() === 'active' || !svc.active_state || isMoonrakerService(svc.name)"
-                  type="button"
-                  class="pc-btn pc-btn-xs pc-btn-ghost"
+                  size="tiny"
+                  quaternary
                   title="重启服务"
                   @click="requestServiceAction(svc, 'service_restart')"
                 >
                   重启
-                </button>
-                <button
+                </NButton>
+                <NButton
                   v-else
-                  type="button"
-                  class="pc-btn pc-btn-xs pc-btn-ghost"
+                  size="tiny"
+                  quaternary
                   title="启动服务"
                   @click="requestServiceAction(svc, 'service_start')"
                 >
                   启动
-                </button>
+                </NButton>
               </div>
             </div>
           </div>
@@ -304,18 +307,19 @@ watch(
       <div class="power-section power-advanced-section">
         <div class="power-section-title">远程画面与 SSH 通道</div>
         <div class="ops-menu-list">
-          <button type="button" class="ops-menu-item" @click="triggerOps('reconnect')">重连画面通道</button>
-          <button type="button" class="ops-menu-item" @click="triggerOps('test')">测试 SSH/VNC 连接</button>
-          <button type="button" class="ops-menu-item" @click="triggerOps('restart_vnc')">重启远端画面服务 (x11vnc)</button>
-          <button type="button" class="ops-menu-item" @click="triggerOps('install_vnc')">安装 / 修复 x11vnc 服务</button>
-          <button
-            type="button"
+          <NButton size="tiny" quaternary class="ops-menu-item" @click="triggerOps('reconnect')">重连画面通道</NButton>
+          <NButton size="tiny" quaternary class="ops-menu-item" @click="triggerOps('test')">测试 SSH/VNC 连接</NButton>
+          <NButton size="tiny" quaternary class="ops-menu-item" @click="triggerOps('restart_vnc')">重启远端画面服务 (x11vnc)</NButton>
+          <NButton size="tiny" quaternary class="ops-menu-item" @click="triggerOps('install_vnc')">安装 / 修复 x11vnc 服务</NButton>
+          <NButton
+            size="tiny"
+            quaternary
+            :type="streamActive ? 'error' : undefined"
             class="ops-menu-item"
-            :class="{ danger: streamActive }"
             @click="triggerOps(streamActive ? 'disconnect' : 'connect')"
           >
             {{ streamActive ? '断开预览连接' : '建立远程连接' }}
-          </button>
+          </NButton>
         </div>
       </div>
     </div>
@@ -323,9 +327,10 @@ watch(
 
   <span class="pc-sep estop-sep" role="separator" aria-orientation="vertical" />
 
-  <button
-    type="button"
-    class="pc-btn pc-btn-sm pc-btn-danger estop-top-btn"
+  <NButton
+    size="small"
+    type="error"
+    class="estop-top-btn"
     title="紧急停机 (M112)：立即切断电机与加热器"
     @click="requestEmergencyStop"
   >
@@ -335,7 +340,7 @@ watch(
       <line x1="12" y1="16" x2="12.01" y2="16" />
     </svg>
     <span>急停</span>
-  </button>
+  </NButton>
 
   <NModal
     :show="pending !== null"
@@ -644,6 +649,22 @@ watch(
   color: var(--pc-red);
 }
 
+.power-collapse-toggle,
+.ops-menu-item {
+  width: 100%;
+  justify-content: flex-start;
+}
+.power-collapse-toggle :deep(.n-button__content),
+.ops-menu-item :deep(.n-button__content) {
+  width: 100%;
+  justify-content: flex-start;
+}
+.collapse-row-inner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
 .power-confirm-body {
   display: flex;
   flex-direction: column;

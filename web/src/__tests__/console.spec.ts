@@ -902,20 +902,23 @@ describe('console store', () => {
     app.mount(host)
     await nextTick()
 
-    expect(host.textContent).toContain('显示 1 台，共 2 台')
+    expect(host.textContent).toContain('显示 1 / 1 台')
     expect(host.textContent).toContain('分组: Lab-A')
-    expect(host.textContent).toContain('关键词: East')
 
-    const clearBtn = Array.from(host.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('清空筛选'),
+    const resetBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重置筛选'),
     ) as HTMLButtonElement
-    expect(clearBtn).toBeTruthy()
-    clearBtn.click()
+    expect(resetBtn).toBeTruthy()
+    resetBtn.click()
     await nextTick()
 
-    expect(store.selectedGroup).toBe('ALL')
+    expect(store.selectedGroup).toBe('Lab-A')
     expect(store.searchQuery).toBe('')
-    expect(host.textContent).toContain('显示 2 台，共 2 台')
+    expect(host.textContent).toContain('共 1 台（全局 2 台）')
+
+    store.selectedGroup = 'ALL'
+    await nextTick()
+    expect(host.textContent).toContain('共 2 台')
 
     app.unmount()
     host.remove()

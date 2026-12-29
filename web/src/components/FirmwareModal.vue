@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NEmpty, NInputNumber, NModal, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NEmpty, NInputNumber, NModal, NSelect, NSpace, NTag, NUpload, NUploadDragger, useMessage, type UploadCustomRequestOptions } from 'naive-ui'
 import { defaults, firmware, type FirmwarePackage, type FirmwareRow, type FirmwareTask } from '../api/firmware'
 import { useConsoleStore } from '../stores/console'
 import FirmwareCredential from './FirmwareCredential.vue'
@@ -24,9 +24,12 @@ const selectedJob = ref('')
 const logOpen = ref(true)
 const autoScroll = ref(true)
 const filterKey = ref<FilterKey>('all')
-const drag = ref(false)
-const input = ref<HTMLInputElement>()
 const logStreamRef = ref<HTMLElement | null>(null)
+
+function handleUploadRequest(options: UploadCustomRequestOptions) {
+  void upload(options.file.file ?? undefined)
+  options.onFinish()
+}
 
 const rows = computed(() => task.value?.rows ?? [])
 const ready = computed(() => rows.value.filter((r) => r.state === 'ready'))
@@ -353,29 +356,20 @@ onUnmounted(() => {
 
       <!-- Create / Precheck Mode -->
       <div v-if="creating" class="create-panel">
-        <input
-          ref="input"
-          hidden
-          type="file"
+        <NUpload
           accept=".fibrepack"
-          @change="upload(input?.files?.[0]); input && (input.value = '')"
-        />
-        <button
-          type="button"
-          class="drop"
-          :class="{ drag }"
+          :show-file-list="false"
           :disabled="!!pending"
-          @click="input?.click()"
-          @dragover.prevent="drag = true"
-          @dragleave="drag = false"
-          @drop.prevent="drag = false; upload($event.dataTransfer?.files[0])"
+          :custom-request="handleUploadRequest"
         >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 15v4h16v-4M12 15V4m-5 5 5-5 5 5" />
-          </svg>
-          <strong>{{ file?.name || '选择或拖入本地 .fibrepack 文件' }}</strong>
-          <span>{{ file ? '重新选择' : '已选择 ' + selected.length + ' 台设备' }}</span>
-        </button>
+          <NUploadDragger class="fw-upload-dragger">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 15v4h16v-4M12 15V4m-5 5 5-5 5 5" />
+            </svg>
+            <strong>{{ file?.name || '选择或拖入本地 .fibrepack 文件' }}</strong>
+            <span class="fw-upload-sub">{{ file ? '重新选择' : '已选择 ' + selected.length + ' 台设备' }}</span>
+          </NUploadDragger>
+        </NUpload>
 
         <div v-if="file" class="meta-row meta-box">
           <span class="meta-ver">目标版本 {{ file.version }}</span>
@@ -383,10 +377,10 @@ onUnmounted(() => {
           <span class="meta-pill">{{ (file.size / 1048576).toFixed(1) }} MiB</span>
           <span class="meta-pill">{{ file.models.join(' / ') }}</span>
           <span class="meta-pill">主板 ≥ V{{ file.min_hw }}</span>
-          <button type="button" class="sha-btn" :title="file.sha256" @click="copyText(file.sha256, '已复制 SHA256')">
-            <span>SHA256 {{ shortSha }}</span>
+          <NButton size="tiny" quaternary :title="file.sha256" @click="copyText(file.sha256, '已复制 SHA256')">
+            <span class="mono">SHA256 {{ shortSha }}</span>
             <span>复制</span>
-          </button>
+          </NButton>
         </div>
 
         <FirmwareCredential @ready="credentialReady = $event" />
@@ -453,25 +447,27 @@ onUnmounted(() => {
             <span class="meta-pill">{{ (file.size / 1048576).toFixed(1) }} MiB</span>
             <span class="meta-pill">{{ file.models.join(' / ') }}</span>
             <span class="meta-pill">主板 ≥ V{{ file.min_hw }}</span>
-            <button type="button" class="sha-btn" :title="file.sha256" @click="copyText(file.sha256, '已复制 SHA256')">
-              <span>SHA256 {{ shortSha }}</span>
+            <NButton size="tiny" quaternary :title="file.sha256" @click="copyText(file.sha256, '已复制 SHA256')">
+              <span class="mono">SHA256 {{ shortSha }}</span>
               <span>复制</span>
-            </button>
+            </NButton>
           </div>
           <div class="filter-row">
             <div class="chips">
-              <button
+              <NButton
                 v-for="chip in filterChips"
                 :key="chip.key"
-                type="button"
-                class="chip"
-                :class="{ active: filterKey === chip.key, zero: chip.count === 0 && chip.key !== 'all' }"
+                size="tiny"
+                :type="filterKey === chip.key ? 'primary' : undefined"
+                :secondary="filterKey === chip.key"
+                :quaternary="filterKey !== chip.key"
+                :class="{ 'chip-zero': chip.count === 0 && chip.key !== 'all' }"
                 @click="filterKey = chip.key"
               >
                 <span v-if="chip.dot" class="chip-dot" :class="chip.dot" />
                 <span>{{ chip.label }}</span>
                 <strong>{{ chip.count }}</strong>
-              </button>
+              </NButton>
             </div>
             <span class="layout-hint">点击左侧设备可切换右侧实时日志</span>
           </div>
@@ -481,9 +477,9 @@ onUnmounted(() => {
           <section class="device-pane" :class="{ full: !logOpen || !activeLogRow }">
             <div class="pane-head">
               <span>设备列表 · 显示 {{ visibleRows.length }} / {{ rows.length }} 台</span>
-              <button type="button" class="link-btn muted" @click="logOpen = !logOpen">
+              <NButton size="tiny" quaternary @click="logOpen = !logOpen">
                 {{ logOpen ? '隐藏日志栏' : '展开日志栏' }}
-              </button>
+              </NButton>
             </div>
             <div class="device-list">
               <div
@@ -517,13 +513,13 @@ onUnmounted(() => {
                     <div class="bar-fill" :class="stateTone(row)" :style="{ width: row.progress + '%' }" />
                   </div>
                   <div class="card-actions" @click.stop>
-                    <button v-if="cancellable(row)" type="button" class="pc-btn pc-btn-xs pc-btn-danger-soft" @click="action('cancel', row.device_id)">
+                    <NButton v-if="cancellable(row)" size="tiny" type="error" secondary @click="action('cancel', row.device_id)">
                       取消
-                    </button>
-                    <button v-if="ambiguous(row)" type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="action('recheck', row.device_id)">
+                    </NButton>
+                    <NButton v-if="ambiguous(row)" size="tiny" secondary @click="action('recheck', row.device_id)">
                       复核
-                    </button>
-                    <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" @click="selectRow(row, true)">日志</button>
+                    </NButton>
+                    <NButton size="tiny" quaternary @click="selectRow(row, true)">日志</NButton>
                   </div>
                 </div>
               </div>
@@ -540,11 +536,18 @@ onUnmounted(() => {
                   <span>{{ activeLogRow.host }}</span>
                 </div>
                 <div class="log-tools">
-                  <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" :aria-pressed="autoScroll" @click="toggleAutoScroll">
+                  <NButton
+                    size="tiny"
+                    :type="autoScroll ? 'primary' : undefined"
+                    :secondary="autoScroll"
+                    :quaternary="!autoScroll"
+                    :aria-pressed="autoScroll"
+                    @click="toggleAutoScroll"
+                  >
                     自动滚底
-                  </button>
-                  <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" @click="copyCurrentLogs">复制日志</button>
-                  <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起日志" title="收起日志" @click="logOpen = false">✕</button>
+                  </NButton>
+                  <NButton size="tiny" quaternary @click="copyCurrentLogs">复制日志</NButton>
+                  <NButton size="tiny" quaternary class="pc-icon-btn" aria-label="收起日志" title="收起日志" @click="logOpen = false">✕</NButton>
                 </div>
               </div>
               <div class="stepper">
@@ -634,28 +637,23 @@ onUnmounted(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.drop {
+.fw-upload-dragger {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
   padding: 16px 18px;
-  cursor: pointer;
-  color: var(--pc-blue);
-  background: var(--pc-surface-alt);
-  border: 1px dashed var(--pc-border);
+  color: var(--pc-primary);
   border-radius: 10px;
-  font: inherit;
   overflow-wrap: anywhere;
 }
-.drop:hover,
-.drag {
-  border-color: var(--pc-blue);
-}
-.drop span {
+.fw-upload-sub {
   margin-left: auto;
   color: var(--pc-muted);
   font-size: 12px;
+}
+.chip-zero {
+  opacity: 0.55;
 }
 .meta-box {
   padding: 10px 12px;

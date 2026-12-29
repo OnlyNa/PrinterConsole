@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NCheckbox, NInput } from 'naive-ui'
+import { NButton, NCheckbox, NInput } from 'naive-ui'
 import type { AuthType } from '../types'
 
 const props = withDefaults(
@@ -78,18 +78,20 @@ const resolvedSecretPlaceholder = computed(() => {
 <template>
   <div class="auth-selector">
     <div class="auth-seg" role="radiogroup" aria-label="SSH 认证方式">
-      <button
+      <NButton
         v-for="opt in options"
         :key="opt.value"
-        type="button"
+        size="small"
         role="radio"
         :aria-checked="authType === opt.value"
+        :type="authType === opt.value ? 'primary' : undefined"
+        :secondary="authType === opt.value"
+        :quaternary="authType !== opt.value"
         class="auth-seg-btn"
-        :class="{ active: authType === opt.value }"
         @click="selectAuthType(opt.value)"
       >
         {{ opt.label }}
-      </button>
+      </NButton>
     </div>
 
     <div class="auth-desc">{{ currentDesc }}</div>
@@ -155,32 +157,14 @@ const resolvedSecretPlaceholder = computed(() => {
 .auth-seg {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px;
   padding: 3px;
   border-radius: 8px;
   background: var(--pc-surface-alt);
   border: 1px solid var(--pc-border);
 }
 .auth-seg-btn {
-  height: 30px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--pc-muted);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
-}
-.auth-seg-btn:hover {
-  color: var(--pc-text);
-  background: var(--pc-hover);
-}
-.auth-seg-btn.active {
-  background: var(--pc-surface);
-  color: var(--pc-text);
-  border-color: var(--pc-border-strong);
-  font-weight: 600;
+  width: 100%;
 }
 .auth-desc {
   font-size: 12px;

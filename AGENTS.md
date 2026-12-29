@@ -18,11 +18,11 @@
 ## 前端 UI 与按钮规范（必须遵守）
 
 1. **按钮体系与视觉 Token（单一来源）**：
-   - 统一复用 `web/src/styles/theme.css` 定义的 `.pc-btn`（或与之对齐的 `<NButton>`），禁止在组件里另起一套手写 `.xxx-btn` / `.hdr-pill` / 硬编码色值（如 `#336fea`）。
-   - **尺寸仅 3 档**：`xs` (`24px`，表格/面板内)、`sm` (`28px`，工具栏/卡片头)、`md` (`34px`，弹窗底栏/顶栏主 CTA)。
+   - 全站按钮统一使用 Naive UI `<NButton>`，主题变量集中维护在 `web/src/styles/naive-theme.ts`（并与 `web/src/styles/theme.css` 的颜色/字号/圆角 Token 对齐），禁止在组件里新增手写 `.pc-btn` / `.xxx-btn` / `.hdr-pill` / 硬编码色值（如 `#336fea`）。
+   - **尺寸仅 3 档**：`tiny` (`24px`，表格/面板内)、`small` (`28px`，工具栏/卡片头)、`medium` (`34px`，弹窗底栏/顶栏主 CTA)。
    - **圆角与可点性边界**：可点击按钮一律矩形圆角（`5px` / `6px`）；`999px` 全圆角胶囊（`.pc-status-pill`）**仅用于不可点击的只读状态标签**。
    - **语义色分工**：主操作与激活态（`aria-pressed="true"` / `.pc-seg-btn`）统一使用蓝色 `--pc-primary`；绿色 `--pc-green` 仅表示“在线/运行/控制中”等状态；禁止将 `--pc-accent` 与 `#fff` 硬编码配对（深色模式会白底白字）。
-   - **弹窗底栏**：所有 `<NModal>` / 弹窗页脚统一使用 `<NButton>` 或 `.pc-btn-md`，不得复用 `22px` 迷你工具按钮。
+   - **弹窗底栏**：所有 `<NModal>` / 弹窗页脚统一使用 `<NButton>`（默认 `medium`），不得复用 `22px` 迷你工具按钮。
 
 2. **信息架构与交互位置**：
    - **一个功能一个主入口**：

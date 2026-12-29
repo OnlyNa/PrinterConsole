@@ -210,29 +210,35 @@ async function handlePreviewOne(relPath: string) {
 
       <div v-if="devView" class="drawer-body">
         <div class="scope-grid">
-          <button
+          <NButton
             class="scope-card"
-            :class="{ active: scope === 'full' }"
+            :type="scope === 'full' ? 'primary' : undefined"
+            secondary
             @click="scope = 'full'"
           >
-            <div class="scope-top">
-              <b>完整诊断包（与上位机一致）</b>
-              <span class="scope-badge">推荐</span>
+            <div class="scope-card-inner">
+              <div class="scope-top">
+                <b>完整诊断包（与上位机一致）</b>
+                <span class="scope-badge">推荐</span>
+              </div>
+              <div class="scope-desc">包含 config/、全部 logs/（含历史轮转及 ai_errors）及 release_info.json</div>
             </div>
-            <div class="scope-desc">包含 config/、全部 logs/（含历史轮转及 ai_errors）及 release_info.json</div>
-          </button>
+          </NButton>
 
-          <button
+          <NButton
             class="scope-card"
-            :class="{ active: scope === 'recent' }"
+            :type="scope === 'recent' ? 'primary' : undefined"
+            secondary
             @click="scope = 'recent'"
           >
-            <div class="scope-top">
-              <b>快速近期包</b>
-              <span class="scope-badge ok">体积小</span>
+            <div class="scope-card-inner">
+              <div class="scope-top">
+                <b>快速近期包</b>
+                <span class="scope-badge ok">体积小</span>
+              </div>
+              <div class="scope-desc">包含 config/、当前活跃日志与 print_logs，跳过历史大体积轮转文件</div>
             </div>
-            <div class="scope-desc">包含 config/、当前活跃日志与 print_logs，跳过历史大体积轮转文件</div>
-          </button>
+          </NButton>
         </div>
 
         <div v-if="exportingZip" class="prog-box">
@@ -314,21 +320,22 @@ async function handlePreviewOne(relPath: string) {
   gap: 8px;
 }
 .scope-card {
-  padding: 10px;
+  height: auto !important;
+  padding: 10px !important;
   border-radius: 8px;
-  border: 1px solid var(--pc-border);
-  background: var(--pc-surface-alt);
-  color: var(--pc-text);
   text-align: left;
-  cursor: pointer;
+  white-space: normal;
+  align-items: stretch;
+}
+.scope-card :deep(.n-button__content) {
+  width: 100%;
+  white-space: normal;
+}
+.scope-card-inner {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  transition: border-color 0.15s;
-}
-.scope-card.active {
-  border-color: var(--pc-border-strong);
-  background: var(--pc-surface);
 }
 .scope-top {
   display: flex;

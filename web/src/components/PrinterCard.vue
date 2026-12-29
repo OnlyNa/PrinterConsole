@@ -357,7 +357,7 @@ function handleMoreAction(key: string) {
 </script>
 
 <template>
-  <article class="printer-card" :class="`cols-${cardCols}`" @dblclick="handleCardDblClick">
+  <article class="printer-card" :class="[`cols-${cardCols}`, { 'is-selected': !!selected }]" @dblclick="handleCardDblClick">
     <header class="card-header">
       <div class="card-title-row">
         <span v-if="selectable" class="card-select-wrap" @click.stop>
@@ -392,14 +392,15 @@ function handleMoreAction(key: string) {
       <div class="card-actions">
         <NTooltip v-if="firmwareBadge" trigger="hover">
           <template #trigger>
-            <button
-              type="button"
-              class="pc-btn pc-btn-xs"
+            <NButton
+              size="tiny"
+              :type="firmwareBadge.tone === 'warning' ? 'warning' : 'info'"
+              secondary
               :class="firmwareBadge.tone === 'warning' ? 'fw-card-warn' : 'fw-card-run'"
               @click.stop="store.openFirmwareHistory(firmwareBadge.taskId)"
             >
               {{ firmwareBadge.label }}
-            </button>
+            </NButton>
           </template>
           {{ firmwareBadge.detail }} · 点击查看升级详情
         </NTooltip>
@@ -414,18 +415,25 @@ function handleMoreAction(key: string) {
           {{ cardCols <= 2 ? '他人控制中' : '他控' }}
         </span>
 
-        <button type="button" class="pc-btn pc-btn-sm pc-btn-soft" @click="emit('open-control', view.device.id, true)">
+        <NButton
+          size="small"
+          :type="isBlocked ? undefined : 'primary'"
+          :secondary="!isBlocked"
+          :quaternary="isBlocked"
+          :title="isBlocked ? '设备当前受阻，请先处理画面中的提示，或点击强制进入' : '进入单设备控制页'"
+          @click="emit('open-control', view.device.id, true)"
+        >
           控制
-        </button>
+        </NButton>
 
         <NDropdown trigger="click" :options="moreMenuOptions" @select="(k) => handleMoreAction(String(k))">
-          <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon" title="更多操作" aria-label="更多操作" @click.stop>
+          <NButton size="small" quaternary class="pc-icon-btn" title="更多操作" aria-label="更多操作" @click.stop>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <circle cx="12" cy="5" r="2" />
               <circle cx="12" cy="12" r="2" />
               <circle cx="12" cy="19" r="2" />
             </svg>
-          </button>
+          </NButton>
         </NDropdown>
       </div>
     </header>
@@ -608,10 +616,14 @@ function handleMoreAction(key: string) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .printer-card:hover {
   border-color: var(--pc-border-strong);
+}
+.printer-card.is-selected {
+  border-color: var(--pc-primary);
+  box-shadow: 0 0 0 1px var(--pc-primary-border);
 }
 .card-job-strip {
   display: flex;
@@ -717,48 +729,6 @@ function handleMoreAction(key: string) {
   gap: 6px;
   flex-shrink: 0;
   white-space: nowrap;
-}
-.hdr-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--pc-border);
-  background: var(--pc-surface);
-  color: var(--pc-text);
-  font-size: var(--pc-fs-meta);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-.hdr-pill:hover {
-  background: var(--pc-hover);
-  border-color: var(--pc-border-strong);
-}
-.hdr-pill.muted-pill {
-  color: var(--pc-muted);
-}
-.hdr-pill.muted-pill:hover {
-  color: var(--pc-red);
-  border-color: rgba(248, 113, 113, 0.35);
-  background: rgba(248, 113, 113, 0.08);
-}
-.hdr-pill.accent {
-  border-color: rgba(52, 211, 153, 0.28);
-  background: rgba(52, 211, 153, 0.1);
-  color: var(--pc-green);
-}
-.hdr-pill.accent:hover {
-  background: rgba(52, 211, 153, 0.18);
-  border-color: rgba(52, 211, 153, 0.45);
-}
-.hdr-pill.danger {
-  border-color: rgba(248, 113, 113, 0.35);
-  background: rgba(248, 113, 113, 0.12);
-  color: var(--pc-red);
 }
 .screen-box {
   position: relative;

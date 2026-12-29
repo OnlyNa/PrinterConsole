@@ -40,6 +40,15 @@ async function copyFingerprint(fp: string, label: string) {
   }
 }
 
+function handleDeleteFromPrompt() {
+  if (!props.prompt) return
+  const target = store.devices.find((v) => v.device.id === props.prompt?.deviceId)
+  emit('close')
+  if (target) {
+    store.openDeleteConfirm([target])
+  }
+}
+
 async function handleTrust() {
   if (!props.prompt) return
   if (props.prompt.challenge.mismatch && !mismatchConfirmed.value) return
@@ -128,18 +137,22 @@ async function handleTrust() {
     <template #footer>
       <NSpace justify="space-between">
         <NSpace size="small">
-          <NButton v-if="queueCount > 1" quaternary @click="emit('skip')">跳过此台（看下一台）</NButton>
+          <NButton size="medium" type="error" secondary @click="handleDeleteFromPrompt">
+            删除此设备
+          </NButton>
+          <NButton v-if="queueCount > 1" size="medium" quaternary @click="emit('skip')">跳过此台</NButton>
           <NButton
-            size="small"
+            size="medium"
             quaternary
             @click="emit('close'); store.openSettings('known_hosts')"
           >
-            管理已信任指纹
+            已信任指纹
           </NButton>
         </NSpace>
         <NSpace>
-          <NButton @click="emit('close')">暂不处理</NButton>
+          <NButton size="medium" @click="emit('close')">暂不处理</NButton>
           <NButton
+            size="medium"
             :type="prompt?.challenge.mismatch ? 'error' : 'primary'"
             :loading="loading"
             :disabled="Boolean(prompt?.challenge.mismatch && !mismatchConfirmed)"

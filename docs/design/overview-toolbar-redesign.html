@@ -1,0 +1,1198 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrinterConsole · 全站操作逻辑重整方案 v2</title>
+  <style>
+    :root {
+      --pc-fs-title: 18px;
+      --pc-fs-section: 15px;
+      --pc-fs-body: 14px;
+      --pc-fs-control: 13px;
+      --pc-fs-meta: 12px;
+      --pc-btn-h-xs: 24px;
+      --pc-btn-h-sm: 28px;
+      --pc-btn-h-md: 34px;
+      --pc-radius-btn-xs: 5px;
+      --pc-radius-btn: 6px;
+      --pc-radius-card: 10px;
+      --pc-radius-pill: 999px;
+    }
+
+    :root[data-theme='dark'] {
+      color-scheme: dark;
+      --pc-bg: #090a0d;
+      --pc-sidebar: #0e1015;
+      --pc-surface: #13161c;
+      --pc-surface-alt: #0c0e12;
+      --pc-hover: #1b1f28;
+      --pc-border: rgba(255, 255, 255, 0.08);
+      --pc-border-strong: rgba(255, 255, 255, 0.16);
+      --pc-text: #f4f4f5;
+      --pc-text-secondary: #c7ccd6;
+      --pc-muted: #8e94a0;
+
+      --pc-primary: #3b82f6;
+      --pc-primary-hover: #60a5fa;
+      --pc-primary-fg: #ffffff;
+      --pc-primary-soft: rgba(59, 130, 246, 0.14);
+      --pc-primary-soft-hover: rgba(59, 130, 246, 0.22);
+      --pc-primary-border: rgba(59, 130, 246, 0.42);
+
+      --pc-green: #34d399;
+      --pc-green-soft: rgba(52, 211, 153, 0.12);
+      --pc-green-border: rgba(52, 211, 153, 0.32);
+
+      --pc-amber: #f59e0b;
+      --pc-amber-soft: rgba(245, 158, 11, 0.13);
+      --pc-amber-border: rgba(245, 158, 11, 0.36);
+
+      --pc-red: #f87171;
+      --pc-red-solid: #dc2626;
+      --pc-red-soft: rgba(248, 113, 113, 0.14);
+      --pc-red-border: rgba(248, 113, 113, 0.42);
+
+      --pc-offline: #6b7280;
+    }
+
+    :root[data-theme='light'] {
+      color-scheme: light;
+      --pc-bg: #f6f7f9;
+      --pc-sidebar: #ffffff;
+      --pc-surface: #ffffff;
+      --pc-surface-alt: #f1f3f6;
+      --pc-hover: #ebedf2;
+      --pc-border: rgba(15, 23, 42, 0.10);
+      --pc-border-strong: rgba(15, 23, 42, 0.20);
+      --pc-text: #111827;
+      --pc-text-secondary: #334155;
+      --pc-muted: #475569;
+
+      --pc-primary: #2563eb;
+      --pc-primary-hover: #1d4ed8;
+      --pc-primary-fg: #ffffff;
+      --pc-primary-soft: rgba(37, 99, 235, 0.10);
+      --pc-primary-soft-hover: rgba(37, 99, 235, 0.17);
+      --pc-primary-border: rgba(37, 99, 235, 0.36);
+
+      --pc-green: #047857;
+      --pc-green-soft: rgba(4, 120, 87, 0.10);
+      --pc-green-border: rgba(4, 120, 87, 0.30);
+
+      --pc-amber: #b45309;
+      --pc-amber-soft: rgba(180, 83, 9, 0.10);
+      --pc-amber-border: rgba(180, 83, 9, 0.30);
+
+      --pc-red: #dc2626;
+      --pc-red-solid: #dc2626;
+      --pc-red-soft: rgba(220, 38, 38, 0.10);
+      --pc-red-border: rgba(220, 38, 38, 0.36);
+
+      --pc-offline: #94a3b8;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--pc-bg);
+      color: var(--pc-text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      font-size: var(--pc-fs-body);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    button:focus-visible, input:focus-visible, select:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 2px var(--pc-bg), 0 0 0 4px var(--pc-primary);
+    }
+
+    /* Review Chrome */
+    .review-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      padding: 10px 20px;
+      background: var(--pc-sidebar);
+      border-bottom: 1px solid var(--pc-border-strong);
+    }
+    .review-title-group { display: flex; align-items: center; gap: 10px; }
+    .review-badge {
+      display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+      border-radius: var(--pc-radius-pill); background: var(--pc-primary-soft);
+      border: 1px solid var(--pc-primary-border); color: var(--pc-primary);
+      font-size: 11px; font-weight: 600;
+    }
+    .review-title { font-size: 14px; font-weight: 600; }
+    .review-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+    /* Shared Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      border: 1px solid var(--pc-border-strong); background: var(--pc-surface); color: var(--pc-text);
+      font-family: inherit; font-weight: 500; cursor: pointer; white-space: nowrap;
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .btn:hover:not(:disabled) { background: var(--pc-hover); }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn-xs { height: 24px; padding: 0 8px; border-radius: 5px; font-size: 12px; gap: 4px; }
+    .btn-sm { height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; }
+    .btn-md { height: 34px; padding: 0 14px; border-radius: 6px; font-size: 13px; }
+    .btn-primary { background: var(--pc-primary); border-color: var(--pc-primary); color: var(--pc-primary-fg); }
+    .btn-primary:hover:not(:disabled) { background: var(--pc-primary-hover); border-color: var(--pc-primary-hover); }
+    .btn-primary-soft { background: var(--pc-primary-soft); border-color: var(--pc-primary-border); color: var(--pc-primary); }
+    .btn-primary-soft:hover:not(:disabled) { background: var(--pc-primary-soft-hover); }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--pc-text-secondary); }
+    .btn-ghost:hover:not(:disabled) { background: var(--pc-hover); color: var(--pc-text); }
+    .btn-ghost-primary { background: transparent; border-color: transparent; color: var(--pc-primary); }
+    .btn-ghost-primary:hover:not(:disabled) { background: var(--pc-primary-soft); }
+    .btn-warning-soft { background: var(--pc-amber-soft); border-color: var(--pc-amber-border); color: var(--pc-amber); }
+    .btn-warning-soft:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn-danger-soft { background: var(--pc-red-soft); border-color: var(--pc-red-border); color: var(--pc-red); }
+    .btn-danger-soft:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn-danger { background: var(--pc-red-solid); border-color: var(--pc-red-solid); color: #fff; }
+    .btn-danger:hover:not(:disabled) { filter: brightness(1.08); }
+
+    .pc-seg {
+      display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+      border-radius: 7px; background: var(--pc-surface-alt); border: 1px solid var(--pc-border);
+    }
+    .pc-seg-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      height: 24px; min-width: 26px; padding: 0 9px; border: 1px solid transparent;
+      border-radius: 5px; background: transparent; color: var(--pc-muted);
+      font-family: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+      transition: all 0.14s ease;
+    }
+    .pc-seg-btn:hover { color: var(--pc-text); }
+    .pc-seg-btn[aria-pressed='true'] {
+      background: var(--pc-primary-soft); border-color: var(--pc-primary-border);
+      color: var(--pc-primary); font-weight: 600;
+    }
+    .pc-seg-btn.zero:not([aria-pressed='true']) { opacity: 0.52; }
+    .pc-sep { width: 1px; height: 18px; background: var(--pc-border-strong); flex-shrink: 0; }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .dot-green { background: var(--pc-green); }
+    .dot-amber { background: var(--pc-amber); }
+    .dot-red { background: var(--pc-red); }
+    .dot-offline { background: var(--pc-offline); }
+
+    .pc-status-pill {
+      display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+      border-radius: var(--pc-radius-pill); border: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt); color: var(--pc-muted);
+      font-size: 11px; font-weight: 500; pointer-events: none;
+    }
+    .pc-status-pill.green { background: var(--pc-green-soft); border-color: var(--pc-green-border); color: var(--pc-green); }
+    .pc-status-pill.amber { background: var(--pc-amber-soft); border-color: var(--pc-amber-border); color: var(--pc-amber); }
+    .pc-status-pill.red { background: var(--pc-red-soft); border-color: var(--pc-red-border); color: var(--pc-red); }
+
+    /* Layout */
+    .page-container {
+      max-width: 1440px; margin: 0 auto; padding: 18px 20px 56px;
+      display: flex; flex-direction: column; gap: 18px;
+    }
+    .app-frame {
+      border: 1px solid var(--pc-border-strong); border-radius: 12px; overflow: hidden;
+      background: var(--pc-bg); box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+    }
+    .topbar {
+      height: 48px; padding: 0 16px; background: var(--pc-sidebar);
+      border-bottom: 1px solid var(--pc-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; }
+    .brand { font-size: 14px; font-weight: 700; }
+    .workspace { display: grid; grid-template-columns: 204px minmax(0, 1fr); min-height: 580px; }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--pc-sidebar); border-right: 1px solid var(--pc-border);
+      padding: 12px 10px; display: flex; flex-direction: column; gap: 16px;
+    }
+    .nav-list, .group-list { display: flex; flex-direction: column; gap: 2px; }
+    .group-title {
+      font-size: 11px; font-weight: 600; color: var(--pc-muted);
+      padding: 0 8px 4px; letter-spacing: 0.04em;
+    }
+    .nav-item, .group-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      height: 31px; padding: 0 9px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: var(--pc-text-secondary);
+      font-size: 13px; font-family: inherit; cursor: pointer; text-align: left;
+      transition: all 0.14s ease;
+    }
+    .nav-item:hover, .group-item:hover { background: var(--pc-hover); color: var(--pc-text); }
+    .nav-item.active, .group-item.active {
+      background: var(--pc-primary-soft); border-color: var(--pc-primary-border);
+      color: var(--pc-primary); font-weight: 600;
+    }
+    .group-item-meta { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; }
+    .mini-warn {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--pc-radius-pill);
+      background: var(--pc-amber-soft); color: var(--pc-amber); font-size: 10.5px; font-weight: 600;
+    }
+    .mini-warn.critical { background: var(--pc-red-soft); color: var(--pc-red); }
+    .sidebar-footer {
+      margin-top: auto; padding-top: 10px; border-top: 1px solid var(--pc-border);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .telemetry-box {
+      padding: 8px 9px; border-radius: 7px; background: var(--pc-surface-alt);
+      border: 1px solid var(--pc-border); font-size: 11.5px; color: var(--pc-muted);
+    }
+
+    /* Main Pane */
+    .main-pane { padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+    .toolbar-left, .toolbar-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+    .scope-chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 28px;
+      padding: 0 6px 0 9px; border-radius: 6px;
+      background: var(--pc-primary-soft); border: 1px solid var(--pc-primary-border);
+      color: var(--pc-primary); font-size: 12px; font-weight: 600;
+    }
+    .scope-chip-x {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 18px; height: 18px; border: none; border-radius: 4px;
+      background: transparent; color: var(--pc-primary); cursor: pointer; font-size: 14px;
+    }
+    .scope-chip-x:hover { background: var(--pc-primary-soft-hover); }
+
+    .search-box { position: relative; display: inline-flex; align-items: center; }
+    .search-input, .select-input {
+      height: 28px; border-radius: 6px; border: 1px solid var(--pc-border-strong);
+      background: var(--pc-surface-alt); color: var(--pc-text); font-family: inherit; font-size: 12px;
+    }
+    .search-input { width: 192px; padding: 0 24px 0 10px; }
+    .select-input { padding: 0 8px; cursor: pointer; }
+    .search-clear {
+      position: absolute; right: 5px; width: 18px; height: 18px; border: none; border-radius: 4px;
+      background: transparent; color: var(--pc-muted); cursor: pointer;
+    }
+
+    .result-hint { font-size: 12px; color: var(--pc-muted); white-space: nowrap; }
+
+    .select-toggle-btn {
+      height: 28px; padding: 0 10px; border-radius: 6px;
+      border: 1px solid var(--pc-border-strong); background: var(--pc-surface);
+      color: var(--pc-text-secondary); font-size: 12px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    }
+    .select-toggle-btn.active {
+      background: var(--pc-primary-soft); border-color: var(--pc-primary-border);
+      color: var(--pc-primary); font-weight: 600;
+    }
+    .chk-box {
+      width: 13px; height: 13px; border-radius: 3px; border: 1.5px solid var(--pc-muted);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .select-toggle-btn.active .chk-box { border-color: var(--pc-primary); background: var(--pc-primary); color: #fff; }
+
+    /* Batch Bar (With Batch Trust & Batch Delete!) */
+    .batch-bar {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      padding: 7px 12px; border-radius: 8px;
+      background: var(--pc-primary-soft); border: 1px solid var(--pc-primary-border);
+    }
+    .batch-bar-left, .batch-bar-right { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .batch-count { font-size: 12px; font-weight: 600; color: var(--pc-primary); margin-right: 4px; }
+
+    /* Action / Sub-filter Strip (STRICTLY scoped to current group; ZERO cross-group nagging!) */
+    .action-strip {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
+      padding: 6px 11px; border-radius: 7px; border: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt); font-size: 12px;
+    }
+    .action-strip.tone-critical {
+      border-color: var(--pc-red-border);
+      background: linear-gradient(90deg, var(--pc-red-soft), var(--pc-surface-alt) 45%);
+    }
+    .action-strip.tone-warning {
+      border-color: var(--pc-amber-border);
+      background: linear-gradient(90deg, var(--pc-amber-soft), var(--pc-surface-alt) 45%);
+    }
+    .strip-left, .strip-right { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+
+    /* Grid & Cards */
+    .device-grid { display: grid; gap: 12px; align-content: start; }
+    .device-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .device-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .device-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+    .card {
+      border-radius: 10px; border: 1px solid var(--pc-border); background: var(--pc-surface);
+      overflow: hidden; display: flex; flex-direction: column; transition: all 0.14s ease;
+    }
+    .card.selected {
+      border-color: var(--pc-primary);
+      box-shadow: 0 0 0 1px var(--pc-primary-border);
+    }
+    .card-head {
+      padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      border-bottom: 1px solid var(--pc-border); background: var(--pc-sidebar);
+    }
+    .card-head-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .card-check { width: 15px; height: 15px; accent-color: var(--pc-primary); cursor: pointer; }
+    .card-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card-ip { font-size: 11px; color: var(--pc-muted); }
+    .card-head-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .card-screen {
+      height: 126px; background: var(--pc-surface-alt);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+      padding: 12px; text-align: center;
+    }
+    .card-screen.live {
+      background: radial-gradient(circle at 30% 25%, rgba(52, 211, 153, 0.12), transparent 60%), var(--pc-surface-alt);
+    }
+    .card-screen-label { font-size: 12px; color: var(--pc-muted); }
+    .card-foot {
+      padding: 6px 10px; display: flex; align-items: center; justify-content: space-between;
+      border-top: 1px solid var(--pc-border); font-size: 11.5px; color: var(--pc-muted);
+    }
+
+    /* Table View (DevicesView) */
+    .table-wrap {
+      border: 1px solid var(--pc-border); border-radius: 8px; overflow: hidden; background: var(--pc-surface);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th {
+      text-align: left; padding: 9px 10px; background: var(--pc-sidebar);
+      color: var(--pc-muted); font-weight: 600; border-bottom: 1px solid var(--pc-border);
+    }
+    td { padding: 9px 10px; border-bottom: 1px solid var(--pc-border); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    tr.selected-row td { background: var(--pc-primary-soft); }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, 0.62);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 520px; max-width: 96vw; border-radius: 10px; background: var(--pc-sidebar);
+      border: 1px solid var(--pc-border-strong); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 14px 18px; border-bottom: 1px solid var(--pc-border);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 15px; font-weight: 600;
+    }
+    .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+    .modal-foot {
+      padding: 12px 18px; border-top: 1px solid var(--pc-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .modal-list {
+      max-height: 180px; overflow-y: auto; border: 1px solid var(--pc-border);
+      border-radius: 7px; padding: 8px 10px; background: var(--pc-surface-alt);
+      display: flex; flex-direction: column; gap: 5px; font-size: 12px;
+    }
+    .alert-box {
+      padding: 9px 11px; border-radius: 7px; font-size: 12px; line-height: 1.5;
+    }
+    .alert-box.danger { background: var(--pc-red-soft); border: 1px solid var(--pc-red-border); color: var(--pc-text); }
+    .alert-box.warn { background: var(--pc-amber-soft); border: 1px solid var(--pc-amber-border); color: var(--pc-text); }
+
+    /* Audit Matrix */
+    .audit-panel {
+      border: 1px solid var(--pc-border); border-radius: 10px; background: var(--pc-surface);
+      padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .audit-panel h3 { margin: 0; font-size: 15px; }
+    .audit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .audit-item {
+      padding: 11px 13px; border-radius: 8px; border: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .audit-item-title { font-weight: 600; color: var(--pc-text); display: flex; align-items: center; gap: 6px; }
+    .sev-p0 { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--pc-red-soft); color: var(--pc-red); }
+    .sev-p1 { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--pc-amber-soft); color: var(--pc-amber); }
+    .audit-item p { margin: 0; color: var(--pc-text-secondary); }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 90;
+      padding: 9px 14px; border-radius: 8px; background: var(--pc-surface);
+      border: 1px solid var(--pc-primary-border); color: var(--pc-text);
+      font-size: 12.5px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+      opacity: 0; transform: translateY(8px); pointer-events: none; transition: all 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 960px) {
+      .workspace { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .audit-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="review-header">
+    <div class="review-title-group">
+      <span class="review-badge">全站操作逻辑重整 v2</span>
+      <span class="review-title">零跨组打扰 · 批量删除/批量信任 · 精准弹窗 · 选区自动净化</span>
+    </div>
+    <div class="review-controls">
+      <div class="pc-seg" role="group" aria-label="快捷验证场景">
+        <button type="button" class="pc-seg-btn" id="p-clean" aria-pressed="true" onclick="applyPreset('clean')">
+          1. 正常分组（零打扰）
+        </button>
+        <button type="button" class="pc-seg-btn" id="p-att-batch" aria-pressed="false" onclick="applyPreset('att-batch')">
+          2. 待确认指纹多选（可批量删/信任）
+        </button>
+        <button type="button" class="pc-seg-btn" id="p-devices" aria-pressed="false" onclick="applyPreset('devices')">
+          3. 设备列表页（同逻辑）
+        </button>
+        <button type="button" class="pc-seg-btn" id="p-all" aria-pressed="false" onclick="applyPreset('all')">
+          4. 全部设备
+        </button>
+        <button type="button" class="pc-seg-btn" id="p-add" aria-pressed="false" onclick="openAddDeviceModal()">
+          5. 添加设备弹窗（修复下拉）
+        </button>
+      </div>
+      <button type="button" class="btn btn-sm" onclick="toggleTheme()" id="theme-btn">切换浅色</button>
+    </div>
+  </div>
+
+  <div class="page-container">
+    <div class="app-frame">
+      <header class="topbar">
+        <div class="topbar-left"><span class="brand">Printer Console</span></div>
+        <div class="topbar-right">
+          <button type="button" class="btn btn-sm" onclick="showToast('打开局域网发现抽屉')">
+            <span class="dot dot-green"></span>
+            <span>局域网发现</span>
+            <span class="mono" style="opacity:0.8">3</span>
+          </button>
+          <button type="button" class="btn btn-md btn-primary" onclick="openAddDeviceModal()">+ 添加设备</button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="sidebar">
+          <nav class="nav-list">
+            <button type="button" class="nav-item" id="nav-overview" onclick="setNav('overview')">设备总览</button>
+            <button type="button" class="nav-item" id="nav-devices" onclick="setNav('devices')">设备与日志</button>
+            <button type="button" class="nav-item" onclick="showToast('操作审计')">操作审计</button>
+            <button type="button" class="nav-item" onclick="showToast('系统与 AI 设置')">系统与 AI 设置</button>
+          </nav>
+
+          <div>
+            <div class="group-title">设备分组（主作用域）</div>
+            <div class="group-list" id="sidebar-groups"></div>
+          </div>
+
+          <div class="sidebar-footer">
+            <div class="telemetry-box">
+              <div style="display:flex;justify-content:space-between;color:var(--pc-text-secondary);font-weight:500">
+                <span>ZeroConf</span><span class="mono" style="color:var(--pc-green)">LIVE</span>
+              </div>
+              <div>已感知 25 · 待添加 3</div>
+            </div>
+            <button type="button" class="btn btn-xs btn-ghost" style="justify-content:flex-start" onclick="toggleTheme()">
+              <span id="sidebar-theme-label">浅色主题</span>
+            </button>
+          </div>
+        </aside>
+
+        <main class="main-pane">
+          <div class="toolbar" id="main-toolbar"></div>
+          <div id="batch-bar-slot"></div>
+          <div id="action-strip-slot"></div>
+          <div id="content-slot"></div>
+        </main>
+      </div>
+    </div>
+
+    <!-- Full 11-Point Audit Table -->
+    <section class="audit-panel">
+      <h3>全站操作逻辑深度体检（共发现 11 处不合理设计与 Bug，本次一并修复）</h3>
+      <div class="audit-grid">
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p0">P0</span> 11. 添加/编辑设备弹窗：假下拉框 + 歪图标 + 按钮样式被污染</div>
+          <p><strong>现状</strong>：<code>DeviceFormModal.vue</code> 用原生 <code>&lt;input list&gt;</code> + <code>&lt;datalist&gt;</code>，点下拉三角打不开下拉菜单且图标竖直偏移 7px 歪掉；下面还重复塞了一排胶囊 chip；更严重的是 scoped 里裸写 <code>button { background: transparent }</code> 把底栏 Naive UI 蓝底主按钮 <code>+ 添加设备</code> 覆盖成了黑底空心框。<br><strong>修复</strong>：分组改用 Naive UI <code>&lt;NSelect filterable tag&gt;</code>（点击正常展开下拉列表，也可直接输入新建分组，默认继承当前侧栏分组）；AI 权限改用 <code>&lt;NSelect&gt;</code>；图标绝对居中对齐；移除裸 <code>button</code> 样式污染，恢复正常 <code>NButton</code> 蓝底主按钮。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p0">P0</span> 1. 正常分组里跨组提醒造成噪音</div>
+          <p><strong>现状</strong>：切到「常用机器」后，主区上方仍弹虚线横幅提示其他分组有 10 台待处理。<br><strong>修复</strong>：彻底删除跨分组提醒横幅。主工作区只反映当前分组；其他分组的异常只在侧栏分组角标安静展示。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p0">P0</span> 2. 多选后不能批量删除（含待确认指纹）</div>
+          <p><strong>现状</strong>：<code>DeviceBatchBar</code> 与 <code>DeviceDeleteModal</code> 均无批量删除；待处理列表勾了 10 台只能逐个点「更多 → 删除」。<br><strong>修复</strong>：全站批量栏新增<strong>「删除设备 (N)」</strong>，支持批量删除确认弹窗（列明目标清单）并并发清理；同时修复删除设备后 <code>hostKeyQueue</code> 残留幽灵记录的 Bug。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p0">P0</span> 3. 批量勾选「待信任设备」缺少场景操作</div>
+          <p><strong>现状</strong>：在「待处理 / 首次待信任」勾选多台后，批量栏仍只给升级固件/重连，无法一键信任。<br><strong>修复</strong>：当已选设备含「首次待信任」项时，批量栏动态出现<strong>「批量信任指纹 (N)」</strong>（安全底线：高危「指纹变更」项自动跳过，仍强制逐台人工核实）。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p0">P0</span> 4. 切换分组/筛选后，旧勾选态“幽灵残留”</div>
+          <p><strong>现状</strong>：在 A 组勾了 3 台，切到 B 组或改搜索后，<code>selectedDeviceIds</code> 不清空，屏幕一台没勾却挂着「已选 3 台」，极易误删/误移动看不见的机器。<br><strong>修复</strong>：筛选结果变更时自动过滤掉不可见设备 ID，保证批量操作<strong>永远只作用于当前可见列表里已勾选的设备</strong>。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p0">P0</span> 5. 点指定卡片「确认指纹」却弹出队头另一台</div>
+          <p><strong>现状</strong>：<code>enqueueHostKeyPrompt</code> 把新项 push 到队尾，且 <code>hostKeyPrompt</code> 总是优先取 <code>hostKeyMismatches[0]</code>，导致点第 5 台却弹出第 1 台。<br><strong>修复</strong>：用户主动点击某台设备的「确认指纹」时精准锁定打开该台；且弹窗内新增<strong>「删除此设备」</strong>按钮，遇到废弃/误加机器当场清掉，不必关窗回头找。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p1">P1</span> 6. 批量重连/断开弹窗多余的“3 选 1 作用域”</div>
+          <p><strong>现状</strong>：从批量栏点「断开预览/重连在线」，明明已勾了 3 台，弹窗还要再选「本页 / 全部筛选 / 已选设备」，容易手滑断开全量。<br><strong>修复</strong>：彻底移除多余的 3 选 1 单选框，批量栏操作直接锁定作用于「已选的 N 台设备」，仅展示确认预览。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p1">P1</span> 7. 卡片选中无高亮 + 阻塞态双蓝主按钮打架</div>
+          <p><strong>现状</strong>：勾选卡片只有小复选框；离线/待信任卡片右上角仍高亮蓝底「控制」，与中间「确认指纹」打架。<br><strong>修复</strong>：选中卡片增加清晰蓝框高亮；阻塞态卡片右上角「控制」降级弱化，把主按钮焦点留给中间的修复动作。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p1">P1</span> 8. 列表页（设备与日志）与总览页逻辑割裂</div>
+          <p><strong>现状</strong>：列表页用局部 <code>checkedRowKeys</code>，仍堆砌重复 Filter Chips，且待信任/缺 VNC 设备行内无直接修复入口（点「控制」直接失败）。<br><strong>修复</strong>：列表页统一复用同一作用域模型（分组锚点、去冗余 chips）和同一套增强批量栏（含批量删/批量信任）；待信任/缺 VNC 行首操作直接变为「确认指纹 / 安装服务」。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p1">P1</span> 9. 批量栏按钮缺乏安全分组</div>
+          <p><strong>现状</strong>：常规操作和危险操作（断开/删除）排成一串，容易误点。<br><strong>修复</strong>：批量栏内常规操作（信任指纹 / 升级 / 重连 / 分组 / 重命名）与危险操作（断开预览 / 删除设备）用分隔线明确隔离，危险按钮靠后且带二次确认。</p>
+        </div>
+        <div class="audit-item">
+          <div class="audit-item-title"><span class="sev-p1">P1</span> 10. 清理遗留死代码与文案残余</div>
+          <p><strong>现状</strong>：<code>PrinterCard.vue</code> 残留未使用的手写 <code>.hdr-pill</code>；<code>ControlView.vue</code> 仍有「本窗画面流」旧文案。<br><strong>修复</strong>：一并清理旧 CSS 并统一全站文案为「实时画面」。</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Batch Delete Confirm Modal -->
+  <div class="modal-backdrop" id="delete-modal" onclick="if(event.target===this) closeModal('delete-modal')">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="del-modal-title">确认批量删除设备</span>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="closeModal('delete-modal')">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert-box danger" id="del-modal-desc"></div>
+        <div class="modal-list" id="del-modal-list"></div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:12px;color:var(--pc-muted)">历史审计日志仍会保留</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn btn-md" onclick="closeModal('delete-modal')">取消</button>
+          <button type="button" class="btn btn-md btn-danger" onclick="confirmDeleteModal()">确认删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Device Modal Preview (Fixed Group NSelect + Aligned Icons + Clean NButton) -->
+  <div class="modal-backdrop" id="add-modal" onclick="if(event.target===this) closeModal('add-modal')">
+    <div class="modal-card" style="width:540px">
+      <div class="modal-head">
+        <span>添加设备（修复后）</span>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="closeModal('add-modal')">×</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;flex-direction:column;gap:5px">
+          <label style="font-size:12px;color:var(--pc-muted)">设备名称（留空默认使用 IP 地址）</label>
+          <input class="search-input" style="width:100%;height:34px;padding:0 10px" placeholder="留空默认使用 IP，如：192.168.1.100" />
+        </div>
+        <div style="display:flex;flex-direction:column;gap:5px;position:relative">
+          <label style="font-size:12px;color:var(--pc-muted)">分组（标准下拉选择，也支持直接输入新分组名）</label>
+          <div style="position:relative">
+            <input id="add-group-input" class="search-input" style="width:100%;height:34px;padding:0 32px 0 10px;cursor:pointer" readonly onclick="toggleGroupMenu()" value="常用机器" />
+            <span style="position:absolute;right:10px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--pc-muted);display:inline-flex">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </span>
+            <div id="add-group-menu" style="display:none;position:absolute;left:0;right:0;top:38px;z-index:10;background:var(--pc-surface);border:1px solid var(--pc-border-strong);border-radius:8px;padding:4px;box-shadow:0 10px 28px rgba(0,0,0,0.45)">
+              <div style="padding:4px 6px"><input id="add-group-custom" class="search-input" style="width:100%;height:28px" placeholder="输入新分组名并回车..." onkeydown="if(event.key==='Enter'){pickAddGroup(this.value);this.value=''}" /></div>
+              <div id="add-group-opts"></div>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:5px">
+          <label style="font-size:12px;color:var(--pc-muted)">IP 地址或主机名 <span style="color:var(--pc-red)">*</span></label>
+          <input class="search-input" style="width:100%;height:34px;padding:0 10px" placeholder="192.168.1.100 或 printer.local" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:12px;color:var(--pc-muted)">默认自动继承当前侧栏分组</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn btn-md" onclick="closeModal('add-modal')">取消</button>
+          <button type="button" class="btn btn-md btn-primary" onclick="closeModal('add-modal'); showToast('已添加设备到分组：' + document.getElementById('add-group-input').value)">+ 添加设备</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- HostKey Confirm Modal (Targeted + Delete Escape Hatch!) -->
+  <div class="modal-backdrop" id="hk-modal" onclick="if(event.target===this) closeModal('hk-modal')">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="hk-modal-title">确认 SSH 主机指纹</span>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="closeModal('hk-modal')">×</button>
+      </div>
+      <div class="modal-body" id="hk-modal-body"></div>
+      <div class="modal-foot">
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn btn-sm btn-danger-soft" onclick="deleteFromHostKeyModal()">删除此设备</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="hk-skip-btn" onclick="skipHostKeyModal()">跳过看下一台</button>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn btn-md" onclick="closeModal('hk-modal')">暂不处理</button>
+          <button type="button" class="btn btn-md btn-primary" id="hk-trust-btn" onclick="trustFromHostKeyModal()">信任并继续</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const INITIAL_DEVICES = [
+      { id: 'd1', name: 'P1S-主力机-01', ip: '192.168.10.11', group: '常用机器', state: 'live', fw: 'v1.4.2' },
+      { id: 'd2', name: 'P1S-主力机-02', ip: '192.168.10.12', group: '常用机器', state: 'live', fw: 'v1.4.2' },
+      { id: 'd3', name: 'A线-01', ip: '192.168.10.21', group: '产线 A', state: 'live', fw: 'v1.4.2' },
+      { id: 'd4', name: 'A线-02', ip: '192.168.10.22', group: '产线 A', state: 'live', fw: 'v1.4.2' },
+      { id: 'd5', name: 'A线-03', ip: '192.168.10.23', group: '产线 A', state: 'live', fw: 'v1.4.1' },
+      { id: 'd6', name: 'A线-07', ip: '192.168.10.27', group: '产线 A', state: 'attention', attType: 'security', fw: 'v1.4.0' },
+      { id: 'd7', name: 'A线-08', ip: '192.168.10.28', group: '产线 A', state: 'attention', attType: 'untrusted', fw: 'v1.4.0' },
+      { id: 'd8', name: 'A线-09', ip: '192.168.10.29', group: '产线 A', state: 'attention', attType: 'untrusted', fw: 'v1.4.0' },
+      { id: 'd9', name: 'A线-10', ip: '192.168.10.30', group: '产线 A', state: 'attention', attType: 'untrusted', fw: 'v1.4.0' },
+      { id: 'd10', name: 'A线-11', ip: '192.168.10.31', group: '产线 A', state: 'attention', attType: 'untrusted', fw: 'v1.4.0' },
+      { id: 'd11', name: '测试机-01', ip: '192.168.20.11', group: '测试间', state: 'idle', fw: 'v1.5.0-rc1' },
+      { id: 'd12', name: '测试机-04', ip: '192.168.20.14', group: '测试间', state: 'attention', attType: 'untrusted', fw: 'v1.4.2' },
+      { id: 'd13', name: '测试机-05', ip: '192.168.20.15', group: '测试间', state: 'attention', attType: 'vnc_missing', fw: 'v1.4.2' },
+      { id: 'd14', name: '测试机-08', ip: '192.168.20.18', group: '测试间', state: 'offline', fw: 'v1.3.9' },
+    ];
+
+    let devices = INITIAL_DEVICES.map(d => ({ ...d }));
+    const state = {
+      nav: 'overview', // 'overview' | 'devices'
+      group: '常用机器',
+      status: 'all',
+      attCategory: 'all',
+      search: '',
+      cols: 3,
+      selected: new Set(),
+      pendingDeleteIds: [],
+      hkModalDeviceId: null,
+      hkQueueMode: false,
+    };
+
+    function getScoped(g = state.group) {
+      return g === 'ALL' ? devices : devices.filter(d => d.group === g);
+    }
+
+    function statsOf(list) {
+      const s = { total: list.length, live: 0, attention: 0, security: 0, untrusted: 0, vnc_missing: 0, offline: 0 };
+      for (const d of list) {
+        if (d.state === 'live') s.live++;
+        else if (d.state === 'offline') s.offline++;
+        else if (d.state === 'attention') {
+          s.attention++;
+          if (d.attType) s[d.attType]++;
+        }
+      }
+      return s;
+    }
+
+    function getFiltered() {
+      const q = state.search.trim().toLowerCase();
+      return getScoped().filter(d => {
+        if (state.status === 'live' && d.state !== 'live') return false;
+        if (state.status === 'offline' && d.state !== 'offline') return false;
+        if (state.status === 'attention') {
+          if (d.state !== 'attention') return false;
+          if (state.attCategory !== 'all' && d.attType !== state.attCategory) return false;
+        }
+        if (q && !d.name.toLowerCase().includes(q) && !d.ip.includes(q)) return false;
+        return true;
+      });
+    }
+
+    // Rule #4: Auto-prune hidden selections whenever filter/group/devices change!
+    function pruneSelection() {
+      const visibleIds = new Set(getFiltered().map(d => d.id));
+      for (const id of Array.from(state.selected)) {
+        if (!visibleIds.has(id)) state.selected.delete(id);
+      }
+    }
+
+    function render() {
+      pruneSelection();
+      const scoped = getScoped();
+      const scStats = statsOf(scoped);
+      const glStats = statsOf(devices);
+      const filtered = getFiltered();
+
+      // Nav active
+      document.getElementById('nav-overview').classList.toggle('active', state.nav === 'overview');
+      document.getElementById('nav-devices').classList.toggle('active', state.nav === 'devices');
+
+      // Sidebar Groups (Quiet badges only in sidebar!)
+      const groups = Array.from(new Set(devices.map(d => d.group)));
+      if (state.group !== 'ALL' && !groups.includes(state.group)) state.group = 'ALL';
+      let sb = `
+        <button type="button" class="group-item ${state.group === 'ALL' ? 'active' : ''}" onclick="setGroup('ALL')">
+          <span>全部设备</span>
+          <span class="group-item-meta">
+            ${glStats.attention > 0 ? `<span class="mini-warn ${glStats.security > 0 ? 'critical' : ''}">${glStats.attention}</span>` : ''}
+            <span class="mono">${devices.length}</span>
+          </span>
+        </button>
+      `;
+      for (const g of groups) {
+        const gs = statsOf(getScoped(g));
+        sb += `
+          <button type="button" class="group-item ${state.group === g ? 'active' : ''}" onclick="setGroup('${g}')">
+            <span>${g}</span>
+            <span class="group-item-meta">
+              ${gs.attention > 0 ? `<span class="mini-warn ${gs.security > 0 ? 'critical' : ''}">${gs.attention}</span>` : ''}
+              <span class="mono">${gs.total}</span>
+            </span>
+          </button>
+        `;
+      }
+      document.getElementById('sidebar-groups').innerHTML = sb;
+
+      // Toolbar
+      const scopeChip = state.group !== 'ALL'
+        ? `<span class="scope-chip"><span>分组: ${state.group}</span><button type="button" class="scope-chip-x" onclick="setGroup('ALL')" title="回到全部设备">×</button></span>`
+        : '';
+      const attDot = scStats.security > 0 ? 'dot-red' : 'dot-amber';
+      const narrowed = state.status !== 'all' || state.search.trim() !== '';
+      const hintText = narrowed
+        ? `显示 ${filtered.length} / ${scStats.total} 台`
+        : state.group !== 'ALL' ? `共 ${scStats.total} 台` : '';
+
+      const pageIds = filtered.map(d => d.id);
+      const allSel = pageIds.length > 0 && pageIds.every(id => state.selected.has(id));
+      const someSel = state.selected.size > 0 && !allSel;
+      const chkMark = allSel
+        ? '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 6.5 4.8 9 10 3"/></svg>'
+        : someSel
+          ? '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2.5 6h7"/></svg>'
+          : '';
+
+      document.getElementById('main-toolbar').innerHTML = `
+        <div class="toolbar-left">
+          ${scopeChip}
+          <nav class="pc-seg" aria-label="状态筛选">
+            <button type="button" class="pc-seg-btn" aria-pressed="${state.status === 'all'}" onclick="setStatus('all')">
+              <span>全部</span><span class="mono">${scStats.total}</span>
+            </button>
+            <button type="button" class="pc-seg-btn ${scStats.live === 0 ? 'zero' : ''}" aria-pressed="${state.status === 'live'}" onclick="setStatus('live')">
+              <span class="dot dot-green"></span><span>实时画面</span><span class="mono">${scStats.live}</span>
+            </button>
+            <button type="button" class="pc-seg-btn ${scStats.attention === 0 ? 'zero' : ''}" aria-pressed="${state.status === 'attention'}" onclick="setStatus('attention')">
+              <span class="dot ${attDot}"></span><span>待处理</span><span class="mono">${scStats.attention}</span>
+            </button>
+            <button type="button" class="pc-seg-btn ${scStats.offline === 0 ? 'zero' : ''}" aria-pressed="${state.status === 'offline'}" onclick="setStatus('offline')">
+              <span class="dot dot-offline"></span><span>离线</span><span class="mono">${scStats.offline}</span>
+            </button>
+          </nav>
+          <div class="search-box">
+            <input class="search-input" type="text" value="${state.search}" placeholder="搜索名称 / IP..." oninput="onSearch(this.value)" />
+            ${state.search ? `<button type="button" class="search-clear" onclick="onSearch('')">×</button>` : ''}
+          </div>
+          ${hintText ? `<span class="result-hint mono">${hintText}</span>` : ''}
+          ${narrowed ? `<button type="button" class="btn btn-xs btn-ghost-primary" onclick="resetFilters()">重置筛选</button>` : ''}
+        </div>
+        <div class="toolbar-right">
+          ${state.nav === 'overview' ? `
+            <button type="button" class="select-toggle-btn ${allSel || someSel ? 'active' : ''}" ${pageIds.length === 0 ? 'disabled' : ''} onclick="toggleSelectPage()">
+              <span class="chk-box">${chkMark}</span>
+              <span>${allSel ? '取消全选' : someSel ? `已选 ${state.selected.size} 台` : '全选本页'}</span>
+            </button>
+            <span class="pc-sep"></span>
+            <div class="pc-seg">
+              <button type="button" class="pc-seg-btn" aria-pressed="${state.cols === 2}" onclick="setCols(2)">2列</button>
+              <button type="button" class="pc-seg-btn" aria-pressed="${state.cols === 3}" onclick="setCols(3)">3列</button>
+              <button type="button" class="pc-seg-btn" aria-pressed="${state.cols === 4}" onclick="setCols(4)">4列</button>
+            </div>
+            <button type="button" class="btn btn-sm" onclick="showToast('切换全屏')">全屏</button>
+          ` : `
+            <button type="button" class="btn btn-sm" onclick="showToast('打开固件升级历史')">升级记录</button>
+          `}
+        </div>
+      `;
+
+      // Batch Bar (Context-aware + Batch Trust + Batch Delete!)
+      const batchSlot = document.getElementById('batch-bar-slot');
+      if (state.selected.size > 0) {
+        const selectedDevices = filtered.filter(d => state.selected.has(d.id));
+        const untrustedCount = selectedDevices.filter(d => d.state === 'attention' && d.attType === 'untrusted').length;
+        const mismatchCount = selectedDevices.filter(d => d.state === 'attention' && d.attType === 'security').length;
+        batchSlot.innerHTML = `
+          <div class="batch-bar">
+            <div class="batch-bar-left">
+              <span class="batch-count">已选 ${selectedDevices.length} 台</span>
+              ${untrustedCount > 0 ? `
+                <button type="button" class="btn btn-xs btn-warning-soft" onclick="batchTrustUntrusted()" title="${mismatchCount > 0 ? '高危指纹变更设备将自动跳过，需逐台核实' : '批量信任选中的首次连接设备指纹'}">
+                  批量信任指纹 (${untrustedCount})
+                </button>
+              ` : ''}
+              <button type="button" class="btn btn-xs btn-primary" onclick="showToast('为已选 ${selectedDevices.length} 台设备打开固件升级')">升级固件</button>
+              <button type="button" class="btn btn-xs" onclick="showToast('直接重连已选 ${selectedDevices.length} 台（不再弹 3 选 1 作用域）')">重连在线</button>
+              <button type="button" class="btn btn-xs" onclick="showToast('移动已选 ${selectedDevices.length} 台设备分组')">移动分组</button>
+              <button type="button" class="btn btn-xs" onclick="showToast('批量重命名已选 ${selectedDevices.length} 台')">批量重命名</button>
+              <span class="pc-sep" style="height:14px"></span>
+              <button type="button" class="btn btn-xs btn-danger-soft" onclick="showToast('直接断开已选 ${selectedDevices.length} 台预览流')">断开预览</button>
+              <button type="button" class="btn btn-xs btn-danger" onclick="openDeleteModal(Array.from(state.selected))">删除设备 (${selectedDevices.length})</button>
+            </div>
+            <div class="batch-bar-right">
+              <button type="button" class="btn btn-xs btn-ghost" onclick="clearSelection()">取消选择</button>
+            </div>
+          </div>
+        `;
+      } else {
+        batchSlot.innerHTML = '';
+      }
+
+      // Action Strip: STRICTLY current group only! ZERO cross-group nagging!
+      const stripSlot = document.getElementById('action-strip-slot');
+      const hostKeyCount = scStats.security + scStats.untrusted;
+      if (state.status === 'attention' && scStats.attention > 0) {
+        stripSlot.innerHTML = `
+          <div class="action-strip ${scStats.security > 0 ? 'tone-critical' : 'tone-warning'}">
+            <div class="strip-left">
+              <span style="color:var(--pc-muted);font-weight:600">按原因细分</span>
+              <button type="button" class="btn btn-xs ${state.attCategory === 'all' ? 'btn-primary-soft' : 'btn-ghost'}" onclick="setAttCategory('all')">全部 ${scStats.attention}</button>
+              ${scStats.security > 0 ? `<button type="button" class="btn btn-xs ${state.attCategory === 'security' ? 'btn-danger-soft' : 'btn-ghost'}" onclick="setAttCategory('security')">指纹变更 ${scStats.security}</button>` : ''}
+              ${scStats.untrusted > 0 ? `<button type="button" class="btn btn-xs ${state.attCategory === 'untrusted' ? 'btn-warning-soft' : 'btn-ghost'}" onclick="setAttCategory('untrusted')">首次待信任 ${scStats.untrusted}</button>` : ''}
+              ${scStats.vnc_missing > 0 ? `<button type="button" class="btn btn-xs ${state.attCategory === 'vnc_missing' ? 'btn-warning-soft' : 'btn-ghost'}" onclick="setAttCategory('vnc_missing')">缺画面服务 ${scStats.vnc_missing}</button>` : ''}
+            </div>
+            <div class="strip-right">
+              ${hostKeyCount > 0 ? `<button type="button" class="btn btn-xs ${scStats.security > 0 ? 'btn-danger-soft' : 'btn-warning-soft'}" onclick="openHostKeyQueue()">逐台确认指纹 (${hostKeyCount})</button>` : ''}
+            </div>
+          </div>
+        `;
+      } else if (state.status !== 'attention' && hostKeyCount > 0) {
+        const parts = [];
+        if (scStats.security > 0) parts.push(`指纹变更 ${scStats.security}`);
+        if (scStats.untrusted > 0) parts.push(`首次待信任 ${scStats.untrusted}`);
+        stripSlot.innerHTML = `
+          <div class="action-strip ${scStats.security > 0 ? 'tone-critical' : 'tone-warning'}">
+            <div class="strip-left">
+              <span class="dot ${scStats.security > 0 ? 'dot-red' : 'dot-amber'}"></span>
+              <span><strong>${hostKeyCount}</strong> 台设备需要确认 SSH 指纹</span>
+              <span style="color:var(--pc-muted)">（${parts.join(' · ')}）</span>
+            </div>
+            <div class="strip-right">
+              <button type="button" class="btn btn-xs ${scStats.security > 0 ? 'btn-danger-soft' : 'btn-warning-soft'}" onclick="openHostKeyQueue()">逐台确认指纹 (${hostKeyCount})</button>
+            </div>
+          </div>
+        `;
+      } else {
+        // CLEAN! Zero banner when current group is healthy!
+        stripSlot.innerHTML = '';
+      }
+
+      // Main Content (Cards or Table)
+      const contentSlot = document.getElementById('content-slot');
+      if (state.nav === 'overview') {
+        if (filtered.length === 0) {
+          contentSlot.innerHTML = `<div style="padding:48px;text-align:center;color:var(--pc-muted);border:1px dashed var(--pc-border);border-radius:10px">当前筛选条件下无匹配设备</div>`;
+          return;
+        }
+        contentSlot.innerHTML = `<div class="device-grid cols-${state.cols}">${filtered.map(renderCard).join('')}</div>`;
+      } else {
+        contentSlot.innerHTML = renderTable(filtered);
+      }
+    }
+
+    function renderCard(d) {
+      const checked = state.selected.has(d.id);
+      const blocked = d.state === 'attention' || d.state === 'offline';
+      const pill = d.state === 'live'
+        ? '<span class="pc-status-pill green"><span class="dot dot-green"></span>实时画面</span>'
+        : d.state === 'offline'
+          ? '<span class="pc-status-pill"><span class="dot dot-offline"></span>离线</span>'
+          : d.attType === 'security'
+            ? '<span class="pc-status-pill red"><span class="dot dot-red"></span>指纹变更</span>'
+            : d.attType === 'untrusted'
+              ? '<span class="pc-status-pill amber"><span class="dot dot-amber"></span>首次待信任</span>'
+              : d.attType === 'vnc_missing'
+                ? '<span class="pc-status-pill amber"><span class="dot dot-amber"></span>缺画面服务</span>'
+                : '<span class="pc-status-pill">已就绪</span>';
+
+      const body = d.state === 'live'
+        ? '<div class="card-screen-label" style="color:var(--pc-green)">● 实时预览画面 1280×720</div>'
+        : d.attType === 'security' || d.attType === 'untrusted'
+          ? `<div class="card-screen-label">${d.attType === 'security' ? '主机指纹与记录不一致' : '首次连接需确认 SSH 指纹'}</div>
+             <button type="button" class="btn btn-xs ${d.attType === 'security' ? 'btn-danger' : 'btn-primary'}" onclick="openHostKeyFor('${d.id}')">确认 SSH 指纹</button>`
+          : d.attType === 'vnc_missing'
+            ? `<div class="card-screen-label">未检测到画面服务 (x11vnc)</div><button type="button" class="btn btn-xs btn-primary" onclick="showToast('授权安装画面服务：${d.name}')">授权安装并连屏</button>`
+            : d.state === 'offline'
+              ? '<div class="card-screen-label">设备离线</div><button type="button" class="btn btn-xs" onclick="showToast(\'重试连接：\' + \'' + d.name + '\')">重试连接</button>'
+              : '<div class="card-screen-label">未开启预览</div><button type="button" class="btn btn-xs btn-primary" onclick="showToast(\'连接画面：\' + \'' + d.name + '\')">连接实体屏幕</button>';
+
+      return `
+        <div class="card ${checked ? 'selected' : ''}">
+          <div class="card-head">
+            <div class="card-head-left">
+              <input type="checkbox" class="card-check" ${checked ? 'checked' : ''} onchange="toggleOne('${d.id}', this.checked)" />
+              <div style="min-width:0">
+                <div class="card-name">${d.name}</div>
+                <div class="card-ip mono">${d.ip}</div>
+              </div>
+            </div>
+            <div class="card-head-right">
+              <button type="button" class="btn btn-xs ${blocked ? 'btn-ghost' : 'btn-primary-soft'}" ${blocked ? 'title="设备当前受阻，请先处理画面中的提示"' : ''} onclick="showToast('进入 ${d.name} 控制页')">控制</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="openDeleteModal(['${d.id}'])" title="删除设备">删除</button>
+            </div>
+          </div>
+          <div class="card-screen ${d.state === 'live' ? 'live' : ''}">${body}</div>
+          <div class="card-foot">${pill}<span class="mono">${d.group} · ${d.fw}</span></div>
+        </div>
+      `;
+    }
+
+    function renderTable(list) {
+      const allSel = list.length > 0 && list.every(d => state.selected.has(d.id));
+      return `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36px"><input type="checkbox" class="card-check" ${allSel ? 'checked' : ''} onchange="toggleSelectPage()" /></th>
+                <th>设备与地址</th>
+                <th>分组与状态</th>
+                <th>固件版本</th>
+                <th style="width:210px">操作（场景优先）</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map(d => {
+                const checked = state.selected.has(d.id);
+                const statusBadge = d.state === 'live'
+                  ? '<span class="pc-status-pill green">实时画面</span>'
+                  : d.state === 'offline'
+                    ? '<span class="pc-status-pill">离线</span>'
+                    : d.attType === 'security'
+                      ? '<span class="pc-status-pill red">指纹变更</span>'
+                      : d.attType === 'untrusted'
+                        ? '<span class="pc-status-pill amber">首次待信任</span>'
+                        : d.attType === 'vnc_missing'
+                          ? '<span class="pc-status-pill amber">缺画面服务</span>'
+                          : '<span class="pc-status-pill">已就绪</span>';
+                const primaryAction = (d.attType === 'security' || d.attType === 'untrusted')
+                  ? `<button type="button" class="btn btn-xs ${d.attType === 'security' ? 'btn-danger-soft' : 'btn-warning-soft'}" onclick="openHostKeyFor('${d.id}')">确认指纹</button>`
+                  : d.attType === 'vnc_missing'
+                    ? `<button type="button" class="btn btn-xs btn-warning-soft" onclick="showToast('安装画面服务：${d.name}')">安装服务</button>`
+                    : `<button type="button" class="btn btn-xs btn-primary-soft" onclick="showToast('进入控制：${d.name}')">控制</button>`;
+                return `
+                  <tr class="${checked ? 'selected-row' : ''}">
+                    <td><input type="checkbox" class="card-check" ${checked ? 'checked' : ''} onchange="toggleOne('${d.id}', this.checked)" /></td>
+                    <td><strong>${d.name}</strong><div class="mono" style="font-size:11.5px;color:var(--pc-muted)">${d.ip}</div></td>
+                    <td><span style="margin-right:6px;color:var(--pc-muted)">${d.group}</span>${statusBadge}</td>
+                    <td class="mono">${d.fw}</td>
+                    <td>
+                      <div style="display:flex;gap:6px">
+                        ${primaryAction}
+                        <button type="button" class="btn btn-xs btn-ghost" onclick="showToast('查看日志：${d.name}')">日志</button>
+                        <button type="button" class="btn btn-xs btn-ghost" style="color:var(--pc-red)" onclick="openDeleteModal(['${d.id}'])">删除</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    // Actions
+    function setNav(n) { state.nav = n; clearPresets(); render(); }
+    function setGroup(g) { state.group = g; state.attCategory = 'all'; clearPresets(); render(); }
+    function setStatus(s) { state.status = s; if (s !== 'attention') state.attCategory = 'all'; clearPresets(); render(); }
+    function setAttCategory(c) { state.attCategory = c; render(); }
+    function onSearch(v) { state.search = v; render(); }
+    function resetFilters() { state.status = 'all'; state.attCategory = 'all'; state.search = ''; render(); }
+    function setCols(c) { state.cols = c; render(); }
+    function toggleOne(id, checked) { checked ? state.selected.add(id) : state.selected.delete(id); render(); }
+    function toggleSelectPage() {
+      const ids = getFiltered().map(d => d.id);
+      const allSel = ids.length > 0 && ids.every(id => state.selected.has(id));
+      if (allSel) ids.forEach(id => state.selected.delete(id));
+      else ids.forEach(id => state.selected.add(id));
+      render();
+    }
+    function clearSelection() { state.selected.clear(); render(); }
+
+    function batchTrustUntrusted() {
+      const targets = devices.filter(d => state.selected.has(d.id) && d.state === 'attention' && d.attType === 'untrusted');
+      const skippedMismatch = devices.filter(d => state.selected.has(d.id) && d.state === 'attention' && d.attType === 'security').length;
+      targets.forEach(d => { d.state = 'live'; delete d.attType; });
+      state.selected.clear();
+      render();
+      showToast(`已批量信任 ${targets.length} 台首次连接设备${skippedMismatch > 0 ? `（跳过 ${skippedMismatch} 台高危指纹变更设备，请逐台核实）` : ''}`);
+    }
+
+    function openDeleteModal(ids) {
+      state.pendingDeleteIds = [...ids];
+      const targets = devices.filter(d => ids.includes(d.id));
+      document.getElementById('del-modal-title').textContent = targets.length > 1 ? `确认批量删除 ${targets.length} 台设备` : '确认删除设备';
+      document.getElementById('del-modal-desc').innerHTML = targets.length > 1
+        ? `即将永久移除以下 <strong>${targets.length}</strong> 台设备（会立即断开相关控制与画面连接，并同步清理待确认指纹队列）：`
+        : `确定删除设备 <strong>${targets[0]?.name}</strong>（${targets[0]?.ip}）吗？会立即断开连接并清理其待确认指纹。`;
+      document.getElementById('del-modal-list').innerHTML = targets
+        .map(d => `<div style="display:flex;justify-content:space-between"><strong>${d.name}</strong><span class="mono" style="color:var(--pc-muted)">${d.ip} · ${d.group}</span></div>`)
+        .join('');
+      document.getElementById('delete-modal').classList.add('open');
+    }
+
+    function confirmDeleteModal() {
+      const delSet = new Set(state.pendingDeleteIds);
+      const count = delSet.size;
+      devices = devices.filter(d => !delSet.has(d.id));
+      for (const id of delSet) state.selected.delete(id);
+      closeModal('delete-modal');
+      render();
+      showToast(`已删除 ${count} 台设备并同步清理指纹队列`);
+    }
+
+    function openHostKeyFor(id) {
+      state.hkModalDeviceId = id;
+      state.hkQueueMode = false;
+      renderHostKeyModal();
+    }
+
+    function openHostKeyQueue() {
+      const list = getScoped().filter(d => d.state === 'attention' && (d.attType === 'security' || d.attType === 'untrusted'));
+      if (list.length === 0) return;
+      list.sort((a, b) => (a.attType === 'security' ? 0 : 1) - (b.attType === 'security' ? 0 : 1));
+      state.hkModalDeviceId = list[0].id;
+      state.hkQueueMode = true;
+      renderHostKeyModal();
+    }
+
+    function renderHostKeyModal() {
+      const dev = devices.find(d => d.id === state.hkModalDeviceId);
+      if (!dev) { closeModal('hk-modal'); return; }
+      const isMismatch = dev.attType === 'security';
+      const remaining = getScoped().filter(d => d.state === 'attention' && (d.attType === 'security' || d.attType === 'untrusted'));
+      document.getElementById('hk-modal-title').textContent = isMismatch ? '高危警报：SSH 主机指纹发生变化' : '确认未知 SSH 主机指纹';
+      document.getElementById('hk-modal-body').innerHTML = `
+        <div class="alert-box ${isMismatch ? 'danger' : 'warn'}">
+          <strong>精准打开你选中的设备：${dev.name}</strong>（${dev.ip}）${state.hkQueueMode ? ` · 当前分组剩余 ${remaining.length} 台待确认` : ''}。
+          <br>${isMismatch ? '该设备返回的公钥指纹与历史记录不一致，请核实后再覆盖；若是废弃或误添加机器，可直接点左下角「删除此设备」。' : '首次连接该设备，确认指纹无误后即可信任；若是误导入设备，可直接点左下角「删除此设备」。'}
+        </div>
+        <div style="font-size:12px;color:var(--pc-muted)">SHA-256：<span class="mono" style="color:var(--pc-text)">SHA256:9xK2pL7vQ4mR8wT1yB3nF6hJ0dC5zA8eU2kW4sV9gX1</span></div>
+      `;
+      document.getElementById('hk-skip-btn').style.display = state.hkQueueMode && remaining.length > 1 ? 'inline-flex' : 'none';
+      const trustBtn = document.getElementById('hk-trust-btn');
+      trustBtn.className = 'btn btn-md ' + (isMismatch ? 'btn-danger' : 'btn-primary');
+      trustBtn.textContent = isMismatch ? '确认覆盖新指纹' : (state.hkQueueMode && remaining.length > 1 ? '信任并继续下一台' : '信任此指纹');
+      document.getElementById('hk-modal').classList.add('open');
+    }
+
+    function trustFromHostKeyModal() {
+      const dev = devices.find(d => d.id === state.hkModalDeviceId);
+      if (dev) { dev.state = 'live'; delete dev.attType; showToast(`已信任 ${dev.name} 指纹并连接画面`); }
+      if (state.hkQueueMode) openHostKeyQueue();
+      else closeModal('hk-modal');
+      render();
+    }
+
+    function skipHostKeyModal() {
+      const list = getScoped().filter(d => d.state === 'attention' && (d.attType === 'security' || d.attType === 'untrusted'));
+      const idx = list.findIndex(d => d.id === state.hkModalDeviceId);
+      if (list.length > 1) {
+        state.hkModalDeviceId = list[(idx + 1) % list.length].id;
+        renderHostKeyModal();
+      }
+    }
+
+    function deleteFromHostKeyModal() {
+      const id = state.hkModalDeviceId;
+      closeModal('hk-modal');
+      if (id) openDeleteModal([id]);
+    }
+
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+    function openAddDeviceModal() {
+      const defGroup = state.group !== 'ALL' ? state.group : '默认分组';
+      document.getElementById('add-group-input').value = defGroup;
+      document.getElementById('add-group-menu').style.display = 'none';
+      renderAddGroupMenu();
+      document.getElementById('add-modal').classList.add('open');
+    }
+    function renderAddGroupMenu() {
+      const cur = document.getElementById('add-group-input').value;
+      const groups = Array.from(new Set(['默认分组', ...devices.map(d => d.group)]));
+      document.getElementById('add-group-opts').innerHTML = groups.map(g => `
+        <button type="button" class="btn btn-sm ${cur === g ? 'btn-primary-soft' : 'btn-ghost'}" style="width:100%;justify-content:space-between;margin-top:2px" onclick="pickAddGroup('${g}')">
+          <span>${g}</span>${cur === g ? '<span>✓</span>' : ''}
+        </button>
+      `).join('');
+    }
+    function toggleGroupMenu() {
+      const el = document.getElementById('add-group-menu');
+      el.style.display = el.style.display === 'none' ? 'block' : 'none';
+      if (el.style.display === 'block') renderAddGroupMenu();
+    }
+    function pickAddGroup(name) {
+      const trimmed = (name || '').trim();
+      if (!trimmed) return;
+      document.getElementById('add-group-input').value = trimmed;
+      document.getElementById('add-group-menu').style.display = 'none';
+    }
+
+    function clearPresets() {
+      ['p-clean', 'p-att-batch', 'p-devices', 'p-all'].forEach(id => {
+        document.getElementById(id).setAttribute('aria-pressed', 'false');
+      });
+    }
+
+    function applyPreset(name) {
+      devices = INITIAL_DEVICES.map(d => ({ ...d }));
+      clearPresets();
+      document.getElementById('p-' + name).setAttribute('aria-pressed', 'true');
+      state.search = '';
+      state.attCategory = 'all';
+      state.selected.clear();
+      if (name === 'clean') {
+        state.nav = 'overview'; state.group = '常用机器'; state.status = 'all';
+      } else if (name === 'att-batch') {
+        state.nav = 'overview'; state.group = '产线 A'; state.status = 'attention';
+        ['d6', 'd7', 'd8', 'd9'].forEach(id => state.selected.add(id));
+      } else if (name === 'devices') {
+        state.nav = 'devices'; state.group = 'ALL'; state.status = 'attention';
+      } else if (name === 'all') {
+        state.nav = 'overview'; state.group = 'ALL'; state.status = 'all';
+      }
+      render();
+    }
+
+    function toggleTheme() {
+      const html = document.documentElement;
+      const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      html.setAttribute('data-theme', next);
+      document.getElementById('theme-btn').textContent = next === 'dark' ? '切换浅色' : '切换深色';
+      document.getElementById('sidebar-theme-label').textContent = next === 'dark' ? '浅色主题' : '深色主题';
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    applyPreset('clean');
+  </script>
+</body>
+</html>

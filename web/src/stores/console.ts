@@ -48,6 +48,7 @@ export const useConsoleStore = defineStore('console', () => {
   const settingsReturnNav = ref<NavSection | null>(null)
   const settingsDirty = ref(false)
   const deleteConfirmTarget = ref<DeviceView | null>(null)
+  const deleteConfirmTargets = ref<DeviceView[]>([])
   const sidebarCollapsed = ref(false)
   const theme = ref<'dark' | 'light'>((localStorage.getItem('pc-theme') as 'dark' | 'light') || 'dark')
   const gridCols = ref<1 | 2 | 3 | 4>((Number(localStorage.getItem('pc-grid-cols')) as 1 | 2 | 3 | 4) || 2)
@@ -82,10 +83,18 @@ export const useConsoleStore = defineStore('console', () => {
   // Shared modal states for HostKey confirmation and VNC install consent.
   const hostKeyQueue = ref<Array<{ deviceId: string; deviceName: string; challenge: HostKeyChallenge }>>([])
   const hostKeyMismatches = ref<Array<{ deviceId: string; deviceName: string; challenge: HostKeyChallenge }>>([])
+  const pinnedHostKeyDeviceId = ref<string | null>(null)
   const hostKeyModalVisible = ref(false)
-  const hostKeyPrompt = computed(
-    () => (hostKeyModalVisible.value ? hostKeyMismatches.value[0] ?? hostKeyQueue.value[0] ?? null : null),
-  )
+  const hostKeyPrompt = computed(() => {
+    if (!hostKeyModalVisible.value) return null
+    if (pinnedHostKeyDeviceId.value) {
+      const pinned =
+        hostKeyMismatches.value.find((x) => x.deviceId === pinnedHostKeyDeviceId.value) ??
+        hostKeyQueue.value.find((x) => x.deviceId === pinnedHostKeyDeviceId.value)
+      if (pinned) return pinned
+    }
+    return hostKeyMismatches.value[0] ?? hostKeyQueue.value[0] ?? null
+  })
   const vncInstallPrompt = ref<{ deviceId: string; deviceName: string } | null>(null)
   const defaultCredentials = ref<DefaultCredentialsConfig | null>(null)
   const latestScanTask = ref<ScanTask | null>(null)
@@ -252,12 +261,26 @@ export const useConsoleStore = defineStore('console', () => {
   }
 
   const groups = computed(() => {
-    const counts = new Map<string, number>()
+    const map = new Map<string, { count: number; attentionCount: number; hasCritical: boolean }>()
     for (const v of devices.value) {
       const g = v.device.group_name || '默认分组'
-      counts.set(g, (counts.get(g) || 0) + 1)
+      const cur = map.get(g) || { count: 0, attentionCount: 0, hasCritical: false }
+      cur.count++
+      const cls = classifyAttention(v)
+      if (cls) {
+        cur.attentionCount++
+        if (cls.category === 'security' || cls.category === 'auth_failed') {
+          cur.hasCritical = true
+        }
+      }
+      map.set(g, cur)
     }
-    return Array.from(counts.entries()).map(([name, count]) => ({ name, count }))
+    return Array.from(map.entries()).map(([name, meta]) => ({
+      name,
+      count: meta.count,
+      attentionCount: meta.attentionCount,
+      hasCritical: meta.hasCritical,
+    }))
   })
 
   function classifyAttention(v: DeviceView): { category: Exclude<AttentionCategory, 'all'>; priority: number } | null {
@@ -325,6 +348,41 @@ export const useConsoleStore = defineStore('console', () => {
     return list
   })
 
+  // Auto-prune selections that are no longer visible in the active filtered list
+  // so batch actions never mutate/delete hidden devices from another group or filter.
+  watch(filteredDevices, (list) => {
+    if (selectedDeviceIds.value.length === 0) return
+    const visibleIds = new Set(list.map((v) => v.device.id))
+    const pruned = selectedDeviceIds.value.filter((id) => visibleIds.has(id))
+    if (pruned.length !== selectedDeviceIds.value.length) {
+      selectedDeviceIds.value = pruned
+    }
+  })
+
+  function computeAttentionBreakdown(list: DeviceView[]) {
+    const counts = {
+      total: 0,
+      security: 0,
+      untrusted: 0,
+      vnc_missing: 0,
+      auth_failed: 0,
+      other: 0,
+      installing: 0,
+    }
+    for (const v of list) {
+      if (v.status.summary_status === 'VNC_INSTALLING') {
+        counts.installing++
+        continue
+      }
+      const cls = classifyAttention(v)
+      if (cls) {
+        counts.total++
+        counts[cls.category]++
+      }
+    }
+    return counts
+  }
+
   const liveFrameCount = computed(() =>
     devices.value.filter((v) => localStreamStates.value[v.device.id] === 'live_frame').length,
   )
@@ -340,29 +398,7 @@ export const useConsoleStore = defineStore('console', () => {
     ).length,
   )
 
-  const attentionBreakdown = computed(() => {
-    const counts = {
-      total: 0,
-      security: 0,
-      untrusted: 0,
-      vnc_missing: 0,
-      auth_failed: 0,
-      other: 0,
-      installing: 0,
-    }
-    for (const v of devices.value) {
-      if (v.status.summary_status === 'VNC_INSTALLING') {
-        counts.installing++
-        continue
-      }
-      const cls = classifyAttention(v)
-      if (cls) {
-        counts.total++
-        counts[cls.category]++
-      }
-    }
-    return counts
-  })
+  const attentionBreakdown = computed(() => computeAttentionBreakdown(devices.value))
 
   const attentionCount = computed(() => attentionBreakdown.value.total)
 
@@ -373,6 +409,46 @@ export const useConsoleStore = defineStore('console', () => {
   const offlineCount = computed(() =>
     devices.value.filter((v) => v.status.reachability === 'OFFLINE' || v.status.summary_status === 'OFFLINE').length,
   )
+
+  // Scoped metrics strictly aligned with the active sidebar group (groupDevices)
+  const scopedDeviceIdSet = computed(() => new Set(groupDevices.value.map((v) => v.device.id)))
+
+  const scopedLiveFrameCount = computed(() =>
+    groupDevices.value.filter((v) => localStreamStates.value[v.device.id] === 'live_frame').length,
+  )
+
+  const scopedVncReadyCount = computed(() =>
+    groupDevices.value.filter(
+      (v) =>
+        v.status.vnc_state === 'VNC_READY' ||
+        v.status.summary_status === 'VNC_READY' ||
+        v.status.stream_state === 'STREAMING',
+    ).length,
+  )
+
+  const scopedAttentionBreakdown = computed(() => computeAttentionBreakdown(groupDevices.value))
+
+  const scopedAttentionCount = computed(() => scopedAttentionBreakdown.value.total)
+
+  const scopedOnlineCount = computed(() =>
+    groupDevices.value.filter((v) => v.status.reachability === 'ONLINE').length,
+  )
+
+  const scopedOfflineCount = computed(() =>
+    groupDevices.value.filter((v) => v.status.reachability === 'OFFLINE' || v.status.summary_status === 'OFFLINE').length,
+  )
+
+  const scopedHostKeyCount = computed(() => {
+    const ids = scopedDeviceIdSet.value
+    let count = 0
+    for (const item of hostKeyMismatches.value) {
+      if (ids.has(item.deviceId)) count++
+    }
+    for (const item of hostKeyQueue.value) {
+      if (ids.has(item.deviceId)) count++
+    }
+    return count
+  })
 
   const duplicateNameSet = computed(() => {
     const counts = new Map<string, number>()
@@ -694,6 +770,8 @@ export const useConsoleStore = defineStore('console', () => {
           applyStatus(msg.payload as DeviceStatus)
         } else if (msg.type === 'device.deleted' && msg.device_id) {
           devices.value = devices.value.filter((d) => d.device.id !== msg.device_id)
+          selectedDeviceIds.value = selectedDeviceIds.value.filter((id) => id !== msg.device_id)
+          resolveHostKeyPrompt(msg.device_id)
           delete desiredStreams.value[msg.device_id]
           delete heldLeases.value[msg.device_id]
           if (activeControlDeviceId.value === msg.device_id) {
@@ -847,6 +925,22 @@ export const useConsoleStore = defineStore('console', () => {
     return { targetGroup, succeeded, failed }
   }
 
+  function openDeleteConfirm(targets: DeviceView[]) {
+    if (targets.length === 0) return
+    if (targets.length === 1) {
+      deleteConfirmTarget.value = targets[0]
+      deleteConfirmTargets.value = []
+    } else {
+      deleteConfirmTarget.value = null
+      deleteConfirmTargets.value = [...targets]
+    }
+  }
+
+  function clearDeleteConfirm() {
+    deleteConfirmTarget.value = null
+    deleteConfirmTargets.value = []
+  }
+
   async function deleteDevice(id: string) {
     delete desiredStreams.value[id]
     delete localStreamStates.value[id]
@@ -862,6 +956,7 @@ export const useConsoleStore = defineStore('console', () => {
     await api.deleteDevice(id)
     devices.value = devices.value.filter((v) => v.device.id !== id)
     selectedDeviceIds.value = selectedDeviceIds.value.filter((x) => x !== id)
+    resolveHostKeyPrompt(id)
     if (activeControlDeviceId.value === id) {
       await closeDeviceControl()
     }
@@ -870,9 +965,71 @@ export const useConsoleStore = defineStore('console', () => {
     }
   }
 
+  async function deleteDevices(ids: string[]) {
+    const uniqueIds = Array.from(new Set(ids))
+    let succeeded = 0
+    const failed: Array<{ id: string; name: string; error: string }> = []
+    await runWithConcurrency(uniqueIds, 4, async (id) => {
+      const dev = devices.value.find((v) => v.device.id === id)?.device
+      try {
+        await deleteDevice(id)
+        succeeded++
+      } catch (err: any) {
+        failed.push({
+          id,
+          name: dev?.name || id,
+          error: err?.message || '删除设备失败',
+        })
+      }
+    })
+    return { succeeded, failed }
+  }
+
+  async function batchTrustHostKeys(ids: string[]) {
+    const uniqueIds = Array.from(new Set(ids))
+    let succeeded = 0
+    let skippedMismatch = 0
+    const failed: Array<{ id: string; name: string; error: string }> = []
+    const untrustedTargets: Array<{ id: string; name: string; challenge: HostKeyChallenge }> = []
+
+    for (const id of uniqueIds) {
+      const view = devices.value.find((v) => v.device.id === id)
+      const ch = view?.status.host_key_challenge
+      if (!view || !ch) continue
+      if (ch.mismatch) {
+        skippedMismatch++
+        continue
+      }
+      untrustedTargets.push({ id, name: view.device.name, challenge: ch })
+    }
+
+    await runWithConcurrency(untrustedTargets, 4, async (item) => {
+      try {
+        await api.trustHostKey({
+          host_port: item.challenge.host_port,
+          key_type: item.challenge.key_type,
+          fingerprint_sha256: item.challenge.fingerprint_sha256,
+          public_key_base64: item.challenge.public_key_base64,
+        })
+        resolveHostKeyPrompt(item.id)
+        succeeded++
+        await connectStream(item.id).catch(() => {})
+      } catch (err: any) {
+        failed.push({
+          id: item.id,
+          name: item.name,
+          error: err?.message || '保存主机指纹失败',
+        })
+      }
+    })
+
+    return { succeeded, skippedMismatch, failed }
+  }
+
   function enqueueHostKeyPrompt(
     item: { deviceId: string; deviceName: string; challenge: HostKeyChallenge },
     openModal = true,
+    pin = false,
   ) {
     const targetList = item.challenge.mismatch ? hostKeyMismatches : hostKeyQueue
     const otherList = item.challenge.mismatch ? hostKeyQueue : hostKeyMismatches
@@ -881,18 +1038,19 @@ export const useConsoleStore = defineStore('console', () => {
     const existingIdx = targetList.value.findIndex((x) => x.deviceId === item.deviceId)
     if (existingIdx >= 0) {
       targetList.value[existingIdx] = item
-      if (openModal && existingIdx > 0) {
+      if ((openModal || pin) && existingIdx > 0) {
         const [moved] = targetList.value.splice(existingIdx, 1)
         targetList.value.unshift(moved)
       }
-    } else if (openModal && targetList.value.length === 0) {
-      targetList.value.push(item)
-    } else if (openModal) {
-      targetList.value.push(item)
+    } else if (pin) {
+      targetList.value.unshift(item)
     } else {
       targetList.value.push(item)
     }
 
+    if (pin) {
+      pinnedHostKeyDeviceId.value = item.deviceId
+    }
     if (openModal) {
       hostKeyModalVisible.value = true
     }
@@ -901,6 +1059,9 @@ export const useConsoleStore = defineStore('console', () => {
   function resolveHostKeyPrompt(deviceId: string) {
     hostKeyQueue.value = hostKeyQueue.value.filter((x) => x.deviceId !== deviceId)
     hostKeyMismatches.value = hostKeyMismatches.value.filter((x) => x.deviceId !== deviceId)
+    if (pinnedHostKeyDeviceId.value === deviceId) {
+      pinnedHostKeyDeviceId.value = null
+    }
     if (hostKeyQueue.value.length === 0 && hostKeyMismatches.value.length === 0) {
       hostKeyModalVisible.value = false
     }
@@ -909,6 +1070,7 @@ export const useConsoleStore = defineStore('console', () => {
   function skipCurrentHostKeyPrompt() {
     const cur = hostKeyPrompt.value
     if (!cur) return
+    pinnedHostKeyDeviceId.value = null
     if (cur.challenge.mismatch) {
       if (hostKeyMismatches.value.length > 1) {
         const first = hostKeyMismatches.value.shift()
@@ -927,10 +1089,25 @@ export const useConsoleStore = defineStore('console', () => {
   }
 
   function closeHostKeyModal() {
+    pinnedHostKeyDeviceId.value = null
     hostKeyModalVisible.value = false
   }
 
-  function openHostKeyQueue() {
+  function openHostKeyQueue(preferredDeviceIds?: Set<string>) {
+    pinnedHostKeyDeviceId.value = null
+    if (preferredDeviceIds && preferredDeviceIds.size > 0) {
+      const prioritize = <T extends { deviceId: string }>(list: T[]): T[] => {
+        const matched: T[] = []
+        const rest: T[] = []
+        for (const item of list) {
+          if (preferredDeviceIds.has(item.deviceId)) matched.push(item)
+          else rest.push(item)
+        }
+        return [...matched, ...rest]
+      }
+      hostKeyMismatches.value = prioritize(hostKeyMismatches.value)
+      hostKeyQueue.value = prioritize(hostKeyQueue.value)
+    }
     if (hostKeyMismatches.value.length > 0 || hostKeyQueue.value.length > 0) {
       hostKeyModalVisible.value = true
     }
@@ -1311,6 +1488,9 @@ export const useConsoleStore = defineStore('console', () => {
     settingsReturnNav,
     settingsDirty,
     deleteConfirmTarget,
+    deleteConfirmTargets,
+    openDeleteConfirm,
+    clearDeleteConfirm,
     openSettings,
     returnFromSettings,
     sidebarCollapsed,
@@ -1373,6 +1553,14 @@ export const useConsoleStore = defineStore('console', () => {
     attentionBreakdown,
     onlineCount,
     offlineCount,
+    scopedDeviceIdSet,
+    scopedLiveFrameCount,
+    scopedVncReadyCount,
+    scopedAttentionBreakdown,
+    scopedAttentionCount,
+    scopedOnlineCount,
+    scopedOfflineCount,
+    scopedHostKeyCount,
     duplicateNameSet,
     unmanagedDiscovered,
     unmanagedConflictCount,
@@ -1401,6 +1589,8 @@ export const useConsoleStore = defineStore('console', () => {
     moveDeviceToGroup,
     batchMoveDevicesToGroup,
     deleteDevice,
+    deleteDevices,
+    batchTrustHostKeys,
     testDevice,
     connectStream,
     disconnectStream,

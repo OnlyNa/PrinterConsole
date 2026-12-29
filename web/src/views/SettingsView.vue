@@ -629,17 +629,19 @@ function showSection(tab: Exclude<SettingsTab, 'all'>): boolean {
     <!-- Category Switch Bar -->
     <div class="settings-nav-bar">
       <div class="seg-tabs">
-        <button
+        <NButton
           v-for="t in tabs"
           :key="t.key"
-          class="seg-tab"
-          :class="{ active: activeTab === t.key }"
+          size="tiny"
+          :type="activeTab === t.key ? 'primary' : undefined"
+          :secondary="activeTab === t.key"
+          :quaternary="activeTab !== t.key"
           @click="selectSettingsTab(t.key)"
         >
-          {{ t.label }}
+          <span>{{ t.label }}</span>
           <span v-if="t.key === 'known_hosts' && knownHosts.length" class="seg-count">{{ knownHosts.length }}</span>
           <span v-if="t.key === 'updates' && store.hasAvailableUpdate" class="seg-dot" aria-hidden="true" />
-        </button>
+        </NButton>
       </div>
       <NButton
         v-if="store.settingsReturnNav && store.settingsReturnNav !== 'settings'"

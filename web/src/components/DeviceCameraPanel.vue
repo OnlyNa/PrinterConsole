@@ -9,7 +9,7 @@ let globalMediaStop: (() => void) | null = null
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NSelect, useMessage } from 'naive-ui'
+import { NButton, NSelect, useMessage } from 'naive-ui'
 import { api, cameraSnapshotUrl, cameraStreamUrl, downloadFileWithProgress } from '../api/client'
 import { startMjpegStream } from '../utils/mjpegStream'
 import type { DeviceCamera, DeviceCamerasState, DeviceView } from '../types'
@@ -527,13 +527,13 @@ onBeforeUnmount(() => {
       <div class="camera-head-left">
         <span class="camera-dot" :class="statusBadge.cls" />
         <div v-if="showModeTabs" class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
-          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'gcode')">
+          <NButton size="tiny" quaternary role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'gcode')">
             G-code
-          </button>
-          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'terminal')">
+          </NButton>
+          <NButton size="tiny" quaternary role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'terminal')">
             SSH 终端
-          </button>
-          <button type="button" role="tab" aria-selected="true" class="pane-tab active">摄像头</button>
+          </NButton>
+          <NButton size="tiny" type="primary" secondary role="tab" aria-selected="true" class="pane-tab active">摄像头</NButton>
         </div>
         <span v-else class="panel-head-title">机内摄像头</span>
         <span
@@ -545,20 +545,20 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="camera-head-actions">
-        <button
+        <NButton
           v-if="activeCamera?.has_snapshot"
-          type="button"
-          class="pc-btn pc-btn-xs pc-btn-ghost"
+          size="tiny"
+          quaternary
           title="保存当前摄像头抓拍照片"
           :disabled="downloadingSnapshot"
           @click="handleSaveSnapshot"
         >
           保存照片
-        </button>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="刷新摄像头" @click="loadCameras(true)">
+        </NButton>
+        <NButton size="tiny" quaternary title="刷新摄像头" @click="loadCameras(true)">
           刷新
-        </button>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</button>
+        </NButton>
+        <NButton size="tiny" quaternary class="pc-icon-btn" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</NButton>
       </div>
     </div>
 
@@ -578,28 +578,38 @@ onBeforeUnmount(() => {
 
       <div class="camera-controls-right">
         <div class="pc-seg" role="group" aria-label="画面模式">
-          <button
-            type="button"
-            class="pc-seg-btn mode-seg-btn"
+          <NButton
+            size="tiny"
+            :type="viewMode === 'stream' ? 'primary' : undefined"
+            :secondary="viewMode === 'stream'"
+            :quaternary="viewMode !== 'stream'"
             :aria-pressed="viewMode === 'stream'"
             :disabled="!activeCamera.has_stream"
             @click="switchViewMode('stream')"
           >
             实时流
-          </button>
-          <button
-            type="button"
-            class="pc-seg-btn mode-seg-btn"
+          </NButton>
+          <NButton
+            size="tiny"
+            :type="viewMode === 'snapshot' ? 'primary' : undefined"
+            :secondary="viewMode === 'snapshot'"
+            :quaternary="viewMode !== 'snapshot'"
             :aria-pressed="viewMode === 'snapshot'"
             :disabled="!activeCamera.has_snapshot"
             @click="switchViewMode('snapshot')"
           >
             定时抓拍
-          </button>
+          </NButton>
         </div>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" :aria-pressed="paused" @click="togglePaused">
+        <NButton
+          size="tiny"
+          :type="paused ? 'primary' : undefined"
+          secondary
+          :aria-pressed="paused"
+          @click="togglePaused"
+        >
           {{ paused ? '继续' : '暂停' }}
-        </button>
+        </NButton>
       </div>
     </div>
 
@@ -618,12 +628,12 @@ onBeforeUnmount(() => {
         <span class="camera-empty-sub">
           请在打印机 Moonraker 中配置摄像头，或确认 `/webcam/` 服务已启动
         </span>
-        <button type="button" class="camera-retry-btn" @click="loadCameras(true)">重新探测</button>
+        <NButton size="small" secondary @click="loadCameras(true)">重新探测</NButton>
       </div>
 
       <div v-else-if="paused" class="camera-empty">
         <span class="camera-empty-title">摄像头预览已暂停</span>
-        <button type="button" class="camera-retry-btn" @click="togglePaused">恢复画面</button>
+        <NButton size="small" type="primary" secondary @click="togglePaused">恢复画面</NButton>
       </div>
 
       <template v-else>
@@ -647,15 +657,15 @@ onBeforeUnmount(() => {
           <span class="camera-empty-title">摄像头画面加载失败</span>
           <span class="camera-empty-sub">{{ imgErrorText }}</span>
           <div class="camera-empty-actions">
-            <button type="button" class="camera-retry-btn" @click="reconnectMedia">重试连接</button>
-            <button
+            <NButton size="small" secondary @click="reconnectMedia">重试连接</NButton>
+            <NButton
               v-if="viewMode === 'stream' && activeCamera.has_snapshot"
-              type="button"
-              class="camera-retry-btn"
+              size="small"
+              secondary
               @click="switchViewMode('snapshot')"
             >
               切换抓拍模式
-            </button>
+            </NButton>
           </div>
         </div>
       </template>

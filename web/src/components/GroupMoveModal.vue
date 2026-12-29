@@ -13,6 +13,7 @@ const emit = defineEmits<{
   (e: 'moved', groupName: string): void
 }>()
 
+const RESERVED_AUTO_GROUP = '自动发现'
 const store = useConsoleStore()
 const message = useMessage()
 const targetGroup = ref('')
@@ -30,6 +31,7 @@ const modalTitle = computed(() =>
 const existingGroups = computed(() => {
   const names = new Map<string, number>()
   for (const g of store.groups) {
+    if (g.name === RESERVED_AUTO_GROUP) continue
     names.set(g.name, g.count)
   }
   if (!names.has('默认分组')) {
@@ -58,6 +60,10 @@ function selectExistingGroup(name: string) {
 
 async function handleConfirm() {
   if (props.deviceIds.length === 0 || moving.value) return
+  if (normalizedTarget.value === RESERVED_AUTO_GROUP) {
+    message.warning(`「${RESERVED_AUTO_GROUP}」为局域网自动发现专用分组，不能手动移入`)
+    return
+  }
   moving.value = true
   try {
     const res = await store.batchMoveDevicesToGroup(props.deviceIds, normalizedTarget.value)
@@ -116,17 +122,17 @@ async function handleConfirm() {
       <div class="group-chips-section">
         <div class="group-chips-label">已有分组</div>
         <div class="group-chips">
-          <button
+          <NButton
             v-for="g in existingGroups"
             :key="g.name"
-            type="button"
-            class="group-chip"
-            :class="{ active: normalizedTarget === g.name && targetGroup.trim() !== '' }"
+            size="tiny"
+            :type="normalizedTarget === g.name && targetGroup.trim() !== '' ? 'primary' : undefined"
+            secondary
             @click="selectExistingGroup(g.name)"
           >
             <span>{{ g.name }}</span>
             <span class="mono chip-cnt">{{ g.count }}</span>
-          </button>
+          </NButton>
         </div>
       </div>
     </div>
@@ -176,31 +182,6 @@ async function handleConfirm() {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-}
-.group-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--pc-border);
-  background: var(--pc-surface-alt);
-  color: var(--pc-text-secondary);
-  font-size: var(--pc-fs-meta);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-.group-chip:hover {
-  border-color: var(--pc-border-strong);
-  color: var(--pc-text);
-  background: var(--pc-hover);
-}
-.group-chip.active {
-  border-color: var(--pc-blue);
-  background: color-mix(in srgb, var(--pc-blue) 12%, var(--pc-surface));
-  color: var(--pc-blue);
-  font-weight: 600;
 }
 .chip-cnt {
   opacity: 0.75;

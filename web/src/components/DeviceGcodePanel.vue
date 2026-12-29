@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NButton, NCheckbox, NInput, NModal, NRadioButton, NRadioGroup, NSelect, NSpace, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NInput, NModal, NRadioButton, NRadioGroup, NSelect, NSpace, NSwitch, useMessage, type InputInst } from 'naive-ui'
 import { ApiError, api } from '../api/client'
 import { BUILTIN_GCODE_QUICK_ACTIONS, STANDARD_GCODES, assessPrintingRisk } from '../data/standardGcodes'
 import {
@@ -80,7 +80,7 @@ const draftBeforeHistory = ref('')
 
 const followScroll = ref(true)
 const outputRef = ref<HTMLElement | null>(null)
-const inputRef = ref<HTMLTextAreaElement | null>(null)
+const inputRef = ref<InputInst | null>(null)
 
 // Autocomplete state
 const autocompleteDismissed = ref(false)
@@ -745,11 +745,7 @@ async function deleteEditingPreset() {
 }
 
 function autoResizeTextarea() {
-  const el = inputRef.value
-  if (!el) return
-  el.style.height = 'auto'
-  const nextHeight = Math.min(96, Math.max(28, el.scrollHeight + el.offsetHeight - el.clientHeight))
-  el.style.height = `${nextHeight}px`
+  // Handled natively by Naive UI <NInput type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" />
 }
 
 function handleInput() {
@@ -852,13 +848,13 @@ onBeforeUnmount(() => {
       <div class="gcode-head-left">
         <span class="gcode-dot" :class="klippyBadge.cls" />
         <div v-if="showModeTabs" class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
-          <button type="button" role="tab" aria-selected="true" class="pane-tab active">G-code</button>
-          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'terminal')">
+          <NButton size="tiny" type="primary" secondary role="tab" aria-selected="true" class="pane-tab active">G-code</NButton>
+          <NButton size="tiny" quaternary role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'terminal')">
             SSH 终端
-          </button>
-          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'camera')">
+          </NButton>
+          <NButton size="tiny" quaternary role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'camera')">
             摄像头
-          </button>
+          </NButton>
         </div>
         <span v-else class="panel-head-title">G-code 控制台</span>
         <span
@@ -870,18 +866,20 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="gcode-head-actions">
-        <button
-          type="button"
-          class="pc-btn pc-btn-xs pc-btn-ghost"
+        <NButton
+          size="tiny"
+          :type="filterConfig.enabled && hiddenLineCount > 0 ? 'primary' : undefined"
+          :secondary="filterConfig.enabled && hiddenLineCount > 0"
+          :quaternary="!(filterConfig.enabled && hiddenLineCount > 0)"
           :aria-pressed="filterConfig.enabled && hiddenLineCount > 0"
           title="配置控制台刷屏输出过滤规则"
           @click="showFilterModal = true"
         >
           {{ hiddenLineCount > 0 ? `过滤 (-${hiddenLineCount})` : '过滤' }}
-        </button>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="刷新状态与记录" @click="loadConsole(false)">刷新</button>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="清空当前视图 (Ctrl+L)" @click="clearConsoleView">清屏</button>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</button>
+        </NButton>
+        <NButton size="tiny" quaternary title="刷新状态与记录" @click="loadConsole(false)">刷新</NButton>
+        <NButton size="tiny" quaternary title="清空当前视图 (Ctrl+L)" @click="clearConsoleView">清屏</NButton>
+        <NButton size="tiny" quaternary class="pc-icon-btn" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</NButton>
       </div>
     </div>
 
@@ -895,14 +893,15 @@ onBeforeUnmount(() => {
 
     <div v-if="consoleState && (!consoleState.reachable || consoleState.auth_required || consoleState.error)" class="gcode-banner err">
       <span class="truncate">{{ consoleState.error || 'Moonraker 连接异常' }}</span>
-      <button type="button" class="gcode-retry-btn" @click="loadConsole(false)">重试</button>
+      <NButton size="tiny" type="error" secondary @click="loadConsole(false)">重试</NButton>
     </div>
 
     <div class="gcode-presets-bar">
-      <button
+      <NButton
         v-for="preset in presets"
         :key="preset.id"
-        type="button"
+        size="tiny"
+        secondary
         class="preset-chip saved"
         :title="`${preset.script}\n${preset.device_id ? '仅当前设备' : '全局常用'} · 左键执行 · Shift+左键填入`"
         @click="handleQuickActionClick(preset.script, $event)"
@@ -917,57 +916,63 @@ onBeforeUnmount(() => {
         >
           ✎
         </span>
-      </button>
+      </NButton>
 
-      <button
+      <NButton
         v-for="item in BUILTIN_GCODE_QUICK_ACTIONS"
         :key="item.label"
-        type="button"
+        size="tiny"
+        secondary
         class="preset-chip"
         :title="`${item.hint}\n左键执行 · Shift+左键填入`"
         @click="handleQuickActionClick(item.script, $event)"
       >
         {{ item.label }}
-      </button>
+      </NButton>
 
-      <button
-        type="button"
-        class="pc-btn pc-btn-xs pc-btn-secondary"
+      <NButton
+        size="tiny"
+        :type="showMacroPanel ? 'primary' : undefined"
+        secondary
         :aria-pressed="showMacroPanel"
         title="展开或收起 Klipper 宏与全部指令面板"
         @click="showMacroPanel = !showMacroPanel"
       >
         宏与指令 ({{ publicMacroCount }}) {{ showMacroPanel ? '▴' : '▾' }}
-      </button>
-      <button
-        type="button"
-        class="pc-btn pc-btn-xs pc-btn-ghost"
+      </NButton>
+      <NButton
+        size="tiny"
+        quaternary
         title="将指令收藏为常用"
         @click="openCreatePresetModal(commandInput)"
       >
         + 收藏
-      </button>
+      </NButton>
     </div>
 
     <div v-if="showMacroPanel" class="gcode-macro-drawer">
       <div class="macro-drawer-head">
         <div class="pc-seg" role="group" aria-label="宏与指令分类">
-          <button
-            type="button"
-            class="pc-seg-btn macro-sub-tab"
+          <NButton
+            size="tiny"
+            :type="macroDrawerTab === 'macro' ? 'primary' : undefined"
+            :secondary="macroDrawerTab === 'macro'"
+            :quaternary="macroDrawerTab !== 'macro'"
             :aria-pressed="macroDrawerTab === 'macro'"
             @click="macroDrawerTab = 'macro'"
           >
             自定义宏 ({{ publicMacroCount }})
-          </button>
-          <button
-            type="button"
-            class="pc-seg-btn macro-sub-tab"
+          </NButton>
+          <NButton
+            size="tiny"
+            :type="macroDrawerTab === 'catalog' ? 'primary' : undefined"
+            :secondary="macroDrawerTab === 'catalog'"
+            :quaternary="macroDrawerTab !== 'catalog'"
             :aria-pressed="macroDrawerTab === 'catalog'"
             @click="macroDrawerTab = 'catalog'"
           >
             全部指令 ({{ mergedCatalog.length }})
-          </button>
+          </NButton>
         </div>
         <label v-if="macroDrawerTab === 'macro'" class="macro-internal-toggle">
           <NCheckbox v-model:checked="showInternalMacros" size="small" />
@@ -976,21 +981,22 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-if="macroDrawerTab === 'macro'">
-        <input
-          v-model="macroSearch"
-          type="text"
-          class="macro-search-input"
+        <NInput
+          v-model:value="macroSearch"
+          size="small"
+          clearable
           placeholder="筛选宏名称或说明..."
-          aria-label="筛选宏"
+          :input-props="{ 'aria-label': '筛选宏' }"
         />
         <div v-if="visibleMacros.length === 0" class="macro-drawer-empty">
           {{ macroCatalog.length === 0 ? '未检测到自定义 Klipper 宏' : '无匹配的宏' }}
         </div>
         <div v-else class="macro-grid">
-          <button
+          <NButton
             v-for="macro in visibleMacros"
             :key="macro.name"
-            type="button"
+            size="tiny"
+            secondary
             class="macro-btn"
             :class="{ internal: macro.internal, parameterized: (macro.params?.length ?? 0) > 0 }"
             :title="`${macro.name}${macro.description ? `\n${macro.description}` : ''}${macro.params?.length ? `\n参数: ${macro.params.map((p) => p.name).join(', ')}` : ''}\n左键执行 · Shift+左键填入 · 右键收藏`"
@@ -1001,17 +1007,17 @@ onBeforeUnmount(() => {
             <span v-if="macro.params && macro.params.length > 0" class="macro-param-badge">
               {{ macro.params.length }}参
             </span>
-          </button>
+          </NButton>
         </div>
       </template>
 
       <template v-else>
-        <input
-          v-model="catalogQuery"
-          type="text"
-          class="macro-search-input"
+        <NInput
+          v-model:value="catalogQuery"
+          size="small"
+          clearable
           placeholder="搜索固件指令、宏名或标准 G/M 码..."
-          aria-label="搜索指令"
+          :input-props="{ 'aria-label': '搜索指令' }"
         />
         <div class="catalog-inline-list">
           <div v-if="filteredCatalog.length === 0" class="macro-drawer-empty">未找到匹配的指令</div>
@@ -1021,8 +1027,8 @@ onBeforeUnmount(() => {
               <span class="catalog-inline-desc truncate">{{ item.description }}</span>
             </div>
             <div class="catalog-row-actions">
-              <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" @click="fillInput(item.name)">填入</button>
-              <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="requestSendScript(item.name)">执行</button>
+              <NButton size="tiny" quaternary @click="fillInput(item.name)">填入</NButton>
+              <NButton size="tiny" secondary @click="requestSendScript(item.name)">执行</NButton>
             </div>
           </div>
         </div>
@@ -1034,9 +1040,8 @@ onBeforeUnmount(() => {
         <template v-if="hiddenLineCount > 0">
           <div>当前共有 {{ hiddenLineCount }} 条输出被刷屏过滤规则隐藏。</div>
           <div class="gcode-empty-sub">
-            <button type="button" class="gcode-inline-link" @click="filterConfig.enabled = false">临时显示全部输出</button>
-            ·
-            <button type="button" class="gcode-inline-link" @click="showFilterModal = true">管理过滤规则</button>
+            <NButton size="tiny" quaternary type="primary" @click="filterConfig.enabled = false">临时显示全部输出</NButton>
+            <NButton size="tiny" quaternary type="primary" @click="showFilterModal = true">管理过滤规则</NButton>
           </div>
         </template>
         <template v-else>
@@ -1051,15 +1056,16 @@ onBeforeUnmount(() => {
         <span class="gcode-time">{{ formatTime(item.time) }}</span>
         <span v-if="item.kind === 'command'" class="gcode-sign">&gt;</span>
         <span class="gcode-msg">{{ item.text }}</span>
-        <button
+        <NButton
           v-if="item.kind === 'command'"
-          type="button"
+          size="tiny"
+          quaternary
           class="row-fav-btn"
           title="收藏为常用指令"
           @click="openCreatePresetModal(item.text)"
         >
           ★
-        </button>
+        </NButton>
       </div>
 
       <div v-if="executing" class="gcode-row meta">
@@ -1068,23 +1074,27 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <button
+    <NButton
       v-if="!followScroll && filteredDisplayLines.length > 0"
-      type="button"
+      size="tiny"
+      type="primary"
+      secondary
       class="scroll-bottom-pill"
       @click="followScroll = true; scrollToBottom(true)"
     >
       回到底部 ↓
-    </button>
+    </NButton>
 
     <div class="gcode-input-wrap">
       <div v-if="autocompleteCandidates.length > 0" class="autocomplete-menu" role="listbox">
-        <button
+        <NButton
           v-for="(cand, idx) in autocompleteCandidates"
           :key="cand.key"
-          type="button"
+          size="tiny"
+          :type="idx === autocompleteIndex ? 'primary' : undefined"
+          :secondary="idx === autocompleteIndex"
+          :quaternary="idx !== autocompleteIndex"
           class="autocomplete-item"
-          :class="{ active: idx === autocompleteIndex }"
           @mousedown.prevent="applyAutocomplete(cand)"
         >
           <span class="ac-name mono">{{ cand.label }}</span>
@@ -1092,31 +1102,34 @@ onBeforeUnmount(() => {
             {{ cand.source === 'preset' ? '常用' : cand.source === 'macro' ? '宏' : cand.source === 'firmware' ? '固件' : '标准' }}
           </span>
           <span class="ac-desc truncate">{{ cand.description }}</span>
-        </button>
+        </NButton>
       </div>
 
       <div class="gcode-input-bar">
         <span class="gcode-prompt mono">G&gt;</span>
-        <textarea
+        <NInput
           ref="inputRef"
-          v-model="commandInput"
-          rows="1"
+          v-model:value="commandInput"
+          type="textarea"
+          size="small"
+          :autosize="{ minRows: 1, maxRows: 4 }"
           class="gcode-input mono"
           placeholder="输入 G-code，Enter 发送"
           title="Enter 发送，Shift+Enter 换行，Tab 补全"
-          autocomplete="off"
-          spellcheck="false"
-          @input="handleInput"
+          :input-props="{ class: 'gcode-input', autocomplete: 'off', spellcheck: false }"
+          @update:value="handleInput"
           @keydown="handleInputKeydown"
         />
-        <button
-          type="button"
-          class="pc-btn pc-btn-sm pc-btn-primary gcode-send-btn"
+        <NButton
+          size="small"
+          type="primary"
+          class="gcode-send-btn"
+          :loading="executing"
           :disabled="executing || !commandInput.trim()"
           @click="requestSendScript()"
         >
           {{ executing ? '发送中' : '发送' }}
-        </button>
+        </NButton>
       </div>
     </div>
 
@@ -1231,7 +1244,7 @@ onBeforeUnmount(() => {
             <NSwitch v-model:value="filterConfig.enabled" size="small" />
             <span>启用输出过滤（当前已隐藏 {{ hiddenLineCount }} 条，错误行始终保留）</span>
           </div>
-          <button type="button" class="gcode-icon-btn" @click="resetFilterRules">恢复默认</button>
+          <NButton size="tiny" quaternary @click="resetFilterRules">恢复默认</NButton>
         </div>
 
         <div class="filter-rule-list">
@@ -1246,15 +1259,16 @@ onBeforeUnmount(() => {
               </div>
               <div class="filter-rule-pattern mono truncate" :title="rule.pattern">{{ rule.pattern }}</div>
             </div>
-            <button
+            <NButton
               v-if="!rule.builtin"
-              type="button"
-              class="gcode-icon-btn"
+              size="tiny"
+              type="error"
+              quaternary
               title="删除此规则"
               @click="deleteCustomFilterRule(rule.id)"
             >
               删除
-            </button>
+            </NButton>
           </div>
         </div>
 
@@ -1271,7 +1285,7 @@ onBeforeUnmount(() => {
               placeholder="匹配关键词、前缀或正则表达式..."
               @keydown.enter.prevent="addCustomFilterRule"
             />
-            <button type="button" class="pc-btn pc-btn-sm pc-btn-primary" @click="addCustomFilterRule">添加</button>
+            <NButton size="small" type="primary" @click="addCustomFilterRule">添加</NButton>
           </div>
           <div v-if="newFilterError" class="filter-add-error">{{ newFilterError }}</div>
         </div>
@@ -1741,20 +1755,6 @@ onBeforeUnmount(() => {
 .gcode-input {
   flex: 1;
   min-width: 0;
-  min-height: 29px;
-  max-height: 96px;
-  resize: none;
-  padding: 5px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--pc-border);
-  background: var(--pc-bg);
-  color: var(--pc-text);
-  font-size: 12px;
-  line-height: 1.4;
-  outline: none;
-}
-.gcode-input:focus {
-  border-color: var(--pc-border-strong);
 }
 
 .gcode-send-btn {

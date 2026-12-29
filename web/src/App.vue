@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { darkTheme, type GlobalThemeOverrides, NButton, NConfigProvider, NMessageProvider, NModal, NSpace } from 'naive-ui'
+import { darkTheme, NButton, NConfigProvider, NMessageProvider, NModal, NSpace } from 'naive-ui'
 import logoUrl from './assets/logo.png'
 import { useConsoleStore, type NavSection, type SettingsTab } from './stores/console'
+import { createNaiveThemeOverrides } from './styles/naive-theme'
 import type { DefaultCredentialsConfig, Device } from './types'
 import ControlView from './views/ControlView.vue'
 import OverviewView from './views/OverviewView.vue'
@@ -70,95 +71,7 @@ watch(
 
 const naiveTheme = computed(() => (store.theme === 'dark' ? darkTheme : null))
 
-const themeOverrides = computed<GlobalThemeOverrides>(() =>
-  store.theme === 'dark'
-    ? {
-        common: {
-          bodyColor: '#090a0d',
-          cardColor: '#13161c',
-          modalColor: '#0e1015',
-          popoverColor: '#13161c',
-          tableColor: '#13161c',
-          inputColor: '#090a0d',
-          borderColor: 'rgba(255,255,255,0.10)',
-          primaryColor: '#3b82f6',
-          primaryColorHover: '#60a5fa',
-          primaryColorPressed: '#2563eb',
-          primaryColorSuppl: '#3b82f6',
-          infoColor: '#3b82f6',
-          successColor: '#34d399',
-          warningColor: '#f59e0b',
-          errorColor: '#f87171',
-        },
-        Button: {
-          textColorPrimary: '#ffffff',
-          textColorHoverPrimary: '#ffffff',
-          textColorPressedPrimary: '#ffffff',
-          textColorFocusPrimary: '#ffffff',
-          heightTiny: '24px',
-          heightSmall: '28px',
-          heightMedium: '34px',
-          borderRadiusTiny: '5px',
-          borderRadiusSmall: '6px',
-          borderRadiusMedium: '6px',
-          fontSizeTiny: '12px',
-          fontSizeSmall: '12px',
-          fontSizeMedium: '13px',
-        },
-        Switch: {
-          railColor: 'rgba(255, 255, 255, 0.16)',
-          railColorActive: '#10b981',
-          buttonColor: '#ffffff',
-          boxShadowFocus: '0 0 0 2px rgba(16, 185, 129, 0.28)',
-        },
-        Checkbox: {
-          colorChecked: '#3b82f6',
-          borderChecked: '1px solid #3b82f6',
-          checkMarkColor: '#ffffff',
-        },
-      }
-    : {
-        common: {
-          bodyColor: '#f6f7f9',
-          cardColor: '#ffffff',
-          modalColor: '#ffffff',
-          primaryColor: '#2563eb',
-          primaryColorHover: '#1d4ed8',
-          primaryColorPressed: '#1e40af',
-          primaryColorSuppl: '#2563eb',
-          infoColor: '#2563eb',
-          successColor: '#10b981',
-          warningColor: '#d97706',
-          errorColor: '#dc2626',
-        },
-        Button: {
-          textColorPrimary: '#ffffff',
-          textColorHoverPrimary: '#ffffff',
-          textColorPressedPrimary: '#ffffff',
-          textColorFocusPrimary: '#ffffff',
-          heightTiny: '24px',
-          heightSmall: '28px',
-          heightMedium: '34px',
-          borderRadiusTiny: '5px',
-          borderRadiusSmall: '6px',
-          borderRadiusMedium: '6px',
-          fontSizeTiny: '12px',
-          fontSizeSmall: '12px',
-          fontSizeMedium: '13px',
-        },
-        Switch: {
-          railColor: 'rgba(15, 23, 42, 0.18)',
-          railColorActive: '#10b981',
-          buttonColor: '#ffffff',
-          boxShadowFocus: '0 0 0 2px rgba(16, 185, 129, 0.24)',
-        },
-        Checkbox: {
-          colorChecked: '#2563eb',
-          borderChecked: '1px solid #2563eb',
-          checkMarkColor: '#ffffff',
-        },
-      },
-)
+const themeOverrides = computed(() => createNaiveThemeOverrides(store.theme))
 
 watch(
   () => store.theme,
@@ -273,9 +186,10 @@ function selectGroupFromSidebar(groupName: string) {
       <div class="app-shell">
         <header class="topbar">
           <div class="topbar-left">
-            <button
-              type="button"
-              class="icon-btn"
+            <NButton
+              size="small"
+              quaternary
+              class="pc-icon-btn"
               :title="store.sidebarCollapsed ? '展开导航' : '收起导航'"
               :aria-label="store.sidebarCollapsed ? '展开导航' : '收起导航'"
               :aria-expanded="!store.sidebarCollapsed"
@@ -285,7 +199,7 @@ function selectGroupFromSidebar(groupName: string) {
                 <rect x="3" y="3" width="18" height="18" rx="2" />
                 <path d="M9 3v18" />
               </svg>
-            </button>
+            </NButton>
 
             <div class="brand-wrap">
               <span class="brand-mark">
@@ -296,47 +210,49 @@ function selectGroupFromSidebar(groupName: string) {
           </div>
 
           <div class="topbar-right">
-            <button
+            <NButton
               v-if="store.hasAvailableUpdate"
-              type="button"
-              class="pc-btn pc-btn-sm pc-btn-secondary update-pill-btn"
+              size="small"
+              secondary
+              class="update-pill-btn"
               :title="`发现新版本 ${store.updateInfo?.latest}，点击查看更新详情`"
               @click="openUpdateSettings"
             >
               <span class="dot dot-info" />
               <span>新版本 {{ store.updateInfo?.latest }}</span>
-            </button>
+            </NButton>
 
-            <button
+            <NButton
               v-if="store.firmwareSummary"
-              type="button"
-              class="pc-btn pc-btn-sm pc-btn-secondary fw-pill-btn"
+              size="small"
+              secondary
+              class="fw-pill-btn"
               :class="`fw-tone-${store.firmwareSummary.tone}`"
               :title="store.firmwareSummary.detail"
               @click="store.openFirmwareHistory(store.firmwareSummary.taskId)"
             >
               <span class="dot" :class="`dot-${store.firmwareSummary.tone}`" />
               <span>{{ store.firmwareSummary.label }}</span>
-            </button>
+            </NButton>
 
             <!-- Single discovery entry point in entire UI -->
-            <button
-              type="button"
-              class="pc-btn pc-btn-sm pc-btn-secondary"
+            <NButton
+              size="small"
+              secondary
               :title="`待添加发现记录 ${store.unmanagedDiscovered.length} 条${store.unmanagedConflictCount > 0 ? `（含冲突 ${store.unmanagedConflictCount} 条）` : ''}`"
               @click="store.discoveryDrawerOpen = true"
             >
               <span class="dot" :class="store.unmanagedDiscovered.length > 0 ? 'dot-green' : 'dot-muted'" />
               <span>局域网发现</span>
               <span class="mono disc-count">{{ store.unmanagedDiscovered.length }}</span>
-            </button>
+            </NButton>
 
-            <button type="button" class="pc-btn pc-btn-md pc-btn-primary" aria-haspopup="dialog" @click="openAddDevice">
+            <NButton size="medium" type="primary" aria-haspopup="dialog" @click="openAddDevice">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
               </svg>
               <span>添加设备</span>
-            </button>
+            </NButton>
           </div>
         </header>
 
@@ -348,10 +264,13 @@ function selectGroupFromSidebar(groupName: string) {
           />
           <aside class="sidebar" :class="{ collapsed: store.sidebarCollapsed }">
             <nav class="nav-list">
-              <button
-                type="button"
+              <NButton
+                size="medium"
                 class="nav-item"
                 :class="{ active: !store.activeControlDeviceId && store.nav === 'overview' }"
+                :type="!store.activeControlDeviceId && store.nav === 'overview' ? 'primary' : undefined"
+                :secondary="!store.activeControlDeviceId && store.nav === 'overview'"
+                :quaternary="!(!store.activeControlDeviceId && store.nav === 'overview')"
                 :title="store.sidebarCollapsed ? '设备总览' : undefined"
                 :aria-label="store.sidebarCollapsed ? '设备总览' : undefined"
                 @click="selectNav('overview')"
@@ -363,12 +282,15 @@ function selectGroupFromSidebar(groupName: string) {
                   <rect x="14" y="14" width="7" height="7" rx="1" />
                 </svg>
                 <span v-if="!store.sidebarCollapsed">设备总览</span>
-              </button>
+              </NButton>
 
-              <button
-                type="button"
+              <NButton
+                size="medium"
                 class="nav-item"
                 :class="{ active: !store.activeControlDeviceId && store.nav === 'devices' }"
+                :type="!store.activeControlDeviceId && store.nav === 'devices' ? 'primary' : undefined"
+                :secondary="!store.activeControlDeviceId && store.nav === 'devices'"
+                :quaternary="!(!store.activeControlDeviceId && store.nav === 'devices')"
                 :title="store.sidebarCollapsed ? '设备与日志' : undefined"
                 :aria-label="store.sidebarCollapsed ? '设备与日志' : undefined"
                 @click="selectNav('devices')"
@@ -377,12 +299,15 @@ function selectGroupFromSidebar(groupName: string) {
                   <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
                 </svg>
                 <span v-if="!store.sidebarCollapsed">设备与日志</span>
-              </button>
+              </NButton>
 
-              <button
-                type="button"
+              <NButton
+                size="medium"
                 class="nav-item"
                 :class="{ active: !store.activeControlDeviceId && store.nav === 'audit' }"
+                :type="!store.activeControlDeviceId && store.nav === 'audit' ? 'primary' : undefined"
+                :secondary="!store.activeControlDeviceId && store.nav === 'audit'"
+                :quaternary="!(!store.activeControlDeviceId && store.nav === 'audit')"
                 :title="store.sidebarCollapsed ? '操作审计' : undefined"
                 :aria-label="store.sidebarCollapsed ? '操作审计' : undefined"
                 @click="selectNav('audit')"
@@ -392,12 +317,15 @@ function selectGroupFromSidebar(groupName: string) {
                   <path d="M14 2v6h6M16 13H8M16 17H8" />
                 </svg>
                 <span v-if="!store.sidebarCollapsed">操作审计</span>
-              </button>
+              </NButton>
 
-              <button
-                type="button"
+              <NButton
+                size="medium"
                 class="nav-item"
                 :class="{ active: !store.activeControlDeviceId && store.nav === 'settings' }"
+                :type="!store.activeControlDeviceId && store.nav === 'settings' ? 'primary' : undefined"
+                :secondary="!store.activeControlDeviceId && store.nav === 'settings'"
+                :quaternary="!(!store.activeControlDeviceId && store.nav === 'settings')"
                 :title="store.sidebarCollapsed ? (store.hasAvailableUpdate ? `系统与 AI 设置（新版本 ${store.updateInfo?.latest}）` : '系统与 AI 设置') : undefined"
                 :aria-label="store.sidebarCollapsed ? '系统与 AI 设置' : undefined"
                 @click="selectNav('settings')"
@@ -408,31 +336,61 @@ function selectGroupFromSidebar(groupName: string) {
                 </svg>
                 <span v-if="!store.sidebarCollapsed">系统与 AI 设置</span>
                 <span v-if="store.hasAvailableUpdate" class="nav-badge-dot" aria-hidden="true" />
-              </button>
+              </NButton>
             </nav>
 
             <div v-if="!store.sidebarCollapsed" class="group-section">
               <div class="group-title">设备分组</div>
-              <button
-                type="button"
+              <NButton
+                size="small"
                 class="group-item"
                 :class="{ active: store.selectedGroup === 'ALL' }"
+                :type="store.selectedGroup === 'ALL' ? 'primary' : undefined"
+                :secondary="store.selectedGroup === 'ALL'"
+                :quaternary="store.selectedGroup !== 'ALL'"
                 @click="selectGroupFromSidebar('ALL')"
               >
-                <span>全部设备</span>
-                <span class="mono">{{ store.devices.length }}</span>
-              </button>
-              <button
+                <span class="group-row-inner">
+                  <span>全部设备</span>
+                  <span class="group-meta">
+                    <span
+                      v-if="store.attentionCount > 0"
+                      class="group-warn-pill mono"
+                      :class="{ critical: store.attentionBreakdown.security > 0 || store.attentionBreakdown.auth_failed > 0 }"
+                      :title="`${store.attentionCount} 台待处理`"
+                    >
+                      {{ store.attentionCount }}
+                    </span>
+                    <span class="mono">{{ store.devices.length }}</span>
+                  </span>
+                </span>
+              </NButton>
+              <NButton
                 v-for="g in store.groups"
                 :key="g.name"
-                type="button"
+                size="small"
                 class="group-item"
                 :class="{ active: store.selectedGroup === g.name }"
+                :type="store.selectedGroup === g.name ? 'primary' : undefined"
+                :secondary="store.selectedGroup === g.name"
+                :quaternary="store.selectedGroup !== g.name"
                 @click="selectGroupFromSidebar(g.name)"
               >
-                <span class="truncate">{{ g.name }}</span>
-                <span class="mono">{{ g.count }}</span>
-              </button>
+                <span class="group-row-inner">
+                  <span class="truncate">{{ g.name }}</span>
+                  <span class="group-meta">
+                    <span
+                      v-if="g.attentionCount > 0"
+                      class="group-warn-pill mono"
+                      :class="{ critical: g.hasCritical }"
+                      :title="`${g.attentionCount} 台待处理`"
+                    >
+                      {{ g.attentionCount }}
+                    </span>
+                    <span class="mono">{{ g.count }}</span>
+                  </span>
+                </span>
+              </NButton>
             </div>
 
             <!-- Read-only ZeroConf status indicator (discovery drawer lives solely in topbar) -->
@@ -452,10 +410,11 @@ function selectGroupFromSidebar(groupName: string) {
                 </div>
               </div>
 
-              <button
-                type="button"
-                class="pc-btn pc-btn-xs pc-btn-ghost sidebar-theme-btn"
-                :class="{ 'pc-btn-icon': store.sidebarCollapsed }"
+              <NButton
+                size="tiny"
+                quaternary
+                class="sidebar-theme-btn"
+                :class="{ 'pc-icon-btn': store.sidebarCollapsed }"
                 :aria-label="store.theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
                 :title="store.theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
                 @click="store.setTheme(store.theme === 'dark' ? 'light' : 'dark')"
@@ -468,7 +427,7 @@ function selectGroupFromSidebar(groupName: string) {
                   <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
                 </svg>
                 <span v-if="!store.sidebarCollapsed">{{ store.theme === 'dark' ? '浅色主题' : '深色主题' }}</span>
-              </button>
+              </NButton>
             </div>
           </aside>
 
@@ -481,14 +440,15 @@ function selectGroupFromSidebar(groupName: string) {
                   上次同步 {{ new Date(store.lastSyncedAt).toLocaleTimeString() }}
                 </span>
               </div>
-              <button
-                type="button"
-                class="conn-retry-btn"
-                :disabled="store.loading"
+              <NButton
+                size="tiny"
+                type="error"
+                secondary
+                :loading="store.loading"
                 @click="store.refreshDevices().catch(() => {})"
               >
                 {{ store.loading ? '重试中...' : '立即重试' }}
-              </button>
+              </NButton>
             </div>
             <!-- Keep the cards' read-only VNC sessions alive when navigating away. -->
             <OverviewView
@@ -692,32 +652,21 @@ function selectGroupFromSidebar(groupName: string) {
 }
 .nav-item {
   position: relative;
-  display: flex;
-  align-items: center;
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0 10px;
+}
+.sidebar.collapsed .nav-item {
+  justify-content: center;
+  padding: 0;
+}
+.nav-item :deep(.n-button__content) {
+  width: 100%;
+  justify-content: flex-start;
   gap: 9px;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--pc-muted);
-  cursor: pointer;
-  font-size: 13px;
-  text-align: left;
-  transition: all 0.15s;
 }
-.nav-item:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.nav-item:hover:not(:disabled) {
-  background: var(--pc-hover);
-  color: var(--pc-text);
-}
-.nav-item.active {
-  background: var(--pc-primary-soft);
-  border-color: var(--pc-primary-border);
-  color: var(--pc-primary);
-  font-weight: 600;
+.sidebar.collapsed .nav-item :deep(.n-button__content) {
+  justify-content: center;
 }
 .nav-icon {
   flex-shrink: 0;
@@ -750,21 +699,44 @@ function selectGroupFromSidebar(groupName: string) {
   padding: 0 8px 4px;
 }
 .group-item {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0 8px;
+}
+.group-item :deep(.n-button__content) {
+  width: 100%;
+}
+.group-row-inner {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--pc-muted);
-  font-size: 12px;
-  cursor: pointer;
+  gap: 6px;
+  min-width: 0;
 }
-.group-item:hover,
-.group-item.active {
-  background: var(--pc-surface);
-  color: var(--pc-text);
+.group-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.group-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--pc-radius-pill);
+  background: var(--pc-amber-soft);
+  color: var(--pc-amber);
+  font-size: 10.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.group-warn-pill.critical {
+  background: var(--pc-red-soft);
+  color: var(--pc-red);
 }
 .truncate {
   overflow: hidden;

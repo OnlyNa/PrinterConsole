@@ -1,0 +1,1238 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrinterConsole · 单设备多面板设计 v3（全高多列 + 摄像头画中画）</title>
+  <style>
+    :root {
+      --pc-fs-title: 18px;
+      --pc-fs-section: 15px;
+      --pc-fs-body: 14px;
+      --pc-fs-control: 13px;
+      --pc-fs-meta: 12px;
+    }
+
+    :root[data-theme='dark'] {
+      --pc-bg: #090a0d;
+      --pc-sidebar: #0e1015;
+      --pc-surface: #13161c;
+      --pc-surface-alt: #0c0e12;
+      --pc-hover: #1b1f28;
+      --pc-border: rgba(255, 255, 255, 0.08);
+      --pc-border-strong: rgba(255, 255, 255, 0.18);
+      --pc-text: #f4f4f5;
+      --pc-text-secondary: #c7ccd6;
+      --pc-muted: #8e94a0;
+      --pc-green: #34d399;
+      --pc-blue: #3b82f6;
+      --pc-info: #38bdf8;
+      --pc-amber: #f59e0b;
+      --pc-red: #f87171;
+      --pc-term-bg: #090b10;
+      --pc-term-fg: #e4e7ec;
+      --pc-stage-bg: #07090d;
+      --pc-chip-bg: rgba(255, 255, 255, 0.04);
+      --pc-active-tint: rgba(52, 211, 153, 0.14);
+      --pc-active-border: rgba(52, 211, 153, 0.35);
+      --pc-pip-shadow: 0 18px 48px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.14);
+    }
+
+    :root[data-theme='light'] {
+      --pc-bg: #f6f7f9;
+      --pc-sidebar: #ffffff;
+      --pc-surface: #ffffff;
+      --pc-surface-alt: #f1f3f6;
+      --pc-hover: #ebedf2;
+      --pc-border: rgba(15, 23, 42, 0.10);
+      --pc-border-strong: rgba(15, 23, 42, 0.20);
+      --pc-text: #111827;
+      --pc-text-secondary: #334155;
+      --pc-muted: #475569;
+      --pc-green: #047857;
+      --pc-blue: #1d4ed8;
+      --pc-info: #0369a1;
+      --pc-amber: #b45309;
+      --pc-red: #dc2626;
+      --pc-term-bg: #f8fafc;
+      --pc-term-fg: #111827;
+      --pc-stage-bg: #0f131a;
+      --pc-chip-bg: rgba(15, 23, 42, 0.04);
+      --pc-active-tint: rgba(4, 120, 87, 0.10);
+      --pc-active-border: rgba(4, 120, 87, 0.32);
+      --pc-pip-shadow: 0 16px 40px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(15, 23, 42, 0.16);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--pc-bg);
+      color: var(--pc-text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      font-size: var(--pc-fs-body);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    button { font-family: inherit; }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    /* ===== Top Review Bar ===== */
+    .review-bar {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 14px;
+      background: linear-gradient(90deg, rgba(59, 130, 246, 0.12), rgba(52, 211, 153, 0.10));
+      border-bottom: 1px solid var(--pc-border);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    .review-bar-left, .review-bar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .review-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 9px; border-radius: 999px;
+      background: var(--pc-surface); border: 1px solid var(--pc-border-strong);
+      font-weight: 600;
+    }
+    .review-badge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--pc-green); }
+    .review-label { color: var(--pc-muted); }
+    .preset-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .review-pill {
+      height: 24px; padding: 0 9px; border-radius: 6px;
+      border: 1px solid var(--pc-border); background: var(--pc-surface);
+      color: var(--pc-text-secondary); font-size: 12px; cursor: pointer;
+    }
+    .review-pill:hover { border-color: var(--pc-border-strong); color: var(--pc-text); background: var(--pc-hover); }
+    .review-pill.active {
+      border-color: var(--pc-active-border); background: var(--pc-active-tint);
+      color: var(--pc-green); font-weight: 600;
+    }
+
+    /* ===== ControlView ===== */
+    .control-view {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 10px 12px 12px;
+      gap: 8px;
+      overflow: hidden;
+    }
+
+    .control-toolbar {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      border: 1px solid var(--pc-border);
+      border-radius: 10px;
+      background: var(--pc-surface);
+    }
+    .ctrl-left, .ctrl-right {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .back-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 28px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid var(--pc-border); background: var(--pc-surface-alt);
+      color: var(--pc-text); font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .back-pill:hover { background: var(--pc-hover); border-color: var(--pc-border-strong); }
+
+    .device-select {
+      height: 28px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid var(--pc-border); background: var(--pc-surface-alt);
+      color: var(--pc-text); font-size: 12px;
+      display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+      min-width: 190px;
+    }
+    .lease-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12px; font-weight: 500;
+      border: 1px solid rgba(16, 185, 129, 0.3); background: rgba(16, 185, 129, 0.12); color: var(--pc-green);
+    }
+    .lease-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .dock-btn-inline {
+      height: 28px; padding: 0 11px; border-radius: 999px;
+      border: 1px solid var(--pc-border-strong); background: var(--pc-surface-alt);
+      color: var(--pc-text); font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+
+    .ctrl-dock {
+      display: inline-flex; align-items: center;
+      padding: 3px; border-radius: 8px;
+      border: 1px solid var(--pc-border); background: var(--pc-surface-alt);
+      gap: 2px;
+    }
+    .dock-item {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 24px; padding: 0 9px; border-radius: 6px;
+      border: 1px solid transparent; background: transparent;
+      color: var(--pc-muted); font-size: 12px; font-weight: 500; cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .dock-item:hover { background: var(--pc-hover); color: var(--pc-text); }
+    .dock-item.is-active {
+      background: var(--pc-active-tint);
+      border-color: var(--pc-active-border);
+      color: var(--pc-green);
+    }
+    .dock-check {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--pc-border-strong);
+    }
+    .dock-item.is-active .dock-check {
+      background: var(--pc-green);
+      box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
+    }
+    .dock-sep { width: 1px; height: 13px; background: var(--pc-border); margin: 0 2px; }
+
+    /* Substrip */
+    .ctrl-substrip {
+      flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+      gap: 8px 14px; padding: 4px 12px; border-radius: 8px;
+      border: 1px solid var(--pc-border); background: var(--pc-surface-alt);
+      font-size: 12px; color: var(--pc-muted);
+    }
+    .ctrl-substrip-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .ctrl-job-chip { color: var(--pc-green); font-weight: 500; }
+
+    /* ===== Full-Height Horizontal Columns Workspace ===== */
+    .workspace-shell {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .columns-track {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: row;
+      align-items: stretch;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scroll-behavior: smooth;
+    }
+    .columns-track.is-resizing {
+      user-select: none;
+      scroll-behavior: auto;
+    }
+
+    /* Subtle scrollbar for narrow screens */
+    .columns-track::-webkit-scrollbar { height: 7px; }
+    .columns-track::-webkit-scrollbar-track { background: transparent; }
+    .columns-track::-webkit-scrollbar-thumb {
+      background: var(--pc-border-strong);
+      border-radius: 999px;
+    }
+
+    /* VNC Full-Height Column */
+    .control-stage {
+      position: relative;
+      flex: 1 0 560px;
+      min-width: 520px;
+      height: 100%;
+      overflow: hidden;
+      border-radius: 10px;
+      border: 1px solid var(--pc-border);
+      background: var(--pc-stage-bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .vnc-mock {
+      width: 100%;
+      max-width: 820px;
+      aspect-ratio: 16 / 10;
+      max-height: 100%;
+      border-radius: 12px;
+      background: linear-gradient(180deg, #161b26 0%, #10141d 100%);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      color: #e5e7eb;
+    }
+    .vnc-mock-topbar {
+      flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 14px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      font-size: 12px;
+    }
+    .vnc-mock-grid {
+      flex: 1; min-height: 0;
+      display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; padding: 14px;
+    }
+    .vnc-card {
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 10px; padding: 12px;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .vnc-ring-val { font-size: 28px; font-weight: 700; color: #34d399; }
+    .vnc-bar-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.09); overflow: hidden; margin-top: 8px; }
+    .vnc-bar-fill { width: 68%; height: 100%; background: linear-gradient(90deg, #10b981, #34d399); }
+    .vnc-temps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .vnc-temp-box {
+      padding: 8px 10px; border-radius: 8px;
+      background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.06);
+    }
+    .vnc-temp-label { font-size: 11px; color: #9ca3af; }
+    .vnc-temp-val { font-size: 15px; font-weight: 600; margin-top: 2px; }
+    .vnc-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+    .vnc-btn {
+      padding: 8px 6px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.05);
+      color: #e5e7eb; font-size: 11px; text-align: center;
+    }
+    .vnc-btn.danger {
+      border-color: rgba(248,113,113,0.35); background: rgba(248,113,113,0.14); color: #fca5a5;
+    }
+    .stage-corner-tag {
+      position: absolute; left: 12px; bottom: 12px;
+      padding: 3px 9px; border-radius: 6px;
+      background: rgba(0, 0, 0, 0.58); border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #cbd5e1; font-size: 11px;
+    }
+
+    /* Full-Height Docked Tool Column */
+    .dock-col {
+      flex-shrink: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      min-width: 340px;
+    }
+
+    /* Column Resizer */
+    .col-handle {
+      flex-shrink: 0;
+      width: 10px;
+      cursor: col-resize;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .col-handle::after {
+      content: ''; width: 3px; height: 42px; border-radius: 999px;
+      background: var(--pc-border); transition: background 0.15s ease;
+    }
+    .col-handle:hover::after,
+    .is-resizing .col-handle::after { background: var(--pc-green); }
+
+    /* ===== Unified Panel Card ===== */
+    .tool-panel {
+      flex: 1;
+      min-height: 0;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      border-radius: 10px;
+      border: 1px solid var(--pc-border);
+      background: var(--pc-surface);
+      overflow: hidden;
+    }
+
+    .panel-head {
+      flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 7px 10px;
+      border-bottom: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt);
+      min-height: 36px;
+    }
+    .panel-head-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--pc-green); }
+    .status-dot.blue { background: var(--pc-info); }
+    .panel-title { font-size: 12px; font-weight: 600; color: var(--pc-text); white-space: nowrap; }
+    .panel-sub { font-size: 11px; color: var(--pc-muted); }
+    .panel-pill {
+      padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500;
+      border: 1px solid var(--pc-active-border); background: var(--pc-active-tint);
+      color: var(--pc-green); white-space: nowrap;
+    }
+    .panel-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .panel-btn {
+      height: 22px; padding: 0 7px; border-radius: 5px;
+      border: 1px solid var(--pc-border); background: var(--pc-surface);
+      color: var(--pc-text-secondary); font-size: 11px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 3px;
+    }
+    .panel-btn:hover { background: var(--pc-hover); border-color: var(--pc-border-strong); color: var(--pc-text); }
+    .panel-btn.icon-only { width: 22px; padding: 0; justify-content: center; }
+    .panel-btn.active { border-color: var(--pc-active-border); color: var(--pc-green); background: var(--pc-active-tint); }
+    .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* ===== Floating PiP Camera Window ===== */
+    .pip-window {
+      position: absolute;
+      z-index: 25;
+      display: flex;
+      flex-direction: column;
+      border-radius: 12px;
+      background: var(--pc-surface);
+      box-shadow: var(--pc-pip-shadow);
+      overflow: hidden;
+      min-width: 260px;
+      min-height: 185px;
+      max-width: calc(100% - 24px);
+      max-height: calc(100% - 24px);
+    }
+
+    .pip-window.is-minimized {
+      height: auto !important;
+      min-height: 0 !important;
+      width: 230px !important;
+    }
+    .pip-window.is-minimized .panel-body,
+    .pip-window.is-minimized .pip-resize-corner {
+      display: none;
+    }
+
+    .pip-head {
+      cursor: grab;
+      user-select: none;
+    }
+    .pip-head:active {
+      cursor: grabbing;
+    }
+
+    .pip-resize-corner {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      width: 18px;
+      height: 18px;
+      cursor: nwse-resize;
+      z-index: 4;
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-end;
+      padding: 3px;
+    }
+    .pip-resize-corner::after {
+      content: '';
+      width: 8px;
+      height: 8px;
+      border-right: 2px solid rgba(255, 255, 255, 0.45);
+      border-bottom: 2px solid rgba(255, 255, 255, 0.45);
+      border-radius: 1px;
+    }
+
+    /* Camera interior */
+    .camera-bar {
+      flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 10px; border-bottom: 1px solid var(--pc-border);
+      font-size: 11px; color: var(--pc-muted); gap: 8px;
+    }
+    .seg-group {
+      display: inline-flex; padding: 2px; border-radius: 6px;
+      background: var(--pc-surface-alt); border: 1px solid var(--pc-border); gap: 2px;
+    }
+    .seg-btn {
+      height: 20px; padding: 0 7px; border: none; border-radius: 4px;
+      background: transparent; color: var(--pc-muted); font-size: 11px; cursor: pointer;
+    }
+    .seg-btn.active { background: var(--pc-surface); color: var(--pc-green); font-weight: 600; }
+    .camera-viewport {
+      flex: 1; min-height: 0; position: relative; background: #06080b;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .camera-svg { width: 100%; height: 100%; object-fit: contain; }
+    .cam-hud-tl {
+      position: absolute; top: 8px; left: 8px;
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 8px; border-radius: 999px;
+      background: rgba(0, 0, 0, 0.62); color: #e5e7eb; font-size: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .rec-dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; animation: pulse 1.6s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .cam-hud-br {
+      position: absolute; bottom: 8px; right: 18px;
+      padding: 2px 7px; border-radius: 5px;
+      background: rgba(0, 0, 0, 0.62); color: #cbd5e1; font-size: 11px;
+    }
+
+    /* G-code & Terminal */
+    .quick-chips {
+      flex-shrink: 0; display: flex; align-items: center; gap: 5px;
+      padding: 6px 10px; border-bottom: 1px solid var(--pc-border); overflow-x: auto;
+    }
+    .chip-btn {
+      flex-shrink: 0; height: 22px; padding: 0 8px; border-radius: 999px;
+      border: 1px solid var(--pc-border); background: var(--pc-chip-bg);
+      color: var(--pc-text-secondary); font-size: 11px; cursor: pointer;
+    }
+    .chip-btn:hover { background: var(--pc-hover); border-color: var(--pc-border-strong); color: var(--pc-text); }
+    .chip-btn.danger { border-color: rgba(248, 113, 113, 0.35); color: var(--pc-red); background: rgba(248, 113, 113, 0.10); }
+
+    .gcode-log, .term-stage {
+      flex: 1; min-height: 0; overflow-y: auto;
+      padding: 10px 12px; background: var(--pc-term-bg); color: var(--pc-term-fg);
+      font-size: 12px; line-height: 1.65;
+    }
+    .log-row { display: flex; gap: 8px; margin-bottom: 4px; word-break: break-all; }
+    .log-time { color: var(--pc-muted); flex-shrink: 0; font-size: 11px; }
+    .log-cmd { color: var(--pc-info); font-weight: 500; }
+    .log-ok { color: var(--pc-green); }
+
+    .gcode-input-row {
+      flex-shrink: 0; display: flex; align-items: center; gap: 6px;
+      padding: 8px 10px; border-top: 1px solid var(--pc-border); background: var(--pc-surface-alt);
+    }
+    .gcode-input {
+      flex: 1; height: 30px; padding: 0 10px; border-radius: 6px;
+      border: 1px solid var(--pc-border-strong); background: var(--pc-surface);
+      color: var(--pc-text); font-size: 12px; outline: none;
+    }
+    .gcode-input:focus { border-color: var(--pc-green); }
+    .send-btn {
+      height: 30px; padding: 0 12px; border-radius: 6px;
+      border: 1px solid var(--pc-active-border); background: var(--pc-active-tint);
+      color: var(--pc-green); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+
+    .term-prompt { color: var(--pc-green); font-weight: 600; }
+    .term-path { color: var(--pc-info); }
+    .term-dim { color: var(--pc-muted); }
+    .term-input-line { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+    .term-inline-input {
+      flex: 1; background: transparent; border: none; color: var(--pc-term-fg); font-size: 12px; outline: none;
+    }
+
+    .toast {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(20px);
+      padding: 7px 14px; border-radius: 999px;
+      background: var(--pc-surface); border: 1px solid var(--pc-border-strong);
+      color: var(--pc-text); font-size: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      opacity: 0; pointer-events: none; transition: all 0.2s ease; z-index: 60;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Review Bar -->
+    <div class="review-bar">
+      <div class="review-bar-left">
+        <span class="review-badge">
+          <span class="review-badge-dot"></span>
+          设计原型 v3 · 全高多列 + 摄像头画中画 (PiP)
+        </span>
+        <span class="review-label">快捷场景：</span>
+        <div class="preset-pills" id="scenarioPills">
+          <button type="button" class="review-pill" data-scenario="none">仅 VNC</button>
+          <button type="button" class="review-pill" data-scenario="cam-gcode">摄像头(悬浮) + G-code(全高)</button>
+          <button type="button" class="review-pill" data-scenario="gcode-term">G-code + 命令行(双全高列)</button>
+          <button type="button" class="review-pill active" data-scenario="all-pip">全开 (全高三列 + 摄像头画中画)</button>
+          <button type="button" class="review-pill" data-scenario="all-docked">全开 (摄像头也停靠为全高列)</button>
+        </div>
+      </div>
+      <div class="review-bar-right">
+        <span class="review-label">摄像头浮窗可按标题栏拖动、右下角缩放，也可点「停靠」变独立列</span>
+        <button type="button" class="review-pill" id="themeToggleBtn">切换浅色主题</button>
+      </div>
+    </div>
+
+    <main class="control-view">
+      <!-- Clean Toolbar (NO confusing layout switcher!) -->
+      <header class="control-toolbar">
+        <div class="ctrl-left">
+          <button type="button" class="back-pill">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"/></svg>
+            <span>返回设备总览</span>
+          </button>
+          <div class="device-select">
+            <span class="truncate">Voron-2.4-01 (192.168.1.42)</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <span class="lease-pill"><span class="lease-dot"></span>你正在控制</span>
+          <button type="button" class="dock-btn-inline">切回只读</button>
+        </div>
+
+        <div class="ctrl-right">
+          <div class="ctrl-dock">
+            <button type="button" class="dock-item is-active">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+              <span>适应窗口</span>
+            </button>
+            <span class="dock-sep"></span>
+
+            <button type="button" class="dock-item" data-panel-toggle="gcode" title="开启 / 关闭 G-code 全高列">
+              <span class="dock-check"></span>
+              <span>G-code</span>
+            </button>
+            <button type="button" class="dock-item" data-panel-toggle="terminal" title="开启 / 关闭 SSH 命令行全高列">
+              <span class="dock-check"></span>
+              <span>命令行</span>
+            </button>
+            <button type="button" class="dock-item" data-panel-toggle="camera" title="开启 / 关闭 摄像头（默认画中画浮窗）">
+              <span class="dock-check"></span>
+              <span>摄像头</span>
+            </button>
+
+            <span class="dock-sep"></span>
+            <button type="button" class="dock-item" onclick="showToast('打开日志导出抽屉')"><span>日志</span></button>
+            <button type="button" class="dock-item" onclick="showToast('已保存 VNC 截图')"><span>截图</span></button>
+          </div>
+
+          <div class="ctrl-dock">
+            <button type="button" class="dock-item"><span>VNC · 画质 4</span></button>
+            <span class="dock-sep"></span>
+            <button type="button" class="dock-item"><span>全屏</span></button>
+            <span class="dock-sep"></span>
+            <button type="button" class="dock-item"><span>运维 ▾</span></button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Substrip -->
+      <div class="ctrl-substrip">
+        <div class="ctrl-substrip-left mono">
+          <span>IP: 192.168.1.42</span>
+          <span>画面: 800×480 · 适应窗口</span>
+          <span id="statusSummary" style="color: var(--pc-text-secondary);"></span>
+        </div>
+        <span class="ctrl-job-chip mono">Moonraker: 打印中 · benchy_pla_0.2mm.gcode (68%)</span>
+      </div>
+
+      <!-- Main Workspace: Full-Height Columns + Optional Floating PiP -->
+      <div class="workspace-shell" id="workspaceShell">
+        <div class="columns-track" id="columnsTrack"></div>
+        <!-- Floating PiP Camera mounts here when active & floating -->
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- Templates -->
+  <template id="tpl-stage">
+    <section class="control-stage" aria-label="VNC 远程屏幕">
+      <div class="vnc-mock">
+        <div class="vnc-mock-topbar mono">
+          <span>KlipperScreen · Voron 2.4</span>
+          <span style="color:#34d399">● Printing · 00:42:18 / 01:02:00</span>
+        </div>
+        <div class="vnc-mock-grid">
+          <div class="vnc-card">
+            <div>
+              <div style="font-size:11px;color:#9ca3af;margin-bottom:3px;">当前任务</div>
+              <div class="mono truncate" style="font-size:13px;font-weight:600;">benchy_pla_0.2mm.gcode</div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:baseline;gap:10px;">
+                <span class="vnc-ring-val mono">68%</span>
+                <span class="mono" style="font-size:11px;color:#9ca3af;">层 164/240 · 180mm/s</span>
+              </div>
+              <div class="vnc-bar-track"><div class="vnc-bar-fill"></div></div>
+            </div>
+            <div class="vnc-actions">
+              <div class="vnc-btn">暂停</div>
+              <div class="vnc-btn">微调 Z</div>
+              <div class="vnc-btn danger">紧急停止</div>
+            </div>
+          </div>
+          <div class="vnc-card">
+            <div style="font-size:11px;color:#9ca3af;margin-bottom:6px;">实时温度</div>
+            <div class="vnc-temps">
+              <div class="vnc-temp-box">
+                <div class="vnc-temp-label">挤出头</div>
+                <div class="vnc-temp-val mono" style="color:#f87171;">210.2°</div>
+              </div>
+              <div class="vnc-temp-box">
+                <div class="vnc-temp-label">热床</div>
+                <div class="vnc-temp-val mono" style="color:#fbbf24;">60.0°</div>
+              </div>
+              <div class="vnc-temp-box">
+                <div class="vnc-temp-label">腔温</div>
+                <div class="vnc-temp-val mono" style="color:#38bdf8;">38.4°</div>
+              </div>
+              <div class="vnc-temp-box">
+                <div class="vnc-temp-label">风扇</div>
+                <div class="vnc-temp-val mono" style="color:#34d399;">85%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <span class="stage-corner-tag mono">VNC 主屏幕 · 100% 全高</span>
+    </section>
+  </template>
+
+  <template id="tpl-gcode">
+    <aside class="tool-panel" data-panel="gcode">
+      <div class="panel-head">
+        <div class="panel-head-left">
+          <span class="status-dot"></span>
+          <span class="panel-title">G-code</span>
+          <span class="panel-sub mono truncate">192.168.1.42:7125</span>
+          <span class="panel-pill">ready</span>
+        </div>
+        <div class="panel-head-actions">
+          <button type="button" class="panel-btn" onclick="showToast('已刷新 G-code 记录')">刷新</button>
+          <button type="button" class="panel-btn icon-only" data-action="focus" title="聚焦放大 / 还原">⤢</button>
+          <button type="button" class="panel-btn icon-only" data-action="close" title="关闭">×</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="quick-chips">
+          <button type="button" class="chip-btn" data-gcode="G28">★ 归零 G28</button>
+          <button type="button" class="chip-btn" data-gcode="M105">查温度 M105</button>
+          <button type="button" class="chip-btn" data-gcode="QUAD_GANTRY_LEVEL">龙门调平</button>
+          <button type="button" class="chip-btn" data-gcode="GET_POSITION">查坐标</button>
+          <button type="button" class="chip-btn danger" data-gcode="M112">急停 M112</button>
+        </div>
+        <div class="gcode-log mono" id="gcodeLog">
+          <div class="log-row"><span class="log-time">20:06:10</span><span class="log-cmd">&gt; G28</span></div>
+          <div class="log-row"><span class="log-time">20:06:18</span><span class="log-ok">// Homing complete (X:175.0 Y:175.0 Z:10.0)</span></div>
+          <div class="log-row"><span class="log-time">20:07:02</span><span class="log-cmd">&gt; QUAD_GANTRY_LEVEL</span></div>
+          <div class="log-row"><span class="log-time">20:07:25</span><span>// Retries: 2/5 Probed points range: 0.004250 tolerance: 0.007500</span></div>
+          <div class="log-row"><span class="log-time">20:08:01</span><span class="log-cmd">&gt; BED_MESH_CALIBRATE</span></div>
+          <div class="log-row"><span class="log-time">20:08:44</span><span class="log-ok">// Mesh Bed Leveling Complete (range: 0.082mm)</span></div>
+          <div class="log-row"><span class="log-time">20:10:12</span><span class="log-cmd">&gt; M105</span></div>
+          <div class="log-row"><span class="log-time">20:10:12</span><span>ok B:60.0 /60.0 T0:210.2 /210.0</span></div>
+          <div class="log-row"><span class="log-time">20:11:04</span><span class="log-cmd">&gt; GET_POSITION</span></div>
+          <div class="log-row"><span class="log-time">20:11:04</span><span>// mcu: stepper_x:14820 stepper_y:12040 stepper_z:9820</span></div>
+          <div class="log-row"><span class="log-time">20:11:04</span><span class="log-ok">// toolhead: X:145.20 Y:128.60 Z:32.80 E:412.50</span></div>
+          <div class="log-row"><span class="log-time">20:14:22</span><span>// Pressure Advance: 0.0420 (smooth_time: 0.040s)</span></div>
+          <div class="log-row"><span class="log-time">20:15:09</span><span>// Extruder flow: 100%, Speed factor: 100%</span></div>
+        </div>
+        <form class="gcode-input-row" id="gcodeForm">
+          <input type="text" class="gcode-input mono" id="gcodeInput" placeholder="输入 G-code 回车发送..." />
+          <button type="submit" class="send-btn">发送</button>
+        </form>
+      </div>
+    </aside>
+  </template>
+
+  <template id="tpl-terminal">
+    <aside class="tool-panel" data-panel="terminal">
+      <div class="panel-head">
+        <div class="panel-head-left">
+          <span class="status-dot blue"></span>
+          <span class="panel-title">SSH 命令行</span>
+          <span class="panel-sub mono truncate">pi@192.168.1.42</span>
+          <span class="panel-pill">已连接</span>
+        </div>
+        <div class="panel-head-actions">
+          <button type="button" class="panel-btn" onclick="showToast('已清屏')">清屏</button>
+          <button type="button" class="panel-btn icon-only" data-action="focus" title="聚焦放大 / 还原">⤢</button>
+          <button type="button" class="panel-btn icon-only" data-action="close" title="关闭">×</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="quick-chips">
+          <button type="button" class="chip-btn" data-term="systemctl status klipper moonraker --no-pager">服务状态</button>
+          <button type="button" class="chip-btn" data-term="journalctl -n 20 --no-pager">系统日志</button>
+          <button type="button" class="chip-btn" data-term="df -h">磁盘空间</button>
+          <button type="button" class="chip-btn" data-term="ip -br a">网络接口</button>
+        </div>
+        <div class="term-stage mono" id="termOutput">
+          <div><span class="term-prompt">pi@voron-24</span>:<span class="term-path">~</span>$ systemctl is-active klipper moonraker crowsnest</div>
+          <div style="color:var(--pc-green)">active</div>
+          <div style="color:var(--pc-green)">active</div>
+          <div style="color:var(--pc-green)">active</div>
+          <div><span class="term-prompt">pi@voron-24</span>:<span class="term-path">~</span>$ df -h /</div>
+          <div class="term-dim">Filesystem      Size  Used Avail Use% Mounted on</div>
+          <div class="term-dim">/dev/mmcblk0p2   29G   11G   17G  40% /</div>
+          <div><span class="term-prompt">pi@voron-24</span>:<span class="term-path">~</span>$ tail -n 5 ~/printer_data/logs/klippy.log</div>
+          <div class="term-dim">Stats 4215.2: gcodein=0 mcu: mcu_awake=0.011 mcu_task_avg=0.000017</div>
+          <div class="term-dim">Stats 4216.2: gcodein=0 mcu: mcu_awake=0.012 mcu_task_avg=0.000018</div>
+          <div class="term-dim">Stats 4217.2: heater_bed: target=60 temp=60.0 pwm=0.284</div>
+          <div class="term-dim">Stats 4218.2: extruder: target=210 temp=210.2 pwm=0.412</div>
+          <div class="term-dim">Stats 4218.2: print_time=4218.20 buffer_time=2.340 print_stall=0</div>
+          <form class="term-input-line" id="termForm">
+            <span class="term-prompt">pi@voron-24</span>:<span class="term-path">~</span>$
+            <input type="text" class="term-inline-input mono" id="termInput" placeholder="输入 Linux 命令回车..." />
+          </form>
+        </div>
+      </div>
+    </aside>
+  </template>
+
+  <template id="tpl-camera-content">
+    <div class="panel-body">
+      <div class="camera-bar">
+        <span class="mono truncate">Chamber Cam · 1280×720</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <div class="seg-group">
+            <button type="button" class="seg-btn active">实时流</button>
+            <button type="button" class="seg-btn">抓拍</button>
+          </div>
+          <button type="button" class="panel-btn" onclick="showToast('已保存摄像头抓拍')">拍照</button>
+        </div>
+      </div>
+      <div class="camera-viewport">
+        <svg class="camera-svg" viewBox="0 0 640 360" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="chamberBg" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#141820"/><stop offset="100%" stop-color="#0a0c10"/>
+            </linearGradient>
+            <linearGradient id="bedGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#222733"/><stop offset="100%" stop-color="#171b24"/>
+            </linearGradient>
+          </defs>
+          <rect width="640" height="360" fill="url(#chamberBg)"/>
+          <line x1="60" y1="40" x2="60" y2="330" stroke="#2c3342" stroke-width="6"/>
+          <line x1="580" y1="40" x2="580" y2="330" stroke="#2c3342" stroke-width="6"/>
+          <polygon points="100,260 540,260 590,335 50,335" fill="url(#bedGrad)" stroke="#3b4458" stroke-width="2"/>
+          <path d="M270 282 L365 282 L380 264 L350 264 L345 240 L315 240 L310 264 L265 264 Z" fill="#10b981" opacity="0.88"/>
+          <rect x="322" y="226" width="12" height="16" rx="2" fill="#059669"/>
+          <rect x="56" y="135" width="528" height="10" rx="3" fill="#374151"/>
+          <g>
+            <rect x="298" y="122" width="54" height="62" rx="6" fill="#1f2937" stroke="#4b5563" stroke-width="2"/>
+            <circle cx="325" cy="150" r="14" fill="#111827" stroke="#38bdf8" stroke-width="1.5"/>
+            <polygon points="319,184 331,184 325,204" fill="#f59e0b"/>
+            <animateTransform attributeName="transform" type="translate" values="-28,0; 24,0; -28,0" dur="5.5s" repeatCount="indefinite"/>
+          </g>
+        </svg>
+        <div class="cam-hud-tl mono"><span class="rec-dot"></span>MJPEG · 24 FPS</div>
+        <div class="cam-hud-br mono" id="camClock">--:--:--</div>
+      </div>
+    </div>
+  </template>
+
+  <script>
+    const state = {
+      active: new Set(['gcode', 'terminal', 'camera']),
+      cameraMode: 'pip', // 'pip' (floating) | 'docked' (full-height column)
+      pipMinimized: false,
+      pipRect: { x: 24, y: null, w: 360, h: 250 }, // y computed near bottom-left of VNC on first render
+      colWidths: {
+        gcode: 430,
+        terminal: 430,
+        camera: 460,
+      },
+      focusedPanel: null, // null | 'gcode' | 'terminal' | 'camera'
+      gcodeLines: [],
+      termLines: [],
+    };
+
+    const shell = document.getElementById('workspaceShell');
+    const track = document.getElementById('columnsTrack');
+    const summary = document.getElementById('statusSummary');
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function tpl(id) {
+      return document.getElementById(id).content.firstElementChild.cloneNode(true);
+    }
+
+    function wireConsolePanel(el, name) {
+      el.querySelector('[data-action="close"]').addEventListener('click', () => {
+        state.active.delete(name);
+        if (state.focusedPanel === name) state.focusedPanel = null;
+        render();
+      });
+
+      const focusBtn = el.querySelector('[data-action="focus"]');
+      if (state.focusedPanel === name) {
+        focusBtn.classList.add('active');
+        focusBtn.textContent = '⤡';
+        focusBtn.title = '还原多列视图';
+      }
+      focusBtn.addEventListener('click', () => {
+        state.focusedPanel = state.focusedPanel === name ? null : name;
+        render();
+      });
+
+      if (name === 'gcode') {
+        const logEl = el.querySelector('#gcodeLog');
+        state.gcodeLines.forEach((h) => {
+          const r = document.createElement('div');
+          r.className = 'log-row';
+          r.innerHTML = h;
+          logEl.appendChild(r);
+        });
+        const send = (cmd) => {
+          const t = new Date().toTimeString().slice(0, 8);
+          state.gcodeLines.push(
+            `<span class="log-time">${t}</span><span class="log-cmd">&gt; ${escapeHtml(cmd)}</span>`,
+            `<span class="log-time">${t}</span><span class="log-ok">ok (${escapeHtml(cmd)})</span>`
+          );
+          render();
+        };
+        el.querySelectorAll('[data-gcode]').forEach((b) => b.addEventListener('click', () => send(b.dataset.gcode)));
+        el.querySelector('#gcodeForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const v = el.querySelector('#gcodeInput').value.trim();
+          if (v) send(v);
+        });
+      }
+
+      if (name === 'terminal') {
+        const outEl = el.querySelector('#termOutput');
+        const formEl = el.querySelector('#termForm');
+        state.termLines.forEach((h) => {
+          const d = document.createElement('div');
+          d.innerHTML = h;
+          outEl.insertBefore(d, formEl);
+        });
+        const run = (cmd) => {
+          state.termLines.push(
+            `<span class="term-prompt">pi@voron-24</span>:<span class="term-path">~</span>$ ${escapeHtml(cmd)}`,
+            `<span class="term-dim">[mock ssh] ${escapeHtml(cmd)} -> exit 0</span>`
+          );
+          render();
+        };
+        el.querySelectorAll('[data-term]').forEach((b) => b.addEventListener('click', () => run(b.dataset.term)));
+        formEl.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const v = el.querySelector('#termInput').value.trim();
+          if (v) run(v);
+        });
+      }
+    }
+
+    function makeColHandle(colEl, colKey) {
+      const h = document.createElement('div');
+      h.className = 'col-handle';
+      h.title = '拖拽调整列宽';
+      h.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        track.classList.add('is-resizing');
+        const startX = ev.clientX;
+        const startW = state.colWidths[colKey];
+        const onMove = (e) => {
+          const next = Math.max(340, Math.min(760, startW + (startX - e.clientX)));
+          state.colWidths[colKey] = next;
+          colEl.style.width = `${next}px`;
+        };
+        const onUp = () => {
+          track.classList.remove('is-resizing');
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+      return h;
+    }
+
+    function buildDockedCameraPanel() {
+      const aside = document.createElement('aside');
+      aside.className = 'tool-panel';
+      aside.innerHTML = `
+        <div class="panel-head">
+          <div class="panel-head-left">
+            <span class="status-dot"></span>
+            <span class="panel-title">摄像头</span>
+            <span class="panel-pill">实时流</span>
+          </div>
+          <div class="panel-head-actions">
+            <button type="button" class="panel-btn" data-action="to-pip" title="切换为画中画浮窗，释放整列宽度">画中画</button>
+            <button type="button" class="panel-btn icon-only" data-action="focus" title="聚焦放大 / 还原">⤢</button>
+            <button type="button" class="panel-btn icon-only" data-action="close" title="关闭">×</button>
+          </div>
+        </div>
+      `;
+      aside.appendChild(tpl('tpl-camera-content'));
+      aside.querySelector('[data-action="to-pip"]').addEventListener('click', () => {
+        state.cameraMode = 'pip';
+        if (state.focusedPanel === 'camera') state.focusedPanel = null;
+        render();
+        showToast('摄像头已切回画中画浮窗（可自由拖动缩放）');
+      });
+      aside.querySelector('[data-action="close"]').addEventListener('click', () => {
+        state.active.delete('camera');
+        if (state.focusedPanel === 'camera') state.focusedPanel = null;
+        render();
+      });
+      const focusBtn = aside.querySelector('[data-action="focus"]');
+      if (state.focusedPanel === 'camera') {
+        focusBtn.classList.add('active');
+        focusBtn.textContent = '⤡';
+      }
+      focusBtn.addEventListener('click', () => {
+        state.focusedPanel = state.focusedPanel === 'camera' ? null : 'camera';
+        render();
+      });
+      return aside;
+    }
+
+    function buildFloatingPipCamera() {
+      const shellRect = shell.getBoundingClientRect();
+      if (state.pipRect.y === null) {
+        state.pipRect.y = Math.max(16, shellRect.height - state.pipRect.h - 20);
+      }
+
+      const win = document.createElement('div');
+      win.className = 'pip-window' + (state.pipMinimized ? ' is-minimized' : '');
+      win.style.left = `${state.pipRect.x}px`;
+      win.style.top = `${state.pipRect.y}px`;
+      win.style.width = `${state.pipRect.w}px`;
+      win.style.height = `${state.pipRect.h}px`;
+
+      win.innerHTML = `
+        <div class="panel-head pip-head" title="按住拖动位置">
+          <div class="panel-head-left">
+            <span class="status-dot"></span>
+            <span class="panel-title">摄像头 · 画中画</span>
+            <span class="panel-pill">24 FPS</span>
+          </div>
+          <div class="panel-head-actions">
+            <button type="button" class="panel-btn" data-action="to-dock" title="停靠为独立全高列">停靠</button>
+            <button type="button" class="panel-btn icon-only" data-action="min" title="${state.pipMinimized ? '展开画中画' : '收起为胶囊'}">${state.pipMinimized ? '+' : '−'}</button>
+            <button type="button" class="panel-btn icon-only" data-action="close" title="关闭">×</button>
+          </div>
+        </div>
+      `;
+      win.appendChild(tpl('tpl-camera-content'));
+
+      const corner = document.createElement('div');
+      corner.className = 'pip-resize-corner';
+      corner.title = '拖拽缩放画中画尺寸';
+      win.appendChild(corner);
+
+      // Drag move
+      const head = win.querySelector('.pip-head');
+      head.addEventListener('pointerdown', (ev) => {
+        if (ev.target.closest('button')) return;
+        ev.preventDefault();
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const origX = state.pipRect.x;
+        const origY = state.pipRect.y;
+        const bounds = shell.getBoundingClientRect();
+        const winRect = win.getBoundingClientRect();
+
+        const onMove = (e) => {
+          const maxX = Math.max(8, bounds.width - winRect.width - 8);
+          const maxY = Math.max(8, bounds.height - winRect.height - 8);
+          state.pipRect.x = Math.max(8, Math.min(maxX, origX + (e.clientX - startX)));
+          state.pipRect.y = Math.max(8, Math.min(maxY, origY + (e.clientY - startY)));
+          win.style.left = `${state.pipRect.x}px`;
+          win.style.top = `${state.pipRect.y}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+
+      // Drag resize
+      corner.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const origW = state.pipRect.w;
+        const origH = state.pipRect.h;
+        const bounds = shell.getBoundingClientRect();
+
+        const onMove = (e) => {
+          const maxW = bounds.width - state.pipRect.x - 10;
+          const maxH = bounds.height - state.pipRect.y - 10;
+          state.pipRect.w = Math.max(260, Math.min(maxW, origW + (e.clientX - startX)));
+          state.pipRect.h = Math.max(185, Math.min(maxH, origH + (e.clientY - startY)));
+          win.style.width = `${state.pipRect.w}px`;
+          win.style.height = `${state.pipRect.h}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+
+      win.querySelector('[data-action="to-dock"]').addEventListener('click', () => {
+        state.cameraMode = 'docked';
+        state.pipMinimized = false;
+        render();
+        showToast('摄像头已停靠为全高列');
+      });
+      win.querySelector('[data-action="min"]').addEventListener('click', () => {
+        state.pipMinimized = !state.pipMinimized;
+        render();
+      });
+      win.querySelector('[data-action="close"]').addEventListener('click', () => {
+        state.active.delete('camera');
+        render();
+      });
+
+      return win;
+    }
+
+    function render() {
+      // Sync toolbar toggles
+      document.querySelectorAll('[data-panel-toggle]').forEach((btn) => {
+        btn.classList.toggle('is-active', state.active.has(btn.dataset.panelToggle));
+      });
+
+      // Clear track & old PiP
+      track.innerHTML = '';
+      shell.querySelectorAll('.pip-window').forEach((n) => n.remove());
+
+      const dockedCols = [];
+      if (state.active.has('gcode')) dockedCols.push('gcode');
+      if (state.active.has('terminal')) dockedCols.push('terminal');
+      if (state.active.has('camera') && state.cameraMode === 'docked') dockedCols.push('camera');
+
+      const hasPip = state.active.has('camera') && state.cameraMode === 'pip';
+
+      // Focused single panel mode
+      if (state.focusedPanel && state.active.has(state.focusedPanel)) {
+        const panel = state.focusedPanel === 'camera'
+          ? buildDockedCameraPanel()
+          : tpl(`tpl-${state.focusedPanel}`);
+        if (state.focusedPanel !== 'camera') wireConsolePanel(panel, state.focusedPanel);
+        panel.style.flex = '1 1 0';
+        track.appendChild(panel);
+        summary.textContent = `聚焦模式 · 点击右上角 ⤡ 恢复多列`;
+        return;
+      }
+
+      // Main VNC full-height column
+      track.appendChild(tpl('tpl-stage'));
+
+      // Docked full-height columns
+      dockedCols.forEach((key) => {
+        const colWrap = document.createElement('div');
+        colWrap.className = 'dock-col';
+        colWrap.style.width = `${state.colWidths[key]}px`;
+
+        const panel = key === 'camera' ? buildDockedCameraPanel() : tpl(`tpl-${key}`);
+        if (key !== 'camera') wireConsolePanel(panel, key);
+        colWrap.appendChild(panel);
+
+        track.appendChild(makeColHandle(colWrap, key));
+        track.appendChild(colWrap);
+      });
+
+      // Floating PiP Camera
+      if (hasPip) {
+        shell.appendChild(buildFloatingPipCamera());
+      }
+
+      // Summary text
+      const parts = [`VNC(全高)`];
+      dockedCols.forEach((k) => {
+        parts.push(k === 'gcode' ? 'G-code(全高)' : k === 'terminal' ? '命令行(全高)' : '摄像头(全高)');
+      });
+      if (hasPip) parts.push('摄像头(画中画悬浮)');
+      summary.textContent = `当前开启：${parts.join(' + ')} · 窄屏支持横向平滑滚动，绝不压扁高度`;
+    }
+
+    // Bind toolbar toggles
+    document.querySelectorAll('[data-panel-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.panelToggle;
+        if (state.active.has(key)) {
+          state.active.delete(key);
+          if (state.focusedPanel === key) state.focusedPanel = null;
+        } else {
+          state.active.add(key);
+        }
+        clearScenario();
+        render();
+        // Auto-scroll newly opened column into view on narrow screens
+        if (state.active.has(key) && !(key === 'camera' && state.cameraMode === 'pip')) {
+          requestAnimationFrame(() => {
+            track.scrollLeft = track.scrollWidth;
+          });
+        }
+      });
+    });
+
+    function clearScenario() {
+      document.querySelectorAll('#scenarioPills .review-pill').forEach((b) => b.classList.remove('active'));
+    }
+
+    document.querySelectorAll('#scenarioPills .review-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        clearScenario();
+        btn.classList.add('active');
+        state.focusedPanel = null;
+        state.pipMinimized = false;
+        const sc = btn.dataset.scenario;
+        if (sc === 'none') {
+          state.active = new Set();
+        } else if (sc === 'cam-gcode') {
+          state.active = new Set(['gcode', 'camera']);
+          state.cameraMode = 'pip';
+        } else if (sc === 'gcode-term') {
+          state.active = new Set(['gcode', 'terminal']);
+        } else if (sc === 'all-pip') {
+          state.active = new Set(['gcode', 'terminal', 'camera']);
+          state.cameraMode = 'pip';
+        } else if (sc === 'all-docked') {
+          state.active = new Set(['gcode', 'terminal', 'camera']);
+          state.cameraMode = 'docked';
+        }
+        render();
+      });
+    });
+
+    document.getElementById('themeToggleBtn').addEventListener('click', (e) => {
+      const html = document.documentElement;
+      const next = html.dataset.theme === 'dark' ? 'light' : 'dark';
+      html.dataset.theme = next;
+      e.target.textContent = next === 'dark' ? '切换浅色主题' : '切换深色主题';
+    });
+
+    setInterval(() => {
+      const c = document.getElementById('camClock');
+      if (c) c.textContent = new Date().toTimeString().slice(0, 8);
+    }, 1000);
+
+    render();
+  </script>
+</body>
+</html>

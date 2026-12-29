@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NButton } from 'naive-ui'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -403,13 +404,13 @@ onBeforeUnmount(() => {
       <div class="term-head-left">
         <span class="term-dot" :class="[connState]" />
         <div v-if="showModeTabs" class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
-          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'gcode')">
+          <NButton size="tiny" quaternary role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'gcode')">
             G-code
-          </button>
-          <button type="button" role="tab" aria-selected="true" class="pane-tab active">SSH 终端</button>
-          <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'camera')">
+          </NButton>
+          <NButton size="tiny" type="primary" secondary role="tab" aria-selected="true" class="pane-tab active">SSH 终端</NButton>
+          <NButton size="tiny" quaternary role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'camera')">
             摄像头
-          </button>
+          </NButton>
         </div>
         <span v-else class="term-title">SSH 终端</span>
         <span class="term-host mono truncate">
@@ -420,29 +421,30 @@ onBeforeUnmount(() => {
         <span class="pc-status-pill compact" :class="connState === 'ready' ? 'green' : connState === 'connecting' ? 'amber' : connState === 'error' ? 'red' : ''">
           {{ statusLabel }}
         </span>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="清屏" @click="clearOutput">清屏</button>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="重新连接 SSH 终端" @click="connectSocket">重连</button>
-        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</button>
+        <NButton size="tiny" quaternary title="清屏" @click="clearOutput">清屏</NButton>
+        <NButton size="tiny" quaternary title="重新连接 SSH 终端" @click="connectSocket">重连</NButton>
+        <NButton size="tiny" quaternary class="pc-icon-btn" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</NButton>
       </div>
     </div>
 
     <div class="term-presets">
-      <button
+      <NButton
         v-for="preset in PRESETS"
         :key="preset.label"
-        type="button"
-        class="pc-btn pc-btn-xs pc-btn-secondary preset-chip"
+        size="tiny"
+        secondary
+        class="preset-chip"
         :disabled="connState !== 'ready'"
         :title="`${preset.command}\n点击立即执行 · Shift+点击仅填入`"
         @click="handlePresetClick(preset, $event)"
       >
         {{ preset.label }}
-      </button>
+      </NButton>
     </div>
 
     <div v-if="connError" class="term-banner-err">
       <span>{{ connError }}</span>
-      <button type="button" class="term-retry-btn" @click="connectSocket">重试</button>
+      <NButton size="tiny" type="error" secondary @click="connectSocket">重试</NButton>
     </div>
 
     <div class="term-stage" :class="store.theme" @click="term?.focus()">
