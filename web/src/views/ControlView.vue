@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NDropdown, NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
-import type { DropdownOption } from 'naive-ui'
+import { NPopover, NSelect, NSlider, useMessage } from 'naive-ui'
 import { api, downloadFileWithProgress } from '../api/client'
 import DevicePowerMenu from '../components/DevicePowerMenu.vue'
 import VncScreen from '../components/VncScreen.vue'
@@ -91,21 +90,6 @@ async function handleBackToList() {
   intentionalRelease = true
   await store.closeDeviceControl()
 }
-
-const opsMenuOptions = computed<DropdownOption[]>(() => {
-  const active = devView.value
-  const streamOn = active ? !!store.desiredStreams[active.device.id] : false
-  return [
-    { label: '重连画面通道', key: 'reconnect' },
-    { label: '测试 SSH/VNC 连接', key: 'test' },
-    { label: '重启远端画面服务', key: 'restart_vnc' },
-    { label: '安装 / 修复 x11vnc 服务', key: 'install_vnc' },
-    { type: 'divider', key: 'div-stream' },
-    streamOn
-      ? { label: '断开预览连接', key: 'disconnect' }
-      : { label: '建立远程连接', key: 'connect' },
-  ]
-})
 
 async function handleOpsAction(key: string) {
   const active = devView.value
@@ -446,10 +430,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="devView" ref="containerRef" class="control-view">
-    <header class="control-toolbar">
-      <div class="ctrl-left">
-        <button type="button" class="back-pill" @click="handleBackToList">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <header class="control-toolbar" role="toolbar" aria-label="单设备控制工具栏">
+      <!-- Zone 1: Object & Control Lease -->
+      <div class="ctrl-left" role="group" aria-label="设备与控制权">
+        <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" @click="handleBackToList">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="15 18 9 12 15 6" />
           </svg>
           <span>{{ returnLabel }}</span>
@@ -465,140 +450,62 @@ onBeforeUnmount(() => {
           />
         </div>
 
+        <span class="pc-sep" role="separator" aria-orientation="vertical" />
+
         <template v-if="hasMyControl">
-          <span class="lease-pill active">
+          <span class="pc-status-pill green">
             <span class="lease-dot" />
             你正在控制
           </span>
-          <button type="button" class="dock-btn-inline" @click="handleReleaseControl">切回只读</button>
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" @click="handleReleaseControl">切回只读</button>
         </template>
-        <span v-else-if="acquiring" class="lease-pill pending">
+        <span v-else-if="acquiring" class="pc-status-pill amber">
           <span class="lease-dot" />
           正在申请控制...
         </span>
         <template v-else-if="isAIControlling">
-          <span class="lease-pill warn">
+          <span class="pc-status-pill amber">
             <span class="lease-dot" />
             AI 控制中 ({{ devView.status.control_lease?.client_id }})
           </span>
-          <button type="button" class="dock-btn-inline" @click="handleStopAI">停止 AI 控制</button>
-          <button type="button" class="takeover-pill" @click="handleTakeover">人工接管</button>
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" @click="handleStopAI">停止 AI</button>
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-danger-soft" @click="handleTakeover">人工接管</button>
         </template>
         <template v-else-if="isOtherWebControlling">
-          <span class="lease-pill info">
+          <span class="pc-status-pill info">
             <span class="lease-dot" />
             其他窗口控制中
           </span>
-          <button type="button" class="takeover-pill" @click="handleTakeover">人工接管</button>
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-danger-soft" @click="handleTakeover">人工接管</button>
         </template>
         <template v-else>
-          <span class="lease-pill muted">
+          <span class="pc-status-pill">
             <span class="lease-dot" />
             只读观察
           </span>
-          <button type="button" class="enable-ctrl-pill" @click="handleRequestControl">申请控制</button>
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-primary" @click="handleRequestControl">申请控制</button>
         </template>
       </div>
 
       <div class="ctrl-right">
-        <div class="ctrl-dock">
+        <!-- Zone 2: VNC Display Group -->
+        <div class="pc-toolbar-group" role="group" aria-label="画面显示控制">
           <button
             type="button"
-            class="dock-item"
-            :class="{ 'is-active': scaleViewport }"
+            class="pc-btn pc-btn-sm pc-btn-ghost"
+            :aria-pressed="scaleViewport"
             @click="scaleViewport = !scaleViewport"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
             </svg>
             <span>{{ scaleViewport ? '适应窗口' : '1:1 原尺寸' }}</span>
           </button>
 
-          <span class="dock-sep" />
-
-          <button
-            type="button"
-            class="dock-item"
-            :class="{ 'is-active': rightPaneMode === 'gcode' }"
-            @click="toggleRightPane('gcode')"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2L2 7l10 5 10-5-10-5z" />
-              <path d="M2 17l10 5 10-5" />
-              <path d="M2 12l10 5 10-5" />
-            </svg>
-            <span>G-code</span>
-          </button>
-
-          <span class="dock-sep" />
-
-          <button
-            type="button"
-            class="dock-item"
-            :class="{ 'is-active': rightPaneMode === 'terminal' }"
-            @click="toggleRightPane('terminal')"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="4 17 10 11 4 5" />
-              <line x1="12" y1="19" x2="20" y2="19" />
-            </svg>
-            <span>命令行</span>
-          </button>
-
-          <span class="dock-sep" />
-
-          <button
-            type="button"
-            class="dock-item"
-            :class="{ 'is-active': rightPaneMode === 'camera' }"
-            @click="toggleRightPane('camera')"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="23 7 16 12 23 17 23 7" />
-              <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-            </svg>
-            <span>摄像头</span>
-          </button>
-
-          <span class="dock-sep" />
-
-          <button type="button" class="dock-item" @click="store.logDrawerDeviceId = devView.device.id">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-            </svg>
-            <span>日志</span>
-          </button>
-
-          <span class="dock-sep" />
-
-          <button type="button" class="dock-item" @click="handleSaveScreenshot">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-              <circle cx="12" cy="13" r="4" />
-            </svg>
-            <span>截图</span>
-          </button>
-        </div>
-
-        <div class="ctrl-dock">
           <NPopover trigger="click" placement="bottom">
             <template #trigger>
-              <button type="button" class="dock-item" title="VNC 画质设置">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="4" y1="21" x2="4" y2="14" />
-                  <line x1="4" y1="10" x2="4" y2="3" />
-                  <line x1="12" y1="21" x2="12" y2="12" />
-                  <line x1="12" y1="8" x2="12" y2="3" />
-                  <line x1="20" y1="21" x2="20" y2="16" />
-                  <line x1="20" y1="12" x2="20" y2="3" />
-                  <line x1="1" y1="14" x2="7" y2="14" />
-                  <line x1="9" y1="8" x2="15" y2="8" />
-                  <line x1="17" y1="16" x2="23" y2="16" />
-                </svg>
-                <span>{{ `VNC · 画质 ${qualityLevel}` }}</span>
+              <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" title="VNC 画质设置">
+                <span>{{ `画质 ${qualityLevel} ▾` }}</span>
               </button>
             </template>
             <div style="width: 240px; padding: 6px 4px">
@@ -607,8 +514,8 @@ onBeforeUnmount(() => {
                   v-for="p in VNC_QUALITY_PRESETS"
                   :key="p.label"
                   type="button"
-                  class="quality-preset-btn"
-                  :class="{ active: qualityLevel === p.quality && compressionLevel === p.compression }"
+                  class="pc-btn pc-btn-xs pc-btn-secondary"
+                  :aria-pressed="qualityLevel === p.quality && compressionLevel === p.compression"
                   @click="applyVncPreset(p.quality, p.compression)"
                 >
                   {{ p.label }}
@@ -621,29 +528,76 @@ onBeforeUnmount(() => {
             </div>
           </NPopover>
 
-          <span class="dock-sep" />
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" title="保存当前 VNC 屏幕截图" @click="handleSaveScreenshot">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+            <span>截屏</span>
+          </button>
 
-          <button type="button" class="dock-item" :class="{ 'is-active': isFullscreen }" @click="toggleFullscreen">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <button
+            type="button"
+            class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon"
+            :aria-pressed="isFullscreen"
+            :aria-label="isFullscreen ? '退出全屏' : '全屏'"
+            :title="isFullscreen ? '退出全屏' : '全屏'"
+            @click="toggleFullscreen"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="15 3 21 3 21 9" />
               <polyline points="9 21 3 21 3 15" />
               <line x1="21" y1="3" x2="14" y2="10" />
               <line x1="3" y1="21" x2="10" y2="14" />
             </svg>
-            <span>{{ isFullscreen ? '退出' : '全屏' }}</span>
           </button>
+        </div>
 
-          <span class="dock-sep" />
+        <span class="pc-sep" role="separator" aria-orientation="vertical" />
 
-          <DevicePowerMenu :dev-view="devView" />
+        <!-- Zone 3: Single-source Auxiliary Side Panels -->
+        <div class="pc-toolbar-group" role="group" aria-label="右侧调试面板">
+          <button
+            type="button"
+            class="pc-btn pc-btn-sm pc-btn-ghost"
+            data-pane-btn="gcode"
+            :aria-pressed="rightPaneMode === 'gcode'"
+            @click="toggleRightPane('gcode')"
+          >
+            G-code
+          </button>
+          <button
+            type="button"
+            class="pc-btn pc-btn-sm pc-btn-ghost"
+            data-pane-btn="terminal"
+            :aria-pressed="rightPaneMode === 'terminal'"
+            @click="toggleRightPane('terminal')"
+          >
+            SSH 终端
+          </button>
+          <button
+            type="button"
+            class="pc-btn pc-btn-sm pc-btn-ghost"
+            data-pane-btn="camera"
+            :aria-pressed="rightPaneMode === 'camera'"
+            @click="toggleRightPane('camera')"
+          >
+            摄像头
+          </button>
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" @click="store.logDrawerDeviceId = devView.device.id">
+            日志
+          </button>
+        </div>
 
-          <span class="dock-sep" />
+        <span class="pc-sep" role="separator" aria-orientation="vertical" />
 
-          <NDropdown trigger="click" :options="opsMenuOptions" @select="(k) => handleOpsAction(String(k))">
-            <button type="button" class="dock-item ops-trigger">
-              <span>运维 ▾</span>
-            </button>
-          </NDropdown>
+        <!-- Zone 4: Merged Power/Ops Menu + Isolated Emergency Stop -->
+        <div class="pc-toolbar-group" role="group" aria-label="电源与运维">
+          <DevicePowerMenu
+            :dev-view="devView"
+            :stream-active="!!store.desiredStreams[devView.device.id]"
+            @ops-action="handleOpsAction"
+          />
         </div>
       </div>
     </header>
@@ -745,7 +699,7 @@ onBeforeUnmount(() => {
             :key="`term-${devView.device.id}`"
             :dev-view="devView"
             :session-id="store.tabSessionId"
-            :show-mode-tabs="true"
+            :show-mode-tabs="false"
             @close="rightPaneMode = null"
             @switch-mode="(m) => (rightPaneMode = m)"
           />

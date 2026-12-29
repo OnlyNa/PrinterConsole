@@ -95,6 +95,15 @@ const themeOverrides = computed<GlobalThemeOverrides>(() =>
           textColorHoverPrimary: '#ffffff',
           textColorPressedPrimary: '#ffffff',
           textColorFocusPrimary: '#ffffff',
+          heightTiny: '24px',
+          heightSmall: '28px',
+          heightMedium: '34px',
+          borderRadiusTiny: '5px',
+          borderRadiusSmall: '6px',
+          borderRadiusMedium: '6px',
+          fontSizeTiny: '12px',
+          fontSizeSmall: '12px',
+          fontSizeMedium: '13px',
         },
         Switch: {
           railColor: 'rgba(255, 255, 255, 0.16)',
@@ -126,6 +135,16 @@ const themeOverrides = computed<GlobalThemeOverrides>(() =>
           textColorPrimary: '#ffffff',
           textColorHoverPrimary: '#ffffff',
           textColorPressedPrimary: '#ffffff',
+          textColorFocusPrimary: '#ffffff',
+          heightTiny: '24px',
+          heightSmall: '28px',
+          heightMedium: '34px',
+          borderRadiusTiny: '5px',
+          borderRadiusSmall: '6px',
+          borderRadiusMedium: '6px',
+          fontSizeTiny: '12px',
+          fontSizeSmall: '12px',
+          fontSizeMedium: '13px',
         },
         Switch: {
           railColor: 'rgba(15, 23, 42, 0.18)',
@@ -280,7 +299,7 @@ function selectGroupFromSidebar(groupName: string) {
             <button
               v-if="store.hasAvailableUpdate"
               type="button"
-              class="disc-pill-btn update-pill-btn"
+              class="pc-btn pc-btn-sm pc-btn-secondary update-pill-btn"
               :title="`发现新版本 ${store.updateInfo?.latest}，点击查看更新详情`"
               @click="openUpdateSettings"
             >
@@ -291,7 +310,7 @@ function selectGroupFromSidebar(groupName: string) {
             <button
               v-if="store.firmwareSummary"
               type="button"
-              class="disc-pill-btn fw-pill-btn"
+              class="pc-btn pc-btn-sm pc-btn-secondary fw-pill-btn"
               :class="`fw-tone-${store.firmwareSummary.tone}`"
               :title="store.firmwareSummary.detail"
               @click="store.openFirmwareHistory(store.firmwareSummary.taskId)"
@@ -303,7 +322,7 @@ function selectGroupFromSidebar(groupName: string) {
             <!-- Single discovery entry point in entire UI -->
             <button
               type="button"
-              class="disc-pill-btn"
+              class="pc-btn pc-btn-sm pc-btn-secondary"
               :title="`待添加发现记录 ${store.unmanagedDiscovered.length} 条${store.unmanagedConflictCount > 0 ? `（含冲突 ${store.unmanagedConflictCount} 条）` : ''}`"
               @click="store.discoveryDrawerOpen = true"
             >
@@ -312,21 +331,11 @@ function selectGroupFromSidebar(groupName: string) {
               <span class="mono disc-count">{{ store.unmanagedDiscovered.length }}</span>
             </button>
 
-            <button
-              type="button"
-              class="quiet-btn"
-              :aria-label="store.theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
-              @click="store.setTheme(store.theme === 'dark' ? 'light' : 'dark')"
-            >
-              {{ store.theme === 'dark' ? '浅色' : '深色' }}
-            </button>
-
-            <button type="button" class="add-device-btn" aria-haspopup="dialog" @click="openAddDevice">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <rect x="3" y="3" width="18" height="18" rx="3" />
-                <path d="M3 7h18M10 7v4l2 2 2-2V7M7 17h10M8 21v-4m8 0v4" />
+            <button type="button" class="pc-btn pc-btn-md pc-btn-primary" aria-haspopup="dialog" @click="openAddDevice">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
               </svg>
-              添加设备
+              <span>添加设备</span>
             </button>
           </div>
         </header>
@@ -354,22 +363,6 @@ function selectGroupFromSidebar(groupName: string) {
                   <rect x="14" y="14" width="7" height="7" rx="1" />
                 </svg>
                 <span v-if="!store.sidebarCollapsed">设备总览</span>
-              </button>
-
-              <button
-                type="button"
-                class="nav-item"
-                :class="{ active: !!store.activeControlDeviceId }"
-                :disabled="!store.groupDevices.length"
-                :title="!store.groupDevices.length ? '当前分组暂无设备' : store.sidebarCollapsed ? '单设备控制' : undefined"
-                aria-label="单设备控制"
-                @click="store.openControlTab()"
-              >
-                <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                  <rect x="2" y="3" width="20" height="14" rx="2" />
-                  <path d="M12 17v4M7 21h10M9 7l5 3-5 3z" />
-                </svg>
-                <span v-if="!store.sidebarCollapsed">单设备控制</span>
               </button>
 
               <button
@@ -442,30 +435,41 @@ function selectGroupFromSidebar(groupName: string) {
               </button>
             </div>
 
-            <!-- Clickable ZeroConf summary telemetry opening the Discovery drawer -->
-            <button
-              v-if="!store.sidebarCollapsed && store.discoveryStatus"
-              type="button"
-              class="telemetry-box telemetry-btn"
-              title="点击查看局域网发现服务记录"
-              @click="store.discoveryDrawerOpen = true"
-            >
-              <div class="telemetry-row">
-                <span>ZeroConf</span>
-                <span class="mono" :style="{ color: store.discoveryStatus.running ? 'var(--pc-green)' : 'var(--pc-muted)' }">
-                  {{ store.discoveryStatus.running ? 'LIVE' : 'OFF' }}
-                </span>
+            <!-- Read-only ZeroConf status indicator (discovery drawer lives solely in topbar) -->
+            <div class="sidebar-footer">
+              <div v-if="!store.sidebarCollapsed && store.discoveryStatus" class="telemetry-box">
+                <div class="telemetry-row">
+                  <span>ZeroConf</span>
+                  <span class="mono" :style="{ color: store.discoveryStatus.running ? 'var(--pc-green)' : 'var(--pc-muted)' }">
+                    {{ store.discoveryStatus.running ? 'LIVE' : 'OFF' }}
+                  </span>
+                </div>
+                <div class="telemetry-sub truncate">
+                  {{ store.discoveryStatus.active_interfaces?.join(', ') || '自动选择网卡' }}
+                </div>
+                <div class="telemetry-sub mono">
+                  已感知 {{ store.discoveryStatus.discovered_total }} · 待添加 {{ store.unmanagedDiscovered.length }}<span v-if="store.unmanagedConflictCount > 0"> · 冲突 {{ store.unmanagedConflictCount }}</span>
+                </div>
               </div>
-              <div class="telemetry-sub truncate">
-                {{ store.discoveryStatus.active_interfaces?.join(', ') || '自动选择网卡' }}
-              </div>
-              <div class="telemetry-sub mono">
-                发现服务记录 {{ store.discoveryStatus.discovered_total }} 条
-              </div>
-              <div class="telemetry-sub mono">
-                待添加 {{ store.unmanagedDiscovered.length }} 条<span v-if="store.unmanagedConflictCount > 0"> · 冲突 {{ store.unmanagedConflictCount }}</span>
-              </div>
-            </button>
+
+              <button
+                type="button"
+                class="pc-btn pc-btn-xs pc-btn-ghost sidebar-theme-btn"
+                :class="{ 'pc-btn-icon': store.sidebarCollapsed }"
+                :aria-label="store.theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
+                :title="store.theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
+                @click="store.setTheme(store.theme === 'dark' ? 'light' : 'dark')"
+              >
+                <svg v-if="store.theme === 'dark'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                </svg>
+                <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+                <span v-if="!store.sidebarCollapsed">{{ store.theme === 'dark' ? '浅色主题' : '深色主题' }}</span>
+              </button>
+            </div>
           </aside>
 
           <main class="main-pane" :class="{ 'fixed-mode': !!store.activeControlDeviceId }">
@@ -623,67 +627,13 @@ function selectGroupFromSidebar(groupName: string) {
 .dot-muted {
   background: var(--pc-muted);
 }
-.disc-pill-btn {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--pc-border);
-  background: var(--pc-surface);
-  color: var(--pc-text);
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-  transition: border-color 0.15s, background-color 0.15s;
-}
-.disc-pill-btn:hover {
-  border-color: var(--pc-border-strong);
-  background: var(--pc-hover);
-}
 .disc-count {
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: 4px;
   background: var(--pc-surface-alt);
   border: 1px solid var(--pc-border);
-  font-size: var(--pc-fs-meta);
+  font-size: 11px;
   font-weight: 600;
-}
-.quiet-btn {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--pc-muted);
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-}
-.quiet-btn:hover {
-  color: var(--pc-text);
-  background: var(--pc-hover);
-}
-.add-device-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 14px;
-  border: 1px solid color-mix(in srgb, var(--pc-blue) 44%, transparent);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--pc-blue) 11%, var(--pc-sidebar));
-  color: var(--pc-blue);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color .15s;
-}
-.add-device-btn:hover {
-  background: color-mix(in srgb, var(--pc-blue) 20%, var(--pc-sidebar));
 }
 .workspace {
   flex: 1;
@@ -764,10 +714,10 @@ function selectGroupFromSidebar(groupName: string) {
   color: var(--pc-text);
 }
 .nav-item.active {
-  background: var(--pc-surface);
-  border-color: var(--pc-border);
-  color: var(--pc-text);
-  font-weight: 500;
+  background: var(--pc-primary-soft);
+  border-color: var(--pc-primary-border);
+  color: var(--pc-primary);
+  font-weight: 600;
 }
 .nav-icon {
   flex-shrink: 0;
@@ -821,28 +771,30 @@ function selectGroupFromSidebar(groupName: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.telemetry-box {
+.sidebar-footer {
   margin-top: auto;
-  padding: 10px;
-  border-radius: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pc-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.telemetry-box {
+  padding: 9px 10px;
+  border-radius: 7px;
   background: var(--pc-surface-alt);
   border: 1px solid var(--pc-border);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   font-size: var(--pc-fs-meta);
   width: 100%;
   text-align: left;
   color: inherit;
-  font-family: inherit;
 }
-.telemetry-btn {
-  cursor: pointer;
-  transition: border-color .15s, background-color .15s;
-}
-.telemetry-btn:hover {
-  border-color: var(--pc-border-strong);
-  background: var(--pc-hover);
+.sidebar-theme-btn {
+  width: 100%;
+  justify-content: center;
 }
 .telemetry-row {
   display: flex;

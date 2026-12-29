@@ -236,7 +236,7 @@ describe('G-code console and risk policy', () => {
     await nextTick()
 
     expect(host.querySelector('.gcode-panel')).toBeNull()
-    const gcodeBtn = Array.from(host.querySelectorAll('.dock-item')).find((el) =>
+    const gcodeBtn = Array.from(host.querySelectorAll('button')).find((el) =>
       el.textContent?.includes('G-code'),
     ) as HTMLButtonElement | undefined
     expect(gcodeBtn).toBeTruthy()
@@ -245,10 +245,18 @@ describe('G-code console and risk policy', () => {
     await new Promise((r) => setTimeout(r, 20))
 
     expect(host.querySelector('.gcode-panel')).toBeTruthy()
-    const powerBtn = Array.from(host.querySelectorAll('.dock-item')).find((el) =>
-      el.textContent?.includes('电源 / 服务'),
+    // Panel must NOT duplicate emergency stop or mode tabs when hosted in ControlView
+    expect(host.querySelector('.gcode-panel .gcode-estop-btn')).toBeNull()
+    expect(host.querySelector('.gcode-panel .pane-tabs')).toBeNull()
+
+    const powerBtn = Array.from(host.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('电源与运维'),
+    )
+    const estopBtn = Array.from(host.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('急停'),
     )
     expect(powerBtn).toBeTruthy()
+    expect(estopBtn).toBeTruthy()
 
     app.unmount()
     host.remove()
@@ -310,14 +318,14 @@ describe('G-code console and risk policy', () => {
     expect(rows[0].textContent).toContain('Klipper state: Ready')
 
     // Filter button shows hidden count badge.
-    const filterBtn = Array.from(host.querySelectorAll('.gcode-icon-btn')).find((el) =>
+    const filterBtn = Array.from(host.querySelectorAll('button')).find((el) =>
       el.textContent?.includes('过滤 (-1)'),
     )
     expect(filterBtn).toBeTruthy()
 
-    // Expand macro panel and verify internal macro is hidden by default.
-    const macroToggle = Array.from(host.querySelectorAll('.preset-chip')).find((el) =>
-      el.textContent?.includes('宏面板 (1)'),
+    // Expand merged macro & command drawer and verify internal macro is hidden by default.
+    const macroToggle = Array.from(host.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('宏与指令 (1)'),
     ) as HTMLButtonElement | undefined
     expect(macroToggle).toBeTruthy()
     macroToggle!.click()

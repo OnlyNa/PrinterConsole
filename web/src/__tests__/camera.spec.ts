@@ -323,7 +323,7 @@ describe('DeviceCameraPanel & ControlView camera integration', () => {
     await nextTick()
 
     expect(host.querySelector('.camera-panel')).toBeNull()
-    const camBtn = Array.from(host.querySelectorAll('.dock-item')).find((el) =>
+    const camBtn = Array.from(host.querySelectorAll('button')).find((el) =>
       el.textContent?.includes('摄像头'),
     ) as HTMLButtonElement | undefined
     expect(camBtn).toBeTruthy()

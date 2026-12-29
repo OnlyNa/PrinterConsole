@@ -517,13 +517,13 @@ onUnmounted(() => {
                     <div class="bar-fill" :class="stateTone(row)" :style="{ width: row.progress + '%' }" />
                   </div>
                   <div class="card-actions" @click.stop>
-                    <button v-if="cancellable(row)" type="button" class="link-btn danger" @click="action('cancel', row.device_id)">
+                    <button v-if="cancellable(row)" type="button" class="pc-btn pc-btn-xs pc-btn-danger-soft" @click="action('cancel', row.device_id)">
                       取消
                     </button>
-                    <button v-if="ambiguous(row)" type="button" class="link-btn" @click="action('recheck', row.device_id)">
+                    <button v-if="ambiguous(row)" type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="action('recheck', row.device_id)">
                       复核
                     </button>
-                    <button type="button" class="link-btn" @click="selectRow(row, true)">日志</button>
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" @click="selectRow(row, true)">日志</button>
                   </div>
                 </div>
               </div>
@@ -540,11 +540,11 @@ onUnmounted(() => {
                   <span>{{ activeLogRow.host }}</span>
                 </div>
                 <div class="log-tools">
-                  <button type="button" class="mini-btn" :class="{ active: autoScroll }" @click="toggleAutoScroll">
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" :aria-pressed="autoScroll" @click="toggleAutoScroll">
                     自动滚底
                   </button>
-                  <button type="button" class="mini-btn" @click="copyCurrentLogs">复制日志</button>
-                  <button type="button" class="mini-btn" @click="logOpen = false">收起</button>
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" @click="copyCurrentLogs">复制日志</button>
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起日志" title="收起日志" @click="logOpen = false">✕</button>
                 </div>
               </div>
               <div class="stepper">

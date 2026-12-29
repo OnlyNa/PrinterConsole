@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NCheckbox, NInput, NModal, NRadioButton, NRadioGroup, NSelect, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NInput, NModal, NRadioButton, NRadioGroup, NSelect, NSpace, NSwitch, useMessage } from 'naive-ui'
 import { ApiError, api } from '../api/client'
 import { BUILTIN_GCODE_QUICK_ACTIONS, STANDARD_GCODES, assessPrintingRisk } from '../data/standardGcodes'
 import {
@@ -48,9 +48,13 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
   hour12: false,
 })
 
-const props = defineProps<{
-  devView: DeviceView
-}>()
+const props = withDefaults(
+  defineProps<{
+    devView: DeviceView
+    showModeTabs?: boolean
+  }>(),
+  { showModeTabs: false },
+)
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -82,8 +86,8 @@ const inputRef = ref<HTMLTextAreaElement | null>(null)
 const autocompleteDismissed = ref(false)
 const autocompleteIndex = ref(0)
 
-// Modals
-const showCatalogModal = ref(false)
+// Unified macro & command drawer state
+const macroDrawerTab = ref<'macro' | 'catalog'>('macro')
 const catalogFilter = ref<'all' | 'macro' | 'firmware' | 'standard'>('all')
 const catalogQuery = ref('')
 
@@ -99,8 +103,7 @@ const showPrintingRiskModal = ref(false)
 const pendingRiskScript = ref('')
 const pendingRiskCommands = ref<string[]>([])
 
-const showEmergencyModal = ref(false)
-const emergencyStopping = ref(false)
+// Emergency stop lives exclusively in ControlView's isolated topbar button.
 
 // Macro panel state
 const showMacroPanel = ref(localStorage.getItem('pc-gcode-macro-panel-open') === '1')
@@ -644,22 +647,6 @@ async function executeScriptNow(script: string, clearInputAfter: boolean) {
   }
 }
 
-async function handleEmergencyStopConfirm() {
-  if (emergencyStopping.value) return
-  emergencyStopping.value = true
-  try {
-    await api.emergencyStopGcode(props.devView.device.id)
-    showEmergencyModal.value = false
-    message.warning('已触发急停 (M112)')
-    appendNotice('error', '已执行紧急停机 (M112 / emergency_stop)')
-    await loadConsole(true)
-  } catch (err: any) {
-    message.error(err?.message || '急停请求失败')
-  } finally {
-    emergencyStopping.value = false
-  }
-}
-
 function handleQuickActionClick(script: string, ev: MouseEvent) {
   if (ev.shiftKey) {
     fillInput(script)
@@ -864,7 +851,7 @@ onBeforeUnmount(() => {
     <div class="gcode-head">
       <div class="gcode-head-left">
         <span class="gcode-dot" :class="klippyBadge.cls" />
-        <div class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
+        <div v-if="showModeTabs" class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
           <button type="button" role="tab" aria-selected="true" class="pane-tab active">G-code</button>
           <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'terminal')">
             SSH 终端
@@ -873,31 +860,28 @@ onBeforeUnmount(() => {
             摄像头
           </button>
         </div>
-        <span class="gcode-host mono truncate" :title="endpointLabel">{{ endpointLabel }}</span>
-        <span class="klippy-pill" :class="klippyBadge.cls">{{ klippyBadge.label }}</span>
+        <span v-else class="panel-head-title">G-code 控制台</span>
+        <span
+          class="pc-status-pill compact"
+          :class="klippyBadge.cls === 'ready' ? 'green' : klippyBadge.cls === 'connecting' ? 'amber' : klippyBadge.cls === 'error' ? 'red' : ''"
+        >
+          {{ klippyBadge.label }}
+        </span>
       </div>
 
       <div class="gcode-head-actions">
         <button
           type="button"
-          class="gcode-icon-btn"
-          :class="{ active: filterConfig.enabled && hiddenLineCount > 0 }"
+          class="pc-btn pc-btn-xs pc-btn-ghost"
+          :aria-pressed="filterConfig.enabled && hiddenLineCount > 0"
           title="配置控制台刷屏输出过滤规则"
           @click="showFilterModal = true"
         >
           {{ hiddenLineCount > 0 ? `过滤 (-${hiddenLineCount})` : '过滤' }}
         </button>
-        <button type="button" class="gcode-icon-btn" title="刷新状态与记录" @click="loadConsole(false)">刷新</button>
-        <button type="button" class="gcode-icon-btn" title="清空当前视图 (Ctrl+L)" @click="clearConsoleView">清屏</button>
-        <button
-          type="button"
-          class="gcode-estop-btn"
-          title="紧急停机 (M112)"
-          @click="showEmergencyModal = true"
-        >
-          急停
-        </button>
-        <button type="button" class="gcode-icon-btn" title="收起面板" @click="emit('close')">关闭</button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="刷新状态与记录" @click="loadConsole(false)">刷新</button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="清空当前视图 (Ctrl+L)" @click="clearConsoleView">清屏</button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</button>
       </div>
     </div>
 
@@ -948,33 +932,50 @@ onBeforeUnmount(() => {
 
       <button
         type="button"
-        class="preset-chip utility"
-        :class="{ active: showMacroPanel }"
-        title="展开或收起 Klipper 自定义宏快捷按钮面板"
+        class="pc-btn pc-btn-xs pc-btn-secondary"
+        :aria-pressed="showMacroPanel"
+        title="展开或收起 Klipper 宏与全部指令面板"
         @click="showMacroPanel = !showMacroPanel"
       >
-        宏面板 ({{ publicMacroCount }}) {{ showMacroPanel ? '▴' : '▾' }}
+        宏与指令 ({{ publicMacroCount }}) {{ showMacroPanel ? '▴' : '▾' }}
       </button>
       <button
         type="button"
-        class="preset-chip utility"
-        title="查看设备支持的 Klipper 指令、自定义宏与标准 G/M 码"
-        @click="showCatalogModal = true"
-      >
-        指令/宏 ({{ mergedCatalog.length }})
-      </button>
-      <button
-        type="button"
-        class="preset-chip utility"
+        class="pc-btn pc-btn-xs pc-btn-ghost"
         title="将指令收藏为常用"
         @click="openCreatePresetModal(commandInput)"
       >
-        + 常用
+        + 收藏
       </button>
     </div>
 
     <div v-if="showMacroPanel" class="gcode-macro-drawer">
       <div class="macro-drawer-head">
+        <div class="pc-seg" role="group" aria-label="宏与指令分类">
+          <button
+            type="button"
+            class="pc-seg-btn macro-sub-tab"
+            :aria-pressed="macroDrawerTab === 'macro'"
+            @click="macroDrawerTab = 'macro'"
+          >
+            自定义宏 ({{ publicMacroCount }})
+          </button>
+          <button
+            type="button"
+            class="pc-seg-btn macro-sub-tab"
+            :aria-pressed="macroDrawerTab === 'catalog'"
+            @click="macroDrawerTab = 'catalog'"
+          >
+            全部指令 ({{ mergedCatalog.length }})
+          </button>
+        </div>
+        <label v-if="macroDrawerTab === 'macro'" class="macro-internal-toggle">
+          <NCheckbox v-model:checked="showInternalMacros" size="small" />
+          <span>显示内部宏 (_)</span>
+        </label>
+      </div>
+
+      <template v-if="macroDrawerTab === 'macro'">
         <input
           v-model="macroSearch"
           type="text"
@@ -982,31 +983,50 @@ onBeforeUnmount(() => {
           placeholder="筛选宏名称或说明..."
           aria-label="筛选宏"
         />
-        <label class="macro-internal-toggle">
-          <NCheckbox v-model:checked="showInternalMacros" size="small" />
-          <span>显示内部宏 (_)</span>
-        </label>
-      </div>
-      <div v-if="visibleMacros.length === 0" class="macro-drawer-empty">
-        {{ macroCatalog.length === 0 ? '未检测到自定义 Klipper 宏' : '无匹配的宏' }}
-      </div>
-      <div v-else class="macro-grid">
-        <button
-          v-for="macro in visibleMacros"
-          :key="macro.name"
-          type="button"
-          class="macro-btn"
-          :class="{ internal: macro.internal, parameterized: (macro.params?.length ?? 0) > 0 }"
-          :title="`${macro.name}${macro.description ? `\n${macro.description}` : ''}${macro.params?.length ? `\n参数: ${macro.params.map((p) => p.name).join(', ')}` : ''}\n左键执行 · Shift+左键填入 · 右键收藏`"
-          @click="handleMacroButtonClick(macro, $event)"
-          @contextmenu.prevent="openCreatePresetModal(macro.name)"
-        >
-          <span class="macro-btn-name mono truncate">{{ macro.name }}</span>
-          <span v-if="macro.params && macro.params.length > 0" class="macro-param-badge">
-            {{ macro.params.length }}参
-          </span>
-        </button>
-      </div>
+        <div v-if="visibleMacros.length === 0" class="macro-drawer-empty">
+          {{ macroCatalog.length === 0 ? '未检测到自定义 Klipper 宏' : '无匹配的宏' }}
+        </div>
+        <div v-else class="macro-grid">
+          <button
+            v-for="macro in visibleMacros"
+            :key="macro.name"
+            type="button"
+            class="macro-btn"
+            :class="{ internal: macro.internal, parameterized: (macro.params?.length ?? 0) > 0 }"
+            :title="`${macro.name}${macro.description ? `\n${macro.description}` : ''}${macro.params?.length ? `\n参数: ${macro.params.map((p) => p.name).join(', ')}` : ''}\n左键执行 · Shift+左键填入 · 右键收藏`"
+            @click="handleMacroButtonClick(macro, $event)"
+            @contextmenu.prevent="openCreatePresetModal(macro.name)"
+          >
+            <span class="macro-btn-name mono truncate">{{ macro.name }}</span>
+            <span v-if="macro.params && macro.params.length > 0" class="macro-param-badge">
+              {{ macro.params.length }}参
+            </span>
+          </button>
+        </div>
+      </template>
+
+      <template v-else>
+        <input
+          v-model="catalogQuery"
+          type="text"
+          class="macro-search-input"
+          placeholder="搜索固件指令、宏名或标准 G/M 码..."
+          aria-label="搜索指令"
+        />
+        <div class="catalog-inline-list">
+          <div v-if="filteredCatalog.length === 0" class="macro-drawer-empty">未找到匹配的指令</div>
+          <div v-for="item in filteredCatalog.slice(0, 60)" :key="`${item.source}-${item.name}`" class="catalog-inline-row">
+            <div class="catalog-row-main">
+              <span class="mono catalog-cmd">{{ item.name }}</span>
+              <span class="catalog-inline-desc truncate">{{ item.description }}</span>
+            </div>
+            <div class="catalog-row-actions">
+              <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" @click="fillInput(item.name)">填入</button>
+              <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="requestSendScript(item.name)">执行</button>
+            </div>
+          </div>
+        </div>
+      </template>
     </div>
 
     <div ref="outputRef" class="gcode-output mono" @scroll="handleOutputScroll">
@@ -1091,7 +1111,7 @@ onBeforeUnmount(() => {
         />
         <button
           type="button"
-          class="gcode-send-btn"
+          class="pc-btn pc-btn-sm pc-btn-primary gcode-send-btn"
           :disabled="executing || !commandInput.trim()"
           @click="requestSendScript()"
         >
@@ -1099,57 +1119,6 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-
-    <NModal v-model:show="showCatalogModal" preset="card" title="打印机指令与宏列表" style="width: 640px; max-width: 94vw">
-      <div class="catalog-toolbar">
-        <NInput v-model:value="catalogQuery" placeholder="搜索指令名、宏名或说明..." clearable size="small" />
-        <div class="catalog-tabs">
-          <button type="button" class="cat-tab" :class="{ active: catalogFilter === 'all' }" @click="catalogFilter = 'all'">
-            全部
-          </button>
-          <button type="button" class="cat-tab" :class="{ active: catalogFilter === 'macro' }" @click="catalogFilter = 'macro'">
-            自定义宏 ({{ consoleState?.macros?.length ?? 0 }})
-          </button>
-          <button type="button" class="cat-tab" :class="{ active: catalogFilter === 'firmware' }" @click="catalogFilter = 'firmware'">
-            固件指令
-          </button>
-          <button type="button" class="cat-tab" :class="{ active: catalogFilter === 'standard' }" @click="catalogFilter = 'standard'">
-            标准 G/M 码
-          </button>
-        </div>
-      </div>
-
-      <div class="catalog-list">
-        <div v-if="filteredCatalog.length === 0" class="catalog-empty">未找到匹配的指令</div>
-        <div v-for="item in filteredCatalog" :key="`${item.source}-${item.name}`" class="catalog-row">
-          <div class="catalog-row-main">
-            <div class="catalog-row-head">
-              <span class="mono catalog-cmd">{{ item.syntax || item.name }}</span>
-              <span class="ac-tag" :class="item.source">
-                {{ item.source === 'macro' ? '宏' : item.source === 'firmware' ? '固件' : '标准' }}
-              </span>
-            </div>
-            <div class="catalog-desc">{{ item.description }}</div>
-          </div>
-          <div class="catalog-row-actions">
-            <button
-              type="button"
-              class="gcode-icon-btn"
-              @click="fillInput(item.name); showCatalogModal = false"
-            >
-              填入
-            </button>
-            <button
-              type="button"
-              class="gcode-icon-btn"
-              @click="showCatalogModal = false; requestSendScript(item.name)"
-            >
-              执行
-            </button>
-          </div>
-        </div>
-      </div>
-    </NModal>
 
     <NModal
       v-model:show="showPresetModal"
@@ -1185,20 +1154,20 @@ onBeforeUnmount(() => {
       </div>
       <template #footer>
         <div class="modal-footer-row">
-          <button
+          <NButton
             v-if="editingPresetId"
-            type="button"
-            class="gcode-estop-btn"
+            type="error"
+            secondary
             :disabled="savingPreset"
             @click="deleteEditingPreset"
           >
             删除
-          </button>
+          </NButton>
           <div style="flex: 1" />
-          <button type="button" class="gcode-icon-btn" @click="showPresetModal = false">取消</button>
-          <button type="button" class="gcode-send-btn" :disabled="savingPreset" @click="savePresetModal">
-            {{ savingPreset ? '保存中...' : '保存' }}
-          </button>
+          <NButton @click="showPresetModal = false">取消</NButton>
+          <NButton type="primary" :loading="savingPreset" @click="savePresetModal">
+            保存
+          </NButton>
         </div>
       </template>
     </NModal>
@@ -1212,26 +1181,10 @@ onBeforeUnmount(() => {
         <pre class="risk-script mono">{{ pendingRiskScript }}</pre>
       </div>
       <template #footer>
-        <div class="modal-footer-row">
-          <div style="flex: 1" />
-          <button type="button" class="gcode-icon-btn" @click="showPrintingRiskModal = false">取消</button>
-          <button type="button" class="gcode-estop-btn" @click="confirmRiskSend">确认继续发送</button>
-        </div>
-      </template>
-    </NModal>
-
-    <NModal v-model:show="showEmergencyModal" preset="card" title="确认触发紧急停机 (M112)" style="width: 420px; max-width: 92vw">
-      <div class="risk-modal-body">
-        <p>急停将立即切断电机与加热器并使 Klipper 进入 Shutdown 状态，当前打印任务会立即中止且无法恢复。</p>
-      </div>
-      <template #footer>
-        <div class="modal-footer-row">
-          <div style="flex: 1" />
-          <button type="button" class="gcode-icon-btn" @click="showEmergencyModal = false">取消</button>
-          <button type="button" class="gcode-estop-btn" :disabled="emergencyStopping" @click="handleEmergencyStopConfirm">
-            {{ emergencyStopping ? '执行中...' : '确认急停 (M112)' }}
-          </button>
-        </div>
+        <NSpace justify="end" size="small">
+          <NButton @click="showPrintingRiskModal = false">取消</NButton>
+          <NButton type="error" @click="confirmRiskSend">确认继续发送</NButton>
+        </NSpace>
       </template>
     </NModal>
 
@@ -1261,12 +1214,12 @@ onBeforeUnmount(() => {
       </div>
       <template #footer>
         <div class="modal-footer-row">
-          <button type="button" class="gcode-icon-btn" @click="fillActiveMacroCommand">填入输入框</button>
+          <NButton secondary @click="fillActiveMacroCommand">填入输入框</NButton>
           <div style="flex: 1" />
-          <button type="button" class="gcode-icon-btn" @click="showMacroParamModal = false">取消</button>
-          <button type="button" class="gcode-send-btn" :disabled="executing" @click="executeActiveMacroCommand">
+          <NButton @click="showMacroParamModal = false">取消</NButton>
+          <NButton type="primary" :loading="executing" @click="executeActiveMacroCommand">
             立即执行
-          </button>
+          </NButton>
         </div>
       </template>
     </NModal>
@@ -1318,7 +1271,7 @@ onBeforeUnmount(() => {
               placeholder="匹配关键词、前缀或正则表达式..."
               @keydown.enter.prevent="addCustomFilterRule"
             />
-            <button type="button" class="gcode-send-btn" @click="addCustomFilterRule">添加</button>
+            <button type="button" class="pc-btn pc-btn-sm pc-btn-primary" @click="addCustomFilterRule">添加</button>
           </div>
           <div v-if="newFilterError" class="filter-add-error">{{ newFilterError }}</div>
         </div>
@@ -1342,15 +1295,53 @@ onBeforeUnmount(() => {
 }
 
 .gcode-head {
-  flex-wrap: wrap;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  height: 38px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--pc-border);
   background: var(--pc-surface-alt);
+}
+
+.panel-head-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pc-text);
+  white-space: nowrap;
+}
+
+.macro-sub-tab {
+  min-block-size: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.catalog-inline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.catalog-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+}
+
+.catalog-inline-desc {
+  display: block;
+  font-size: 11px;
+  color: var(--pc-muted);
 }
 
 .gcode-head-left {
@@ -1772,8 +1763,8 @@ onBeforeUnmount(() => {
   padding: 0 12px;
   border-radius: 6px;
   border: none;
-  background: var(--pc-accent);
-  color: var(--pc-accent-fg);
+  background: var(--pc-primary);
+  color: var(--pc-primary-fg);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1907,9 +1898,9 @@ onBeforeUnmount(() => {
 
 .gcode-icon-btn.active,
 .preset-chip.utility.active {
-  border-color: var(--pc-accent);
-  color: var(--pc-accent);
-  background: color-mix(in srgb, var(--pc-accent) 12%, transparent);
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
+  background: var(--pc-primary-soft);
 }
 
 .gcode-macro-drawer {
@@ -1944,7 +1935,7 @@ onBeforeUnmount(() => {
   outline: none;
 }
 .macro-search-input:focus {
-  border-color: var(--pc-accent);
+  border-color: var(--pc-primary);
 }
 
 .macro-internal-toggle {
@@ -1988,8 +1979,8 @@ onBeforeUnmount(() => {
   transition: border-color 0.15s, color 0.15s;
 }
 .macro-btn:hover {
-  border-color: var(--pc-accent);
-  color: var(--pc-accent);
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
 }
 .macro-btn.internal {
   opacity: 0.72;
@@ -2004,15 +1995,15 @@ onBeforeUnmount(() => {
   font-size: 10px;
   padding: 0 4px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--pc-accent) 14%, transparent);
-  color: var(--pc-accent);
+  background: var(--pc-primary-soft);
+  color: var(--pc-primary);
   flex-shrink: 0;
 }
 
 .gcode-inline-link {
   border: none;
   background: transparent;
-  color: var(--pc-accent);
+  color: var(--pc-primary);
   font-size: inherit;
   cursor: pointer;
   padding: 0 2px;

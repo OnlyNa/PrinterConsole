@@ -20,9 +20,13 @@ const STREAM_IDLE_TIMEOUT_MS = 15_000
 const SNAPSHOT_FETCH_TIMEOUT_MS = 6_000
 const SNAPSHOT_POLL_INTERVAL_MS = 1_000
 
-const props = defineProps<{
-  devView: DeviceView
-}>()
+const props = withDefaults(
+  defineProps<{
+    devView: DeviceView
+    showModeTabs?: boolean
+  }>(),
+  { showModeTabs: false },
+)
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -522,7 +526,7 @@ onBeforeUnmount(() => {
     <div class="camera-head">
       <div class="camera-head-left">
         <span class="camera-dot" :class="statusBadge.cls" />
-        <div class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
+        <div v-if="showModeTabs" class="pane-tabs" role="tablist" aria-label="右侧调试面板切换">
           <button type="button" role="tab" aria-selected="false" class="pane-tab" @click="emit('switch-mode', 'gcode')">
             G-code
           </button>
@@ -531,24 +535,30 @@ onBeforeUnmount(() => {
           </button>
           <button type="button" role="tab" aria-selected="true" class="pane-tab active">摄像头</button>
         </div>
-        <span class="camera-state-pill" :class="statusBadge.cls">{{ statusBadge.label }}</span>
+        <span v-else class="panel-head-title">机内摄像头</span>
+        <span
+          class="pc-status-pill compact"
+          :class="statusBadge.cls === 'ready' ? 'green' : statusBadge.cls === 'connecting' ? 'amber' : statusBadge.cls === 'error' ? 'red' : ''"
+        >
+          {{ statusBadge.label }}
+        </span>
       </div>
 
       <div class="camera-head-actions">
-        <button type="button" class="camera-icon-btn" title="刷新摄像头" @click="loadCameras(true)">
-          刷新
-        </button>
         <button
           v-if="activeCamera?.has_snapshot"
           type="button"
-          class="camera-icon-btn"
+          class="pc-btn pc-btn-xs pc-btn-ghost"
           title="保存当前摄像头抓拍照片"
           :disabled="downloadingSnapshot"
           @click="handleSaveSnapshot"
         >
-          拍照
+          保存照片
         </button>
-        <button type="button" class="camera-icon-btn" title="收起面板" @click="emit('close')">关闭</button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="刷新摄像头" @click="loadCameras(true)">
+          刷新
+        </button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</button>
       </div>
     </div>
 
@@ -567,11 +577,11 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="camera-controls-right">
-        <div class="mode-switch" role="group" aria-label="画面模式">
+        <div class="pc-seg" role="group" aria-label="画面模式">
           <button
             type="button"
-            class="mode-btn"
-            :class="{ active: viewMode === 'stream' }"
+            class="pc-seg-btn mode-seg-btn"
+            :aria-pressed="viewMode === 'stream'"
             :disabled="!activeCamera.has_stream"
             @click="switchViewMode('stream')"
           >
@@ -579,15 +589,15 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="mode-btn"
-            :class="{ active: viewMode === 'snapshot' }"
+            class="pc-seg-btn mode-seg-btn"
+            :aria-pressed="viewMode === 'snapshot'"
             :disabled="!activeCamera.has_snapshot"
             @click="switchViewMode('snapshot')"
           >
-            抓拍
+            定时抓拍
           </button>
         </div>
-        <button type="button" class="camera-icon-btn" @click="togglePaused">
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" :aria-pressed="paused" @click="togglePaused">
           {{ paused ? '继续' : '暂停' }}
         </button>
       </div>
@@ -680,9 +690,23 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
+  height: 38px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--pc-border);
   background: var(--pc-surface-alt);
+}
+
+.panel-head-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pc-text);
+  white-space: nowrap;
+}
+
+.mode-seg-btn {
+  min-block-size: 20px;
+  padding: 0 7px;
+  font-size: 11px;
 }
 
 .camera-head-left {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NEmpty, NInput, NModal, NPagination, NRadio, NRadioGroup, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
+import BatchRenameModal from '../components/BatchRenameModal.vue'
+import DeviceBatchBar from '../components/DeviceBatchBar.vue'
 import DeviceDeleteModal from '../components/DeviceDeleteModal.vue'
 import GroupMoveModal from '../components/GroupMoveModal.vue'
 import PrinterCard from '../components/PrinterCard.vue'
@@ -170,6 +172,8 @@ const persistManualDisconnect = ref(false)
 const batchRunning = ref(false)
 const groupMoveOpen = ref(false)
 const groupMoveIds = ref<string[]>([])
+const batchRenameOpen = ref(false)
+const batchRenameIds = ref<string[]>([])
 
 const statusLabels: Record<StatusFilter, string> = {
   all: '全部',
@@ -196,6 +200,17 @@ function openBatchMoveGroup() {
   if (store.selectedDeviceIds.length === 0) return
   groupMoveIds.value = [...store.selectedDeviceIds]
   groupMoveOpen.value = true
+}
+
+function openBatchRename() {
+  if (store.selectedDeviceIds.length === 0) return
+  batchRenameIds.value = [...store.selectedDeviceIds]
+  batchRenameOpen.value = true
+}
+
+function openBatchUpgrade() {
+  if (store.selectedDeviceIds.length === 0) return
+  store.openFirmwareUpgrade([...store.selectedDeviceIds])
 }
 
 function selectStatusFilter(f: StatusFilter) {
@@ -283,11 +298,6 @@ onBeforeUnmount(() => {
   if (warmGcTimer !== null) clearInterval(warmGcTimer)
   if (navAwayTimer !== null) clearTimeout(navAwayTimer)
 })
-
-const groupOptions = computed(() => [
-  { label: `全部分组 (${store.devices.length})`, value: 'ALL' },
-  ...store.groups.map((g) => ({ label: `${g.name} (${g.count})`, value: g.name })),
-])
 
 const pagedDevices = computed(() => {
   const start = (page.value - 1) * pageSize
@@ -382,178 +392,151 @@ function toggleFullscreen() {
 <template>
   <div ref="overviewRef" class="overview-wrap">
     <div class="overview-filter-bar">
-      <nav class="seg-strip" aria-label="设备状态过滤">
-        <button
-          type="button"
-          class="seg-btn"
-          :class="{ active: store.statusFilter === 'all' }"
-          :aria-pressed="store.statusFilter === 'all'"
-          :title="`已管理设备 ${store.devices.length} 台 · 在线 ${store.onlineCount} 台 · 服务就绪 ${store.vncReadyCount} 台`"
-          @click="selectStatusFilter('all')"
-        >
-          <span>已管理</span>
-          <span class="mono seg-cnt">{{ store.devices.length }}</span>
-        </button>
-        <button
-          type="button"
-          class="seg-btn"
-          :class="{ active: store.statusFilter === 'streaming' }"
-          :aria-pressed="store.statusFilter === 'streaming'"
-          :title="`当前窗口实时画面 ${store.liveFrameCount} 台（远端服务就绪 ${store.vncReadyCount} 台 / 设备在线 ${store.onlineCount} 台）`"
-          @click="selectStatusFilter('streaming')"
-        >
-          <span class="dot dot-green" />
-          <span>本窗画面</span>
-          <span class="mono seg-cnt">{{ store.liveFrameCount }}</span>
-        </button>
-        <span class="seg-substat mono" title="远端设备在线数 / x11vnc 服务就绪数">
-          在线 {{ store.onlineCount }} · 就绪 {{ store.vncReadyCount }}
-        </span>
-        <button
-          type="button"
-          class="seg-btn"
-          :class="{ active: store.statusFilter === 'attention' }"
-          :aria-pressed="store.statusFilter === 'attention'"
-          @click="selectStatusFilter('attention')"
-        >
-          <span
-            class="dot"
-            :class="store.attentionBreakdown.security > 0 || store.attentionBreakdown.auth_failed > 0 ? 'dot-red' : 'dot-amber'"
-          />
-          <span>待处理</span>
-          <span class="mono seg-cnt">{{ store.attentionCount }}</span>
-        </button>
-        <button
-          type="button"
-          class="seg-btn"
-          :class="{ active: store.statusFilter === 'offline' }"
-          :aria-pressed="store.statusFilter === 'offline'"
-          @click="selectStatusFilter('offline')"
-        >
-          <span class="dot dot-red" />
-          <span>离线</span>
-          <span class="mono seg-cnt">{{ store.offlineCount }}</span>
-        </button>
-      </nav>
+      <div class="filter-bar-left">
+        <nav class="pc-seg" aria-label="设备状态过滤">
+          <button
+            type="button"
+            class="pc-seg-btn"
+            :aria-pressed="store.statusFilter === 'all'"
+            :title="`已管理设备 ${store.devices.length} 台 · 在线 ${store.onlineCount} 台 · 服务就绪 ${store.vncReadyCount} 台`"
+            @click="selectStatusFilter('all')"
+          >
+            <span>已管理</span>
+            <span class="mono seg-cnt">{{ store.devices.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="pc-seg-btn"
+            :aria-pressed="store.statusFilter === 'streaming'"
+            :title="`当前窗口实时画面 ${store.liveFrameCount} 台（远端服务就绪 ${store.vncReadyCount} 台 / 设备在线 ${store.onlineCount} 台）`"
+            @click="selectStatusFilter('streaming')"
+          >
+            <span class="dot dot-green" />
+            <span>本窗画面</span>
+            <span class="mono seg-cnt">{{ store.liveFrameCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="pc-seg-btn"
+            :aria-pressed="store.statusFilter === 'attention'"
+            @click="selectStatusFilter('attention')"
+          >
+            <span
+              class="dot"
+              :class="store.attentionBreakdown.security > 0 || store.attentionBreakdown.auth_failed > 0 ? 'dot-red' : 'dot-amber'"
+            />
+            <span>待处理</span>
+            <span class="mono seg-cnt">{{ store.attentionCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="pc-seg-btn"
+            :aria-pressed="store.statusFilter === 'offline'"
+            @click="selectStatusFilter('offline')"
+          >
+            <span class="dot dot-red" />
+            <span>离线</span>
+            <span class="mono seg-cnt">{{ store.offlineCount }}</span>
+          </button>
+        </nav>
 
-      <div class="seg-strip grid-switcher" role="group" aria-label="每行列数">
-        <button
-          type="button"
-          class="grid-icon-btn"
-          :class="{ active: store.effectiveGridCols <= 2 }"
-          :disabled="2 > store.maxSupportedCols"
-          :aria-label="2 > store.maxSupportedCols ? `当前视口宽度仅支持 ${store.maxSupportedCols} 列` : '2列视图'"
-          :aria-pressed="store.effectiveGridCols <= 2"
-          :title="2 > store.maxSupportedCols ? `当前视口宽度仅支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '2列视图'"
-          @click="store.setGridCols(2)"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2" />
-            <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2" />
-            <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2" />
-            <rect x="9" y="9" width="5.5" height="5.5" rx="1.2" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="grid-icon-btn"
-          :class="{ active: store.effectiveGridCols === 3 }"
-          :disabled="3 > store.maxSupportedCols"
-          :aria-label="3 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列` : '3列视图'"
-          :aria-pressed="store.effectiveGridCols === 3"
-          :title="3 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '3列视图'"
-          @click="store.setGridCols(3)"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="3.5" height="3.5" rx="0.8" />
-            <rect x="6.25" y="1.5" width="3.5" height="3.5" rx="0.8" />
-            <rect x="11" y="1.5" width="3.5" height="3.5" rx="0.8" />
-            <rect x="1.5" y="6.25" width="3.5" height="3.5" rx="0.8" />
-            <rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.8" />
-            <rect x="11" y="6.25" width="3.5" height="3.5" rx="0.8" />
-            <rect x="1.5" y="11" width="3.5" height="3.5" rx="0.8" />
-            <rect x="6.25" y="11" width="3.5" height="3.5" rx="0.8" />
-            <rect x="11" y="11" width="3.5" height="3.5" rx="0.8" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="grid-icon-btn"
-          :class="{ active: store.effectiveGridCols === 4 }"
-          :disabled="4 > store.maxSupportedCols"
-          :aria-label="4 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列` : '4列视图'"
-          :aria-pressed="store.effectiveGridCols === 4"
-          :title="4 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '4列视图'"
-          @click="store.setGridCols(4)"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1" y="1" width="2.6" height="2.6" rx="0.6" />
-            <rect x="4.8" y="1" width="2.6" height="2.6" rx="0.6" />
-            <rect x="8.6" y="1" width="2.6" height="2.6" rx="0.6" />
-            <rect x="12.4" y="1" width="2.6" height="2.6" rx="0.6" />
-            <rect x="1" y="4.8" width="2.6" height="2.6" rx="0.6" />
-            <rect x="4.8" y="4.8" width="2.6" height="2.6" rx="0.6" />
-            <rect x="8.6" y="4.8" width="2.6" height="2.6" rx="0.6" />
-            <rect x="12.4" y="4.8" width="2.6" height="2.6" rx="0.6" />
-            <rect x="1" y="8.6" width="2.6" height="2.6" rx="0.6" />
-            <rect x="4.8" y="8.6" width="2.6" height="2.6" rx="0.6" />
-            <rect x="8.6" y="8.6" width="2.6" height="2.6" rx="0.6" />
-            <rect x="12.4" y="8.6" width="2.6" height="2.6" rx="0.6" />
-            <rect x="1" y="12.4" width="2.6" height="2.6" rx="0.6" />
-            <rect x="4.8" y="12.4" width="2.6" height="2.6" rx="0.6" />
-            <rect x="8.6" y="12.4" width="2.6" height="2.6" rx="0.6" />
-            <rect x="12.4" y="12.4" width="2.6" height="2.6" rx="0.6" />
-          </svg>
-        </button>
-      </div>
-    </div>
-
-    <div class="subbar">
-      <div class="subbar-left">
         <NInput
           :value="searchDraft"
           size="small"
           clearable
-          placeholder="搜索名称 / IP / 分组..."
-          style="width: 220px"
+          placeholder="搜索名称 / IP..."
+          style="width: 200px"
           @update:value="onSearchInput"
         />
-        <NSelect
-          v-model:value="store.selectedGroup"
-          size="small"
-          :options="groupOptions"
-          style="width: 170px"
-        />
-        <span class="count-hint">共 {{ store.filteredDevices.length }} 台</span>
-        <NButton v-if="pagedDevices.length > 0" size="tiny" quaternary @click="toggleSelectPage">
+        <span class="count-hint mono" title="远端设备在线数 / x11vnc 服务就绪数">
+          共 {{ store.filteredDevices.length }} 台 · 在线 {{ store.onlineCount }} · 就绪 {{ store.vncReadyCount }}
+        </span>
+        <button
+          v-if="pagedDevices.length > 0"
+          type="button"
+          class="pc-btn pc-btn-xs pc-btn-ghost"
+          @click="toggleSelectPage"
+        >
           {{ pageAllSelected ? '取消本页全选' : '全选本页' }}
-        </NButton>
-        <template v-if="store.selectedDeviceIds.length > 0">
-          <span class="count-hint">已选 {{ store.selectedDeviceIds.length }} 台</span>
-          <NButton size="tiny" secondary @click="openBatchMoveGroup">移动分组</NButton>
-          <NButton size="tiny" quaternary @click="store.clearSelectedDevices()">清空</NButton>
-        </template>
+        </button>
       </div>
 
-      <div class="subbar-dock">
-        <button class="dock-btn" type="button" @click="openBatchModal('reconnect')">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-            <path d="M21 3v5h-5" />
-          </svg>
-          <span>重连在线</span>
-        </button>
-        <span class="dock-sep" />
-        <button class="dock-btn danger" type="button" @click="openBatchModal('disconnect')">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-            <line x1="12" y1="2" x2="12" y2="12" />
-          </svg>
-          <span>批量断开</span>
-        </button>
-        <span class="dock-sep" />
-        <button class="dock-btn" :class="{ active: isFullscreen }" type="button" @click="toggleFullscreen">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <div class="filter-bar-right">
+        <div class="pc-seg" role="group" aria-label="每行列数">
+          <button
+            type="button"
+            class="pc-seg-btn grid-icon-btn"
+            :disabled="2 > store.maxSupportedCols"
+            :aria-label="2 > store.maxSupportedCols ? `当前视口宽度仅支持 ${store.maxSupportedCols} 列` : '2列视图'"
+            :aria-pressed="store.effectiveGridCols <= 2"
+            :title="2 > store.maxSupportedCols ? `当前视口宽度仅支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '2列视图'"
+            @click="store.setGridCols(2)"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2" />
+              <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2" />
+              <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2" />
+              <rect x="9" y="9" width="5.5" height="5.5" rx="1.2" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="pc-seg-btn grid-icon-btn"
+            :disabled="3 > store.maxSupportedCols"
+            :aria-label="3 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列` : '3列视图'"
+            :aria-pressed="store.effectiveGridCols === 3"
+            :title="3 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '3列视图'"
+            @click="store.setGridCols(3)"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="3.5" height="3.5" rx="0.8" />
+              <rect x="6.25" y="1.5" width="3.5" height="3.5" rx="0.8" />
+              <rect x="11" y="1.5" width="3.5" height="3.5" rx="0.8" />
+              <rect x="1.5" y="6.25" width="3.5" height="3.5" rx="0.8" />
+              <rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.8" />
+              <rect x="11" y="6.25" width="3.5" height="3.5" rx="0.8" />
+              <rect x="1.5" y="11" width="3.5" height="3.5" rx="0.8" />
+              <rect x="6.25" y="11" width="3.5" height="3.5" rx="0.8" />
+              <rect x="11" y="11" width="3.5" height="3.5" rx="0.8" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="pc-seg-btn grid-icon-btn"
+            :disabled="4 > store.maxSupportedCols"
+            :aria-label="4 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列` : '4列视图'"
+            :aria-pressed="store.effectiveGridCols === 4"
+            :title="4 > store.maxSupportedCols ? `当前视口宽度最多支持 ${store.maxSupportedCols} 列，拉宽窗口后自动恢复` : '4列视图'"
+            @click="store.setGridCols(4)"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="1" y="1" width="2.6" height="2.6" rx="0.6" />
+              <rect x="4.8" y="1" width="2.6" height="2.6" rx="0.6" />
+              <rect x="8.6" y="1" width="2.6" height="2.6" rx="0.6" />
+              <rect x="12.4" y="1" width="2.6" height="2.6" rx="0.6" />
+              <rect x="1" y="4.8" width="2.6" height="2.6" rx="0.6" />
+              <rect x="4.8" y="4.8" width="2.6" height="2.6" rx="0.6" />
+              <rect x="8.6" y="4.8" width="2.6" height="2.6" rx="0.6" />
+              <rect x="12.4" y="4.8" width="2.6" height="2.6" rx="0.6" />
+              <rect x="1" y="8.6" width="2.6" height="2.6" rx="0.6" />
+              <rect x="4.8" y="8.6" width="2.6" height="2.6" rx="0.6" />
+              <rect x="8.6" y="8.6" width="2.6" height="2.6" rx="0.6" />
+              <rect x="12.4" y="8.6" width="2.6" height="2.6" rx="0.6" />
+              <rect x="1" y="12.4" width="2.6" height="2.6" rx="0.6" />
+              <rect x="4.8" y="12.4" width="2.6" height="2.6" rx="0.6" />
+              <rect x="8.6" y="12.4" width="2.6" height="2.6" rx="0.6" />
+              <rect x="12.4" y="12.4" width="2.6" height="2.6" rx="0.6" />
+            </svg>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="pc-btn pc-btn-sm pc-btn-secondary"
+          :aria-pressed="isFullscreen"
+          @click="toggleFullscreen"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="15 3 21 3 21 9" />
             <polyline points="9 21 3 21 3 15" />
             <line x1="21" y1="3" x2="14" y2="10" />
@@ -563,6 +546,16 @@ function toggleFullscreen() {
         </button>
       </div>
     </div>
+
+    <DeviceBatchBar
+      :count="store.selectedDeviceIds.length"
+      @upgrade="openBatchUpgrade"
+      @reconnect="openBatchModal('reconnect')"
+      @move-group="openBatchMoveGroup"
+      @rename="openBatchRename"
+      @disconnect="openBatchModal('disconnect')"
+      @clear="store.clearSelectedDevices()"
+    />
 
     <div v-if="hasActiveFilters" class="active-filter-chips">
       <NTag v-if="store.searchQuery.trim()" size="small" closable @close="store.searchQuery = ''">
@@ -812,6 +805,11 @@ function toggleFullscreen() {
       v-model:show="groupMoveOpen"
       :device-ids="groupMoveIds"
     />
+    <BatchRenameModal
+      v-model:show="batchRenameOpen"
+      :device-ids="batchRenameIds"
+      @renamed="store.clearSelectedDevices()"
+    />
     <DeviceDeleteModal />
   </div>
 </template>
@@ -831,46 +829,16 @@ function toggleFullscreen() {
   flex-wrap: wrap;
   gap: 8px 12px;
 }
-.seg-strip {
-  display: inline-flex;
+.filter-bar-left,
+.filter-bar-right {
+  display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 8px;
-  background: var(--pc-surface-alt);
-  border: 1px solid var(--pc-border);
   flex-wrap: wrap;
-}
-.seg-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 6px;
-  border: none;
-  background: transparent;
-  color: var(--pc-muted);
-  font-size: 12px;
-  cursor: pointer;
-  transition: color 0.15s, background-color 0.15s;
-}
-.seg-btn:hover {
-  color: var(--pc-text);
-}
-.seg-btn.active {
-  background: var(--pc-surface);
-  color: var(--pc-text);
-  font-weight: 500;
+  gap: 8px;
 }
 .seg-cnt {
   font-size: var(--pc-fs-meta);
   opacity: 0.85;
-}
-.seg-substat {
-  font-size: 12px;
-  color: var(--pc-muted);
-  padding: 0 8px;
-  white-space: nowrap;
 }
 .dot {
   width: 7px;
@@ -888,85 +856,13 @@ function toggleFullscreen() {
   background: var(--pc-red);
 }
 .grid-icon-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
-  color: var(--pc-muted);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-.grid-icon-btn:hover:not(:disabled) {
-  color: var(--pc-text);
-}
-.grid-icon-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-.grid-icon-btn.active {
-  background: rgba(52, 211, 153, 0.14);
-  color: var(--pc-green);
-}
-.subbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.subbar-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  min-inline-size: 28px;
+  padding: 0 5px;
 }
 .count-hint {
   font-size: 12px;
   color: var(--pc-muted);
-}
-.subbar-dock {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border-radius: 9px;
-  border: 1px solid var(--pc-border);
-  background: var(--pc-surface);
-  gap: 2px;
-}
-.dock-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--pc-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.dock-btn:hover {
-  background: var(--pc-hover);
-  color: var(--pc-text);
-}
-.dock-btn.active {
-  background: var(--pc-surface-alt);
-  color: var(--pc-green);
-}
-.dock-btn.danger:hover {
-  background: rgba(248, 113, 113, 0.12);
-  color: var(--pc-red);
-}
-.dock-sep {
-  width: 1px;
-  height: 14px;
-  background: var(--pc-border);
+  white-space: nowrap;
 }
 .empty-wrap {
   flex: 1;

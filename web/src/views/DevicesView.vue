@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NDataTable, NDropdown, NEmpty, NInput, NInputNumber, NModal, NRadio, NRadioGroup, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
+import { NButton, NDataTable, NDropdown, NEmpty, NInput, NSelect, NSpace, NSpin, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns, DataTableRowKey, DropdownOption } from 'naive-ui'
+import BatchRenameModal from '../components/BatchRenameModal.vue'
+import DeviceBatchBar from '../components/DeviceBatchBar.vue'
 import DeviceDeleteModal from '../components/DeviceDeleteModal.vue'
 import GroupMoveModal from '../components/GroupMoveModal.vue'
 import { useConsoleStore } from '../stores/console'
@@ -42,16 +44,7 @@ const checkedRowKeys = ref<DataTableRowKey[]>([])
 const groupMoveOpen = ref(false)
 const groupMoveIds = ref<string[]>([])
 const batchRenameOpen = ref(false)
-const renameMode = ref<'sequence' | 'ip_last'>('sequence')
-const renamePrefix = ref('东区-')
-const renameStart = ref(1)
-const renameSuffix = ref('号机')
-const renamingBatch = ref(false)
-
-const groupOptions = computed(() => [
-  { label: `全部分组 (${store.devices.length})`, value: 'ALL' },
-  ...store.groups.map((g) => ({ label: `${g.name} (${g.count})`, value: g.name })),
-])
+const batchRenameIds = ref<string[]>([])
 
 const statusOptions: Array<{ label: string; value: StatusFilter }> = [
   { label: '全部状态', value: 'all' },
@@ -112,39 +105,14 @@ const hasActiveFilters = computed(
     store.attentionCategory !== 'all',
 )
 
-const selectedDevicesForRename = computed(() => {
-  const keySet = new Set(checkedRowKeys.value.map(String))
-  return store.filteredDevices.filter((v) => keySet.has(v.device.id))
-})
-
-const renamePreviewList = computed(() =>
-  selectedDevicesForRename.value.map((v, idx) => {
-    const token =
-      renameMode.value === 'sequence'
-        ? String(renameStart.value + idx).padStart(2, '0')
-        : v.device.host.split('.').pop() || String(idx + 1)
-    return {
-      id: v.device.id,
-      host: v.device.host,
-      oldName: v.device.name,
-      newName: `${renamePrefix.value}${token}${renameSuffix.value}`.trim(),
-    }
-  }),
-)
-
 function openBatchRename() {
-  if (checkedRowKeys.value.length === 0) {
-    message.info('请先勾选需要批量重命名的设备')
-    return
-  }
+  if (checkedRowKeys.value.length === 0) return
+  batchRenameIds.value = checkedRowKeys.value.map(String)
   batchRenameOpen.value = true
 }
 
 function openBatchMoveGroup() {
-  if (checkedRowKeys.value.length === 0) {
-    message.info('请先勾选需要移动分组的设备')
-    return
-  }
+  if (checkedRowKeys.value.length === 0) return
   groupMoveIds.value = checkedRowKeys.value.map(String)
   groupMoveOpen.value = true
 }
@@ -161,35 +129,24 @@ function handleGroupMoved() {
   groupMoveIds.value = []
 }
 
-async function applyBatchRename() {
-  renamingBatch.value = true
-  let ok = 0
-  let fail = 0
-  try {
-    const items = renamePreviewList.value.filter((item) => Boolean(item.newName))
-    let cursor = 0
-    const workers = Array.from({ length: Math.min(4, items.length) }, async () => {
-      while (cursor < items.length) {
-        const item = items[cursor++]
-        try {
-          await store.renameDevice(item.id, item.newName)
-          ok++
-        } catch {
-          fail++
-        }
-      }
-    })
-    await Promise.all(workers)
-    if (fail > 0) {
-      message.warning(`批量重命名完成：成功 ${ok} 台，失败 ${fail} 台`)
-    } else {
-      message.success(`已批量重命名 ${ok} 台设备`)
-    }
-    batchRenameOpen.value = false
-    checkedRowKeys.value = []
-  } finally {
-    renamingBatch.value = false
+async function handleBatchReconnect() {
+  const ids = checkedRowKeys.value.map(String)
+  if (ids.length === 0) return
+  const res = await store.reconnectDevices(ids)
+  if (res.failed.length > 0) {
+    message.warning(`重连完成：成功 ${res.succeeded} 台，失败 ${res.failed.length} 台`)
+  } else {
+    message.success(`已发起重连 ${res.succeeded} 台设备`)
   }
+  checkedRowKeys.value = []
+}
+
+async function handleBatchDisconnect() {
+  const ids = checkedRowKeys.value.map(String)
+  if (ids.length === 0) return
+  const res = await store.disconnectDevices(ids, { persistManualDisconnect: false })
+  message.info(`已临时断开 ${res.disconnected} 台设备预览流`)
+  checkedRowKeys.value = []
 }
 
 async function handleTest(v: DeviceView) {
@@ -412,13 +369,6 @@ const columns: DataTableColumns<DeviceView> = [
       </div>
       <NSpace size="small">
         <NButton size="small" secondary @click="store.openFirmwareHistory()">升级记录</NButton>
-        <NButton size="small" type="primary" :disabled="!checkedRowKeys.length" @click="store.openFirmwareUpgrade(checkedRowKeys.map(String))">批量升级固件 ({{ checkedRowKeys.length }})</NButton>
-        <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchMoveGroup">
-          批量移动分组 ({{ checkedRowKeys.length }})
-        </NButton>
-        <NButton size="small" secondary :disabled="checkedRowKeys.length === 0" @click="openBatchRename">
-          批量重命名 ({{ checkedRowKeys.length }})
-        </NButton>
       </NSpace>
     </div>
 
@@ -427,15 +377,9 @@ const columns: DataTableColumns<DeviceView> = [
         :value="searchDraft"
         size="small"
         clearable
-        placeholder="搜索名称 / IP / 分组 / 版本号..."
+        placeholder="搜索名称 / IP / 版本号..."
         style="width: 235px"
         @update:value="onSearchInput"
-      />
-      <NSelect
-        v-model:value="store.selectedGroup"
-        size="small"
-        :options="groupOptions"
-        style="width: 165px"
       />
       <NSelect
         v-model:value="store.statusFilter"
@@ -476,6 +420,16 @@ const columns: DataTableColumns<DeviceView> = [
         <NButton size="tiny" quaternary type="primary" @click="store.clearFilters()">清空筛选</NButton>
       </div>
     </div>
+
+    <DeviceBatchBar
+      :count="checkedRowKeys.length"
+      @upgrade="store.openFirmwareUpgrade(checkedRowKeys.map(String))"
+      @reconnect="handleBatchReconnect"
+      @move-group="openBatchMoveGroup"
+      @rename="openBatchRename"
+      @disconnect="handleBatchDisconnect"
+      @clear="checkedRowKeys = []"
+    />
 
     <div v-if="store.loading && !store.initialLoaded && store.devices.length === 0" class="filter-empty-box" style="text-align: center">
       <NSpin size="small" />
@@ -521,36 +475,11 @@ const columns: DataTableColumns<DeviceView> = [
     />
     <DeviceDeleteModal />
 
-    <NModal v-model:show="batchRenameOpen" preset="card" title="批量规范命名" style="width: 540px; max-width: 94vw">
-      <div class="rename-modal-body">
-        <NRadioGroup v-model:value="renameMode">
-          <NSpace>
-            <NRadio value="sequence">按工位序号递增（如 东区-01号机）</NRadio>
-            <NRadio value="ip_last">按 IP 末段编号（如 东区-197号机）</NRadio>
-          </NSpace>
-        </NRadioGroup>
-        <NSpace align="center" wrap>
-          <NInput v-model:value="renamePrefix" size="small" placeholder="前缀，如 东区-" style="width: 150px" />
-          <NInputNumber v-if="renameMode === 'sequence'" v-model:value="renameStart" size="small" :min="1" style="width: 96px" />
-          <NInput v-model:value="renameSuffix" size="small" placeholder="后缀，如 号机" style="width: 120px" />
-        </NSpace>
-        <div class="rename-preview-list">
-          <div v-for="item in renamePreviewList" :key="item.id" class="rename-preview-row mono">
-            <span>{{ item.oldName }} ({{ item.host }})</span>
-            <span>→</span>
-            <strong>{{ item.newName }}</strong>
-          </div>
-        </div>
-      </div>
-      <template #footer>
-        <NSpace justify="end">
-          <NButton @click="batchRenameOpen = false">取消</NButton>
-          <NButton type="primary" :loading="renamingBatch" @click="applyBatchRename">
-            确认重命名 ({{ renamePreviewList.length }} 台)
-          </NButton>
-        </NSpace>
-      </template>
-    </NModal>
+    <BatchRenameModal
+      v-model:show="batchRenameOpen"
+      :device-ids="batchRenameIds"
+      @renamed="checkedRowKeys = []; batchRenameIds = []"
+    />
   </div>
 </template>
 

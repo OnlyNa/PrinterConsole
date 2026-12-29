@@ -411,16 +411,18 @@ onBeforeUnmount(() => {
             摄像头
           </button>
         </div>
-        <span v-else class="term-title" :title="devView.device.name">{{ devView.device.name }}</span>
+        <span v-else class="term-title">SSH 终端</span>
         <span class="term-host mono truncate">
           {{ remoteUser || devView.device.ssh_user }}@{{ remoteHost || devView.device.host }}
         </span>
       </div>
       <div class="term-head-actions">
-        <span class="term-state-badge">{{ statusLabel }}</span>
-        <button type="button" class="term-icon-btn" title="清屏" @click="clearOutput">清屏</button>
-        <button type="button" class="term-icon-btn" title="重新连接 SSH 终端" @click="connectSocket">重连</button>
-        <button type="button" class="term-icon-btn" title="收起命令行面板" @click="emit('close')">关闭</button>
+        <span class="pc-status-pill compact" :class="connState === 'ready' ? 'green' : connState === 'connecting' ? 'amber' : connState === 'error' ? 'red' : ''">
+          {{ statusLabel }}
+        </span>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="清屏" @click="clearOutput">清屏</button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" title="重新连接 SSH 终端" @click="connectSocket">重连</button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="收起面板" title="收起面板" @click="emit('close')">✕</button>
       </div>
     </div>
 
@@ -429,7 +431,7 @@ onBeforeUnmount(() => {
         v-for="preset in PRESETS"
         :key="preset.label"
         type="button"
-        class="preset-chip"
+        class="pc-btn pc-btn-xs pc-btn-secondary preset-chip"
         :disabled="connState !== 'ready'"
         :title="`${preset.command}\n点击立即执行 · Shift+点击仅填入`"
         @click="handlePresetClick(preset, $event)"
@@ -464,13 +466,13 @@ onBeforeUnmount(() => {
 }
 
 .term-head {
-  flex-wrap: wrap;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
+  height: 38px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--pc-border);
   background: var(--pc-surface-alt);
 }

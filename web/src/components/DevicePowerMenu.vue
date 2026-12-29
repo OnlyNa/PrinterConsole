@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NModal, NPopover, NSpin, useMessage } from 'naive-ui'
+import { NButton, NModal, NPopover, NSpace, NSpin, useMessage } from 'naive-ui'
 import { api } from '../api/client'
 import type { DevicePowerOverview, DeviceView, MoonrakerServiceStatus, PowerActionType } from '../types'
 
@@ -16,11 +16,22 @@ interface PendingConfirm {
 
 const props = defineProps<{
   devView: DeviceView
+  streamActive?: boolean
 }>()
+
+const emit = defineEmits<{
+  (e: 'ops-action', key: string): void
+}>()
+
+function triggerOps(key: string) {
+  popoverShow.value = false
+  emit('ops-action', key)
+}
 
 const message = useMessage()
 
 const popoverShow = ref(false)
+const servicesExpanded = ref(false)
 const loading = ref(false)
 const overview = ref<DevicePowerOverview | null>(null)
 const pending = ref<PendingConfirm | null>(null)
@@ -120,8 +131,8 @@ function requestEmergencyStop() {
   })
 }
 
-function requestServiceAction(svc: MoonrakerServiceStatus, action: 'service_restart' | 'service_start' | 'service_stop') {
-  const verb = action === 'service_restart' ? '重启' : action === 'service_start' ? '启动' : '停止'
+function requestServiceAction(svc: MoonrakerServiceStatus, action: 'service_restart' | 'service_start') {
+  const verb = action === 'service_restart' ? '重启' : '启动'
   const extra =
     isMoonrakerService(svc.name) && action === 'service_restart'
       ? 'Moonraker 重启期间连接会短暂中断，数秒后自动恢复。'
@@ -133,30 +144,19 @@ function requestServiceAction(svc: MoonrakerServiceStatus, action: 'service_rest
     title: `确认${verb}服务 ${svc.name}`,
     description: extra,
     confirmLabel: `确认${verb}`,
-    danger: action === 'service_stop',
+    danger: false,
   })
 }
 
-function requestHostPower(action: 'host_reboot' | 'host_shutdown') {
-  if (action === 'host_reboot') {
-    openConfirm({
-      kind: 'power',
-      action,
-      title: '确认重启上位机 (Host Reboot)',
-      description: '将立即重启打印机上位机操作系统，期间 VNC、SSH、Moonraker 和摄像头均会断开。',
-      confirmLabel: '确认重启主机',
-      danger: true,
-    })
-  } else {
-    openConfirm({
-      kind: 'power',
-      action,
-      title: '确认关闭上位机 (Host Shutdown)',
-      description: '将立即关闭打印机上位机操作系统，关机后需人工重新通电或开机才可恢复远程连接。',
-      confirmLabel: '确认关机',
-      danger: true,
-    })
-  }
+function requestHostReboot() {
+  openConfirm({
+    kind: 'power',
+    action: 'host_reboot',
+    title: '确认重启上位机 (Host Reboot)',
+    description: '将立即重启打印机上位机操作系统，期间 VNC、SSH、Moonraker 和摄像头均会断开。',
+    confirmLabel: '确认重启主机',
+    danger: true,
+  })
 }
 
 async function confirmExecute() {
@@ -207,6 +207,7 @@ watch(
   () => {
     overview.value = null
     popoverShow.value = false
+    servicesExpanded.value = false
     pending.value = null
   },
 )
@@ -221,22 +222,18 @@ watch(
     @update:show="handlePopoverUpdate"
   >
     <template #trigger>
-      <button type="button" class="dock-item power-trigger" title="Klipper / Moonraker 服务与主机电源控制">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-          <line x1="12" y1="2" x2="12" y2="12" />
-        </svg>
-        <span>电源 / 服务</span>
+      <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary power-trigger" title="电源、系统服务与远程画面运维">
+        <span>电源与运维 ▾</span>
       </button>
     </template>
 
     <div class="power-popover">
       <div class="power-head">
         <div class="power-head-left">
-          <span class="power-title">服务与电源</span>
+          <span class="power-title">Klipper 与上位机</span>
           <span class="power-pill" :class="klippyBadge.cls">{{ klippyBadge.label }}</span>
         </div>
-        <button type="button" class="power-refresh-btn" :disabled="loading" @click="loadOverview">
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" :disabled="loading" @click="loadOverview">
           {{ loading ? '刷新中' : '刷新' }}
         </button>
       </div>
@@ -246,73 +243,99 @@ watch(
       </div>
 
       <div class="power-section">
-        <div class="power-section-title">Klipper 控制</div>
         <div class="power-btn-grid">
-          <button type="button" class="power-action-btn" @click="requestKlipperRestart">重启 Klipper</button>
-          <button type="button" class="power-action-btn" @click="requestFirmwareRestart">固件重启</button>
+          <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="requestKlipperRestart">重启 Klipper</button>
+          <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" @click="requestFirmwareRestart">固件重启</button>
         </div>
-        <button type="button" class="power-action-btn danger full" @click="requestEmergencyStop">
-          紧急停机 (M112)
-        </button>
+        <button type="button" class="pc-btn pc-btn-xs pc-btn-danger-soft full" @click="requestHostReboot">重启上位机</button>
       </div>
 
-      <div class="power-section">
-        <div class="power-section-title">系统服务</div>
-        <div v-if="loading && !overview" class="power-loading">
-          <NSpin size="small" />
-          <span>读取服务列表...</span>
-        </div>
-        <div v-else-if="!overview || overview.services.length === 0" class="power-empty">
-          暂无可管理服务（或 Moonraker 不可达）
-        </div>
-        <div v-else class="power-service-list">
-          <div v-for="svc in overview.services" :key="svc.name" class="power-service-row">
-            <div class="power-service-info">
-              <span class="svc-dot" :class="serviceStateClass(svc)" :title="svc.active_state || '未知状态'" />
-              <span class="svc-name mono truncate" :title="svc.name">{{ svc.name }}</span>
-              <span v-if="svc.active_state" class="svc-state">{{ svc.active_state }}</span>
-            </div>
-            <div class="power-service-ops">
-              <button
-                type="button"
-                class="svc-op-btn"
-                title="重启服务"
-                @click="requestServiceAction(svc, 'service_restart')"
-              >
-                重启
-              </button>
-              <button
-                v-if="!isMoonrakerService(svc.name) && (svc.active_state || '').toLowerCase() !== 'active'"
-                type="button"
-                class="svc-op-btn"
-                title="启动服务"
-                @click="requestServiceAction(svc, 'service_start')"
-              >
-                启动
-              </button>
-              <button
-                v-if="!isMoonrakerService(svc.name) && (svc.active_state || '').toLowerCase() === 'active'"
-                type="button"
-                class="svc-op-btn danger"
-                title="停止服务"
-                @click="requestServiceAction(svc, 'service_stop')"
-              >
-                停止
-              </button>
+      <div class="power-section power-advanced-section">
+        <button
+          type="button"
+          class="power-collapse-toggle"
+          :aria-expanded="servicesExpanded"
+          @click="servicesExpanded = !servicesExpanded"
+        >
+          <span>系统服务 ({{ overview?.services?.length ?? 0 }})</span>
+          <span class="collapse-chevron">{{ servicesExpanded ? '▴' : '▾' }}</span>
+        </button>
+
+        <template v-if="servicesExpanded">
+          <div v-if="loading && !overview" class="power-loading">
+            <NSpin size="small" />
+            <span>读取服务列表...</span>
+          </div>
+          <div v-else-if="!overview || overview.services.length === 0" class="power-empty">
+            暂无可管理服务（或 Moonraker 不可达）
+          </div>
+          <div v-else class="power-service-list">
+            <div v-for="svc in overview.services" :key="svc.name" class="power-service-row">
+              <div class="power-service-info">
+                <span class="svc-dot" :class="serviceStateClass(svc)" :title="svc.active_state || '未知状态'" />
+                <span class="svc-name mono truncate" :title="svc.name">{{ svc.name }}</span>
+                <span v-if="svc.active_state" class="svc-state">{{ svc.active_state }}</span>
+              </div>
+              <div class="power-service-ops">
+                <button
+                  v-if="(svc.active_state || '').toLowerCase() === 'active' || !svc.active_state || isMoonrakerService(svc.name)"
+                  type="button"
+                  class="pc-btn pc-btn-xs pc-btn-ghost"
+                  title="重启服务"
+                  @click="requestServiceAction(svc, 'service_restart')"
+                >
+                  重启
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="pc-btn pc-btn-xs pc-btn-ghost"
+                  title="启动服务"
+                  @click="requestServiceAction(svc, 'service_start')"
+                >
+                  启动
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        </template>
       </div>
 
-      <div class="power-section">
-        <div class="power-section-title">上位机电源</div>
-        <div class="power-btn-grid">
-          <button type="button" class="power-action-btn danger" @click="requestHostPower('host_reboot')">重启主机</button>
-          <button type="button" class="power-action-btn danger" @click="requestHostPower('host_shutdown')">关闭主机</button>
+      <div class="power-section power-advanced-section">
+        <div class="power-section-title">远程画面与 SSH 通道</div>
+        <div class="ops-menu-list">
+          <button type="button" class="ops-menu-item" @click="triggerOps('reconnect')">重连画面通道</button>
+          <button type="button" class="ops-menu-item" @click="triggerOps('test')">测试 SSH/VNC 连接</button>
+          <button type="button" class="ops-menu-item" @click="triggerOps('restart_vnc')">重启远端画面服务 (x11vnc)</button>
+          <button type="button" class="ops-menu-item" @click="triggerOps('install_vnc')">安装 / 修复 x11vnc 服务</button>
+          <button
+            type="button"
+            class="ops-menu-item"
+            :class="{ danger: streamActive }"
+            @click="triggerOps(streamActive ? 'disconnect' : 'connect')"
+          >
+            {{ streamActive ? '断开预览连接' : '建立远程连接' }}
+          </button>
         </div>
       </div>
     </div>
   </NPopover>
+
+  <span class="pc-sep estop-sep" role="separator" aria-orientation="vertical" />
+
+  <button
+    type="button"
+    class="pc-btn pc-btn-sm pc-btn-danger estop-top-btn"
+    title="紧急停机 (M112)：立即切断电机与加热器"
+    @click="requestEmergencyStop"
+  >
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2" />
+      <line x1="12" y1="8" x2="12" y2="12" />
+      <line x1="12" y1="16" x2="12.01" y2="16" />
+    </svg>
+    <span>急停</span>
+  </button>
 
   <NModal
     :show="pending !== null"
@@ -332,41 +355,53 @@ watch(
       <p class="power-confirm-desc">{{ pending.description }}</p>
     </div>
     <template #footer>
-      <div class="power-confirm-footer">
-        <button type="button" class="power-footer-btn" :disabled="executing" @click="pending = null">取消</button>
-        <button
-          type="button"
-          class="power-footer-btn"
-          :class="pending?.danger ? 'danger' : 'primary'"
-          :disabled="executing"
+      <NSpace justify="end" size="small">
+        <NButton :disabled="executing" @click="pending = null">取消</NButton>
+        <NButton
+          :type="pending?.danger ? 'error' : 'primary'"
+          :loading="executing"
           @click="confirmExecute"
         >
           {{ executing ? '执行中...' : pending?.confirmLabel || '确认' }}
-        </button>
-      </div>
+        </NButton>
+      </NSpace>
     </template>
   </NModal>
 </template>
 
 <style scoped>
-.dock-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--pc-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+.estop-sep {
+  margin: 0 4px;
 }
-.dock-item:hover {
-  background: var(--pc-hover);
+
+.ops-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ops-menu-item {
+  width: 100%;
+  min-block-size: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
   color: var(--pc-text);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.ops-menu-item:hover {
+  background: var(--pc-hover);
+}
+.ops-menu-item.danger {
+  color: var(--pc-red);
+}
+.ops-menu-item.danger:hover {
+  background: var(--pc-red-soft);
 }
 
 .power-popover {
@@ -430,8 +465,8 @@ watch(
   cursor: pointer;
 }
 .power-refresh-btn:hover:not(:disabled) {
-  border-color: var(--pc-accent);
-  color: var(--pc-accent);
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
 }
 .power-refresh-btn:disabled {
   opacity: 0.6;
@@ -459,6 +494,32 @@ watch(
   color: var(--pc-muted);
 }
 
+.power-advanced-section {
+  padding-top: 6px;
+  border-top: 1px solid var(--pc-border);
+}
+
+.power-collapse-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--pc-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.power-collapse-toggle:hover {
+  color: var(--pc-text);
+}
+.collapse-chevron {
+  font-size: 11px;
+}
+
 .power-btn-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -477,8 +538,8 @@ watch(
   transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
 .power-action-btn:hover {
-  border-color: var(--pc-accent);
-  color: var(--pc-accent);
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
 }
 .power-action-btn.danger {
   border-color: rgba(239, 68, 68, 0.35);
@@ -575,8 +636,8 @@ watch(
   cursor: pointer;
 }
 .svc-op-btn:hover {
-  border-color: var(--pc-accent);
-  color: var(--pc-accent);
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
 }
 .svc-op-btn.danger:hover {
   border-color: var(--pc-red);
@@ -629,8 +690,8 @@ watch(
   cursor: pointer;
 }
 .power-footer-btn.primary {
-  background: var(--pc-accent);
-  border-color: var(--pc-accent);
+  background: var(--pc-primary);
+  border-color: var(--pc-primary);
   color: #fff;
 }
 .power-footer-btn.danger {

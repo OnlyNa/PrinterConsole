@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NCheckbox, NDropdown, NInput, NPopover, NProgress, NSpace, NSpin, NTag, NTooltip, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NDropdown, NInput, NPopover, NProgress, NSpace, NSpin, NTooltip, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import VncScreen, { RECONNECT_TIER_BRIEF_SEC, RECONNECT_TIER_LONG_SEC, RECONNECT_TIER_MEDIUM_SEC } from './VncScreen.vue'
 import { useConsoleStore } from '../stores/console'
@@ -366,20 +366,13 @@ function handleMoreAction(key: string) {
         <span class="status-dot" :style="{ backgroundColor: statusColor }" />
         <NPopover v-model:show="renameOpen" trigger="manual" placement="bottom-start">
           <template #trigger>
-            <button
-              type="button"
+            <span
               class="device-name-wrap"
-              :title="`${view.device.name}${dims ? ` (${dims.w}×${dims.h})` : ''} · 点击重命名`"
-              :aria-label="`重命名设备 ${view.device.name}`"
-              @click.stop="openInlineRename"
+              :title="`${view.device.name}${dims ? ` (${dims.w}×${dims.h})` : ''}`"
             >
               <span class="device-name">{{ view.device.name }}</span>
-              <svg class="rename-hint-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
-              </svg>
               <span v-if="isDuplicateName" class="dup-name-tag">重名</span>
-            </button>
+            </span>
           </template>
           <div class="rename-pop" @click.stop>
             <NInput
@@ -401,7 +394,7 @@ function handleMoreAction(key: string) {
           <template #trigger>
             <button
               type="button"
-              class="hdr-pill fw-card-pill"
+              class="pc-btn pc-btn-xs"
               :class="firmwareBadge.tone === 'warning' ? 'fw-card-warn' : 'fw-card-run'"
               @click.stop="store.openFirmwareHistory(firmwareBadge.taskId)"
             >
@@ -410,86 +403,28 @@ function handleMoreAction(key: string) {
           </template>
           {{ firmwareBadge.detail }} · 点击查看升级详情
         </NTooltip>
-        <NTag v-if="view.status.identity_conflict" size="tiny" type="error" :bordered="false">冲突</NTag>
-        <NTag v-if="view.status.control_mode === 'AI_CONTROL'" size="tiny" type="warning" :bordered="false">
+        <span v-if="view.status.identity_conflict" class="pc-status-pill compact red">冲突</span>
+        <span v-if="view.status.control_mode === 'AI_CONTROL'" class="pc-status-pill compact amber">
           {{ cardCols <= 2 ? 'AI 控制中' : 'AI' }}
-        </NTag>
-        <NTag v-else-if="store.isMyControl(view.status) && cardCols <= 3" size="tiny" type="success" :bordered="false">
+        </span>
+        <span v-else-if="store.isMyControl(view.status) && cardCols <= 3" class="pc-status-pill compact green">
           {{ cardCols <= 2 ? '你正在控制' : '已控' }}
-        </NTag>
-        <NTag v-else-if="view.status.control_mode === 'WEB_CONTROL' && cardCols <= 3" size="tiny" type="info" :bordered="false">
+        </span>
+        <span v-else-if="view.status.control_mode === 'WEB_CONTROL' && cardCols <= 3" class="pc-status-pill compact info">
           {{ cardCols <= 2 ? '他人控制中' : '他控' }}
-        </NTag>
+        </span>
 
-        <template v-if="view.status.control_mode === 'AI_CONTROL' && cardCols <= 2">
-          <button
-            type="button"
-            class="hdr-pill"
-            @click="emit('revoke-control', view.device.id)"
-          >
-            停止 AI 控制
-          </button>
-          <button
-            type="button"
-            class="hdr-pill danger"
-            @click="emit('takeover-control', view.device.id)"
-          >
-            人工接管
-          </button>
-        </template>
-
-        <NTooltip v-if="cardCols <= 3" trigger="hover">
-          <template #trigger>
-            <button type="button" class="hdr-pill" @click="store.logDrawerDeviceId = view.device.id">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-                <line x1="16" y1="13" x2="8" y2="13" />
-                <line x1="16" y1="17" x2="8" y2="17" />
-              </svg>
-              <span>日志</span>
-            </button>
-          </template>
-          打开日志导出面板
-        </NTooltip>
-
-        <template v-if="cardCols <= 2">
-          <button
-            v-if="!streamActive && !isConnectingStage && !isInstallingVnc"
-            type="button"
-            class="hdr-pill"
-            @click="emit('connect', view.device.id)"
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="5 3 19 12 5 21 5 3" />
-            </svg>
-            <span>连接</span>
-          </button>
-          <button
-            v-else-if="streamActive"
-            type="button"
-            class="hdr-pill muted-pill"
-            @click="emit('disconnect', view.device.id)"
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-              <line x1="12" y1="2" x2="12" y2="12" />
-            </svg>
-            <span>断开</span>
-          </button>
-        </template>
-
-        <button type="button" class="hdr-pill accent" @click="emit('open-control', view.device.id, true)">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-          <span>控制</span>
+        <button type="button" class="pc-btn pc-btn-sm pc-btn-soft" @click="emit('open-control', view.device.id, true)">
+          控制
         </button>
 
         <NDropdown trigger="click" :options="moreMenuOptions" @select="(k) => handleMoreAction(String(k))">
-          <button type="button" class="hdr-pill more-pill" title="更多操作" @click.stop>
-            <span>更多 ▾</span>
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon" title="更多操作" aria-label="更多操作" @click.stop>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="12" cy="5" r="2" />
+              <circle cx="12" cy="12" r="2" />
+              <circle cx="12" cy="19" r="2" />
+            </svg>
           </button>
         </NDropdown>
       </div>
@@ -744,30 +679,7 @@ function handleMoreAction(key: string) {
   align-items: center;
   gap: 5px;
   min-width: 0;
-  min-height: 28px;
-  padding: 0 4px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
   color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.device-name-wrap:hover {
-  background: var(--pc-hover);
-}
-.device-name-wrap:hover .device-name {
-  text-decoration: underline dotted var(--pc-muted);
-}
-.rename-hint-icon {
-  flex-shrink: 0;
-  color: var(--pc-muted);
-  opacity: 0.65;
-  transition: opacity 0.15s ease;
-}
-.device-name-wrap:hover .rename-hint-icon,
-.device-name-wrap:focus-visible .rename-hint-icon {
-  opacity: 1;
 }
 .dup-name-tag {
   flex-shrink: 0;

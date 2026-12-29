@@ -363,8 +363,8 @@ async function handleSubmit(event: SubmitEvent) {
         </section>
 
         <footer>
-          <button type="button" :disabled="saving" @click="emit('update:show', false)">取消</button>
-          <button type="submit" class="primary" :disabled="saving">
+          <button type="button" class="pc-btn pc-btn-md pc-btn-secondary" :disabled="saving" @click="emit('update:show', false)">取消</button>
+          <button type="submit" class="pc-btn pc-btn-md pc-btn-primary" :disabled="saving">
             <svg v-if="!editing && !saving" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
             {{ saving ? '保存中…' : editing ? '保存修改' : '添加设备' }}
           </button>
@@ -566,9 +566,6 @@ section:first-of-type .switch { margin-top: 7px; }
 .choices label:has(:checked) { color: var(--pc-blue); background: color-mix(in srgb, var(--pc-blue) 12%, var(--field)); }
 p { margin: 0; font-size: 12px; color: var(--muted); }
 footer { justify-content: flex-end; gap: 9px; padding: 17px 25px 19px; border-top: 1px solid var(--pc-border); }
-footer button { padding: 0 17px; border-radius: 7px; border: 1px solid var(--pc-border-strong); min-height: 39px; }
-.primary { gap: 7px; justify-content: center; min-width: 108px; font-weight: 600; color: white; background: #336fea; border-color: transparent; }
-.primary:hover { background: #2563d8; }
 @media (max-width: 800px) {
   .rail { display: none; }
   .device-dialog { width: min(520px, calc(100vw - 22px)); }

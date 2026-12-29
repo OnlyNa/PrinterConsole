@@ -654,16 +654,16 @@ describe('console store', () => {
       data: JSON.stringify({ type: 'ready', ssh_user: 'anisoprint', host: '192.168.10.10' }),
     })
     await nextTick()
-    expect(host.textContent).toContain('East-01')
+    expect(host.textContent).toContain('SSH 终端')
     expect(host.textContent).toContain('anisoprint@192.168.10.10')
 
-    // Switch device -> old socket closed, terminal reset, header updates to West-02
+    // Switch device -> old socket closed, terminal reset, header updates to West-02 endpoint
     currentView.value = v2
     await nextTick()
     expect(sockets[0].readyState).toBe(3)
     expect(sockets).toHaveLength(2)
     expect(term.resetCount).toBe(1)
-    expect(host.textContent).toContain('West-02')
+    expect(host.textContent).toContain('SSH 终端')
     expect(host.textContent).toContain('klipper@192.168.10.20')
 
     // Clear button clears xterm viewport
@@ -1288,11 +1288,10 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     await nextTick()
 
     expect(host.textContent).toContain('控制')
-    expect(host.textContent).toContain('日志')
-    expect(host.textContent).toContain('更多')
     expect(host.textContent).toContain('192.168.110.1')
+    expect(host.querySelector('button[aria-label="更多操作"]')).toBeTruthy()
 
-    // At 4-col density, secondary inline pills collapse while 控制 & 更多 remain single-line
+    // At 4-col density, header keeps the exact same fixed 控制 & 更多操作 controls
     const comp = createApp({
       components: { NMessageProvider, PrinterCard },
       setup() {
@@ -1309,8 +1308,7 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
 
     const hdr4Text = host4.querySelector('.card-header')?.textContent || ''
     expect(hdr4Text).toContain('控制')
-    expect(hdr4Text).toContain('更多')
-    expect(hdr4Text).not.toContain('日志')
+    expect(host4.querySelector('button[aria-label="更多操作"]')).toBeTruthy()
     expect(hdr4Text).not.toContain('192.168.110.1')
 
     app.unmount()
@@ -1478,7 +1476,7 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     await nextTick()
 
     expect(host.textContent).toContain('返回设备与日志')
-    expect(host.textContent).toContain('运维')
+    expect(host.textContent).toContain('电源与运维')
     expect(host.textContent).toContain('适应窗口')
 
     await store.closeDeviceControl()
@@ -2049,8 +2047,8 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     app.mount(host)
     await nextTick()
 
-    // Open "更多 ▾" menu on the first PrinterCard
-    const moreBtns = Array.from(host.querySelectorAll('.more-pill')) as HTMLButtonElement[]
+    // Open "更多操作" menu on the first PrinterCard
+    const moreBtns = Array.from(host.querySelectorAll('button[aria-label="更多操作"]')) as HTMLButtonElement[]
     expect(moreBtns).toHaveLength(2)
     moreBtns[0].click()
     await nextTick()
@@ -2345,11 +2343,13 @@ const dummyDiscoveryStatus: DiscoveryServiceStatus = {
     try {
       const card = host.querySelector('.printer-card') as HTMLElement
       const header = host.querySelector('.card-header') as HTMLElement
-      const renameBtn = host.querySelector('.device-name-wrap') as HTMLElement
+      const moreBtn = host.querySelector('button[aria-label="更多操作"]') as HTMLElement
 
-      renameBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      // Double-clicking an interactive control button must NOT trigger open-control
+      moreBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       expect(onOpenControl).not.toHaveBeenCalled()
 
+      // Card title is now a read-only label, so double-clicking header opens single-device page read-only
       header.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       expect(onOpenControl).toHaveBeenCalledTimes(1)
       expect(onOpenControl).toHaveBeenLastCalledWith('dev-dbl-1', false)

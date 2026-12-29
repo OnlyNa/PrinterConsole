@@ -1,0 +1,2323 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrinterConsole · 按钮体系与交互布局重整预览</title>
+  <style>
+    /* =========================================================================
+       1. UNIFIED DESIGN TOKENS (Proposed addition to web/src/styles/theme.css)
+       ========================================================================= */
+    :root {
+      /* Typography */
+      --pc-fs-title: 18px;
+      --pc-fs-section: 15px;
+      --pc-fs-body: 14px;
+      --pc-fs-control: 13px;
+      --pc-fs-meta: 12px;
+
+      /* Button Size Scale (Strict 3 tiers: xs / sm / md) */
+      --pc-btn-h-xs: 24px;
+      --pc-btn-h-sm: 28px;
+      --pc-btn-h-md: 34px;
+      --pc-btn-px-xs: 8px;
+      --pc-btn-px-sm: 10px;
+      --pc-btn-px-md: 14px;
+
+      /* Shape Boundary: Buttons = 6px (5px xs), Read-only Status Badges = 999px */
+      --pc-radius-btn-xs: 5px;
+      --pc-radius-btn: 6px;
+      --pc-radius-card: 10px;
+      --pc-radius-pill: 999px;
+    }
+
+    :root[data-theme='dark'] {
+      color-scheme: dark;
+      --pc-bg: #090a0d;
+      --pc-sidebar: #0e1015;
+      --pc-surface: #13161c;
+      --pc-surface-alt: #0c0e12;
+      --pc-hover: #1b1f28;
+      --pc-border: rgba(255, 255, 255, 0.09);
+      --pc-border-strong: rgba(255, 255, 255, 0.18);
+      --pc-text: #f4f4f5;
+      --pc-text-secondary: #c7ccd6;
+      --pc-muted: #8e94a0;
+
+      /* Single Primary Action & Active Accent = Blue */
+      --pc-primary: #3b82f6;
+      --pc-primary-hover: #60a5fa;
+      --pc-primary-pressed: #2563eb;
+      --pc-primary-fg: #ffffff;
+      --pc-primary-soft: rgba(59, 130, 246, 0.14);
+      --pc-primary-soft-hover: rgba(59, 130, 246, 0.22);
+      --pc-primary-border: rgba(59, 130, 246, 0.42);
+
+      /* Pure Status Colors (NOT used as primary button accent!) */
+      --pc-green: #34d399;
+      --pc-green-soft: rgba(52, 211, 153, 0.12);
+      --pc-green-border: rgba(52, 211, 153, 0.32);
+
+      --pc-amber: #f59e0b;
+      --pc-amber-soft: rgba(245, 158, 11, 0.13);
+      --pc-amber-border: rgba(245, 158, 11, 0.36);
+
+      --pc-info: #38bdf8;
+      --pc-info-soft: rgba(56, 189, 248, 0.12);
+      --pc-info-border: rgba(56, 189, 248, 0.35);
+
+      /* Danger / Safety-critical */
+      --pc-red: #f87171;
+      --pc-red-solid: #dc2626;
+      --pc-red-solid-hover: #ef4444;
+      --pc-red-soft: rgba(248, 113, 113, 0.14);
+      --pc-red-soft-hover: rgba(248, 113, 113, 0.24);
+      --pc-red-border: rgba(248, 113, 113, 0.45);
+
+      --pc-stage-bg: #07090d;
+      --pc-shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--pc-border-strong);
+    }
+
+    :root[data-theme='light'] {
+      color-scheme: light;
+      --pc-bg: #f6f7f9;
+      --pc-sidebar: #ffffff;
+      --pc-surface: #ffffff;
+      --pc-surface-alt: #f1f3f6;
+      --pc-hover: #e9ecf2;
+      --pc-border: rgba(15, 23, 42, 0.10);
+      --pc-border-strong: rgba(15, 23, 42, 0.20);
+      --pc-text: #111827;
+      --pc-text-secondary: #334155;
+      --pc-muted: #526074;
+
+      --pc-primary: #2563eb;
+      --pc-primary-hover: #1d4ed8;
+      --pc-primary-pressed: #1e40af;
+      --pc-primary-fg: #ffffff;
+      --pc-primary-soft: rgba(37, 99, 235, 0.10);
+      --pc-primary-soft-hover: rgba(37, 99, 235, 0.17);
+      --pc-primary-border: rgba(37, 99, 235, 0.36);
+
+      --pc-green: #047857;
+      --pc-green-soft: rgba(4, 120, 87, 0.10);
+      --pc-green-border: rgba(4, 120, 87, 0.30);
+
+      --pc-amber: #b45309;
+      --pc-amber-soft: rgba(180, 83, 9, 0.10);
+      --pc-amber-border: rgba(180, 83, 9, 0.30);
+
+      --pc-info: #0369a1;
+      --pc-info-soft: rgba(3, 105, 161, 0.10);
+      --pc-info-border: rgba(3, 105, 161, 0.30);
+
+      --pc-red: #dc2626;
+      --pc-red-solid: #dc2626;
+      --pc-red-solid-hover: #b91c1c;
+      --pc-red-soft: rgba(220, 38, 38, 0.10);
+      --pc-red-soft-hover: rgba(220, 38, 38, 0.16);
+      --pc-red-border: rgba(220, 38, 38, 0.36);
+
+      --pc-stage-bg: #111622;
+      --pc-shadow-pop: 0 12px 32px rgba(15, 23, 42, 0.16), 0 0 0 1px var(--pc-border-strong);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--pc-bg);
+      color: var(--pc-text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      font-size: var(--pc-fs-body);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select { font-family: inherit; }
+
+    :focus-visible {
+      outline: 2px solid var(--pc-primary);
+      outline-offset: 2px;
+    }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* =========================================================================
+       2. UNIFIED BUTTON PRIMITIVES (.pc-btn)
+       ========================================================================= */
+    .pc-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-block-size: var(--pc-btn-h-sm);
+      min-inline-size: var(--pc-btn-h-sm);
+      padding: 0 var(--pc-btn-px-sm);
+      border-radius: var(--pc-radius-btn);
+      border: 1px solid var(--pc-border-strong);
+      background: var(--pc-surface);
+      color: var(--pc-text);
+      font-size: var(--pc-fs-meta);
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+      text-decoration: none;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .pc-btn, .pc-nav-item, .pc-group-item, .pc-seg-btn {
+        transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+      }
+    }
+
+    /* Sizes */
+    .pc-btn-xs {
+      min-block-size: var(--pc-btn-h-xs);
+      min-inline-size: var(--pc-btn-h-xs);
+      padding: 0 var(--pc-btn-px-xs);
+      border-radius: var(--pc-radius-btn-xs);
+      font-size: 12px;
+      gap: 4px;
+    }
+    .pc-btn-sm {
+      min-block-size: var(--pc-btn-h-sm);
+      min-inline-size: var(--pc-btn-h-sm);
+      padding: 0 var(--pc-btn-px-sm);
+      border-radius: var(--pc-radius-btn);
+      font-size: 12px;
+      gap: 5px;
+    }
+    .pc-btn-md {
+      min-block-size: var(--pc-btn-h-md);
+      min-inline-size: var(--pc-btn-h-md);
+      padding: 0 var(--pc-btn-px-md);
+      border-radius: var(--pc-radius-btn);
+      font-size: var(--pc-fs-control);
+      gap: 6px;
+    }
+    .pc-btn-icon {
+      padding: 0;
+    }
+
+    /* Variants */
+    .pc-btn-primary {
+      background: var(--pc-primary);
+      border-color: transparent;
+      color: var(--pc-primary-fg);
+      font-weight: 600;
+    }
+    .pc-btn-soft {
+      background: var(--pc-primary-soft);
+      border-color: var(--pc-primary-border);
+      color: var(--pc-primary);
+      font-weight: 600;
+    }
+    .pc-btn-secondary {
+      background: var(--pc-surface);
+      border-color: var(--pc-border-strong);
+      color: var(--pc-text);
+    }
+    .pc-btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--pc-text-secondary);
+    }
+    .pc-btn-danger {
+      background: var(--pc-red-solid);
+      border-color: transparent;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .pc-btn-danger-soft {
+      background: var(--pc-red-soft);
+      border-color: var(--pc-red-border);
+      color: var(--pc-red);
+      font-weight: 600;
+    }
+
+    @media (hover: hover) {
+      .pc-btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--pc-primary-hover);
+      }
+      .pc-btn-soft:hover:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--pc-primary-soft-hover);
+      }
+      .pc-btn-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--pc-hover);
+      }
+      .pc-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--pc-hover);
+        color: var(--pc-text);
+      }
+      .pc-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--pc-red-solid-hover);
+      }
+      .pc-btn-danger-soft:hover:not(:disabled):not([aria-disabled="true"]) {
+        background: var(--pc-red-soft-hover);
+      }
+    }
+
+    /* Toggle state driven by ARIA attribute (no divergence) */
+    .pc-btn[aria-pressed="true"],
+    .pc-btn[aria-expanded="true"].pc-btn-ghost {
+      background: var(--pc-primary-soft);
+      border-color: var(--pc-primary-border);
+      color: var(--pc-primary);
+      font-weight: 600;
+    }
+
+    .pc-btn:disabled,
+    .pc-btn[aria-disabled="true"] {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* Non-interactive Status Pill (999px radius strictly reserved for status!) */
+    .pc-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: var(--pc-radius-pill);
+      border: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt);
+      color: var(--pc-muted);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .pc-status-pill.green {
+      background: var(--pc-green-soft);
+      border-color: var(--pc-green-border);
+      color: var(--pc-green);
+    }
+    .pc-status-pill.amber {
+      background: var(--pc-amber-soft);
+      border-color: var(--pc-amber-border);
+      color: var(--pc-amber);
+    }
+    .pc-status-pill.red {
+      background: var(--pc-red-soft);
+      border-color: var(--pc-red-border);
+      color: var(--pc-red);
+    }
+    .pc-status-pill.info {
+      background: var(--pc-info-soft);
+      border-color: var(--pc-info-border);
+      color: var(--pc-info);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: currentColor;
+    }
+    .dot-green { background: var(--pc-green); }
+    .dot-amber { background: var(--pc-amber); }
+    .dot-red { background: var(--pc-red); }
+    .dot-info { background: var(--pc-info); }
+    .dot-muted { background: var(--pc-muted); }
+
+    /* Segmented Strip (Consistent Blue Active State) */
+    .pc-seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--pc-surface-alt);
+      border: 1px solid var(--pc-border);
+    }
+    .pc-seg-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-block-size: 24px;
+      min-inline-size: 26px;
+      padding: 0 9px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--pc-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    @media (hover: hover) {
+      .pc-seg-btn:hover { color: var(--pc-text); }
+    }
+    .pc-seg-btn[aria-pressed="true"] {
+      background: var(--pc-primary-soft);
+      border-color: var(--pc-primary-border);
+      color: var(--pc-primary);
+      font-weight: 600;
+    }
+
+    /* Toolbar Group & Separator */
+    .pc-toolbar-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .pc-sep {
+      width: 1px;
+      height: 18px;
+      border-left: 1px solid var(--pc-border-strong);
+      margin: 0 4px;
+      flex-shrink: 0;
+    }
+
+    /* Native Popover Menus (with Anchor Positioning + Fallback) */
+    [popover].pc-menu {
+      margin: 0;
+      padding: 5px;
+      min-width: 196px;
+      border: 1px solid var(--pc-border-strong);
+      border-radius: 9px;
+      background: var(--pc-surface);
+      color: var(--pc-text);
+      box-shadow: var(--pc-shadow-pop);
+      overflow: visible;
+    }
+    @supports (position-area: block-end) {
+      [popover].pc-menu {
+        inset: auto;
+        position-area: block-end span-inline-start;
+        position-try-fallbacks: flip-block, flip-inline;
+        margin-top: 6px;
+      }
+    }
+    @supports not (position-area: block-end) {
+      [popover].pc-menu {
+        position: fixed;
+        inset: auto;
+      }
+    }
+    .pc-menu-section {
+      padding: 5px 8px 3px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--pc-muted);
+      letter-spacing: 0.02em;
+    }
+    .pc-menu-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      min-block-size: 30px;
+      padding: 0 9px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--pc-text);
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+    @media (hover: hover) {
+      .pc-menu-item:hover { background: var(--pc-hover); }
+    }
+    .pc-menu-item.danger { color: var(--pc-red); }
+    @media (hover: hover) {
+      .pc-menu-item.danger:hover { background: var(--pc-red-soft); }
+    }
+    .pc-menu hr {
+      border: none;
+      border-top: 1px solid var(--pc-border);
+      margin: 4px 0;
+    }
+
+    /* =========================================================================
+       3. REVIEW SHELL BAR (Top bar specifically for previewing this redesign)
+       ========================================================================= */
+    .preview-root {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    .review-bar {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 14px;
+      background: linear-gradient(90deg, rgba(59, 130, 246, 0.14), rgba(56, 189, 248, 0.08));
+      border-bottom: 1px solid var(--pc-border-strong);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    .review-left, .review-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .review-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: var(--pc-radius-pill);
+      background: var(--pc-surface);
+      border: 1px solid var(--pc-border-strong);
+      font-weight: 600;
+      color: var(--pc-text);
+    }
+
+    /* Annotation Callouts (shown when "显示改动标注" is ON) */
+    .callout {
+      display: none;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px dashed var(--pc-amber);
+      color: var(--pc-amber);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    body.show-annotations .callout {
+      display: inline-flex;
+    }
+    body.show-annotations .anno-ring {
+      outline: 1.5px dashed var(--pc-amber);
+      outline-offset: 2px;
+      border-radius: 8px;
+    }
+
+    /* =========================================================================
+       4. APP SHELL (Cleaned Topbar + Single-Source Sidebar)
+       ========================================================================= */
+    .app-shell {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .app-topbar {
+      flex-shrink: 0;
+      height: 50px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--pc-border);
+      background: var(--pc-sidebar);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      background: var(--pc-primary);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .brand-name {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .count-badge {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--pc-surface-alt);
+      border: 1px solid var(--pc-border);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .app-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+
+    .app-sidebar {
+      width: 196px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--pc-border);
+      background: var(--pc-sidebar);
+      display: flex;
+      flex-direction: column;
+      padding: 10px 8px;
+      gap: 12px;
+    }
+    .sidebar-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .pc-nav-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: var(--pc-radius-btn);
+      background: transparent;
+      color: var(--pc-muted);
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+    @media (hover: hover) {
+      .pc-nav-item:hover { background: var(--pc-hover); color: var(--pc-text); }
+    }
+    .pc-nav-item.active {
+      background: var(--pc-primary-soft);
+      border-color: var(--pc-primary-border);
+      color: var(--pc-primary);
+      font-weight: 600;
+    }
+
+    .sidebar-groups {
+      border-top: 1px solid var(--pc-border);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .sidebar-section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--pc-muted);
+    }
+    .pc-group-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: var(--pc-radius-btn);
+      background: transparent;
+      color: var(--pc-text-secondary);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    @media (hover: hover) {
+      .pc-group-item:hover { background: var(--pc-hover); color: var(--pc-text); }
+    }
+    .pc-group-item.active {
+      background: var(--pc-surface-alt);
+      border-color: var(--pc-border-strong);
+      color: var(--pc-text);
+      font-weight: 600;
+    }
+
+    /* Cleaned Sidebar Footer: Non-duplicate ZeroConf indicator + Theme toggle */
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--pc-border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .zeroconf-readonly {
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: var(--pc-surface-alt);
+      border: 1px solid var(--pc-border);
+      font-size: 11px;
+      color: var(--pc-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .zeroconf-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--pc-text-secondary);
+      font-weight: 600;
+    }
+    .sidebar-theme-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px;
+    }
+
+    .app-main {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .app-main.control-mode {
+      overflow: hidden;
+      padding: 10px 14px;
+    }
+
+    /* =========================================================================
+       5. OVERVIEW & DEVICES SHARED TOOLBARS + CONTEXTUAL BATCH BAR
+       ========================================================================= */
+    .page-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .page-toolbar-left, .page-toolbar-right {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pc-input, .pc-select {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: var(--pc-radius-btn);
+      border: 1px solid var(--pc-border-strong);
+      background: var(--pc-surface);
+      color: var(--pc-text);
+      font-size: 12px;
+      outline: none;
+    }
+    .pc-input:focus, .pc-select:focus {
+      border-color: var(--pc-primary);
+    }
+
+    /* Contextual Batch Bar: ONLY appears when >=1 device selected */
+    .batch-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      background: var(--pc-primary-soft);
+      border: 1px solid var(--pc-primary-border);
+    }
+    .batch-bar.visible {
+      display: flex;
+    }
+    .batch-bar-left, .batch-bar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .batch-count {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--pc-primary);
+      margin-right: 4px;
+    }
+
+    /* =========================================================================
+       6. PRINTER CARDS (Fixed 3-Element Header Across All Column Densities)
+       ========================================================================= */
+    .device-grid {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .device-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .device-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .device-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+    .printer-card {
+      border: 1px solid var(--pc-border);
+      border-radius: var(--pc-radius-card);
+      background: var(--pc-surface);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .printer-card.selected {
+      border-color: var(--pc-primary);
+      box-shadow: 0 0 0 1px var(--pc-primary-border);
+    }
+    .card-head {
+      height: 44px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--pc-border);
+      background: var(--pc-sidebar);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-head-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+    .card-check {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--pc-primary);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .card-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--pc-text);
+    }
+    .card-host {
+      font-size: 11px;
+      color: var(--pc-muted);
+    }
+    .card-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .card-screen {
+      position: relative;
+      aspect-ratio: 16 / 9.2;
+      background: var(--pc-stage-bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+      cursor: pointer;
+    }
+    .mock-ui {
+      width: 100%;
+      height: 100%;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: radial-gradient(circle at 22% 20%, rgba(59, 130, 246, 0.16), transparent 55%), #0c1018;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 10px 12px;
+      color: #d8dee9;
+      font-size: 11px;
+    }
+    .mock-ui-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .mock-temp-row {
+      display: flex;
+      gap: 10px;
+      font-size: 12px;
+      color: #93c5fd;
+    }
+    .mock-progress {
+      height: 5px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+    .mock-progress > i {
+      display: block;
+      height: 100%;
+      background: var(--pc-green);
+      border-radius: 99px;
+    }
+    .card-overlay-state {
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .card-foot {
+      padding: 6px 10px;
+      border-top: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--pc-muted);
+    }
+
+    /* =========================================================================
+       7. CONTROL VIEW (4-Zone Toolbar + Unified Right Pane)
+       ========================================================================= */
+    .control-view {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow: hidden;
+    }
+
+    .control-toolbar {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      padding: 7px 10px;
+      border: 1px solid var(--pc-border);
+      border-radius: var(--pc-radius-card);
+      background: var(--pc-surface);
+    }
+    .ctrl-zone-left, .ctrl-zone-right {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .ctrl-substrip {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 4px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt);
+      font-size: 12px;
+      color: var(--pc-muted);
+    }
+
+    .control-workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      gap: 10px;
+      overflow: hidden;
+    }
+    .vnc-stage {
+      flex: 1;
+      min-width: 0;
+      border: 1px solid var(--pc-border);
+      border-radius: var(--pc-radius-card);
+      background: var(--pc-stage-bg);
+      display: flex;
+      flex-direction: column;
+      padding: 18px;
+      justify-content: space-between;
+      color: #e2e8f0;
+      position: relative;
+    }
+    .vnc-mock-screen {
+      flex: 1;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: linear-gradient(160deg, #101522 0%, #0a0d14 100%);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    /* Unified Side Pane (Same 38px header, NO duplicate tabs, NO duplicate Estop) */
+    .side-pane {
+      width: 410px;
+      flex-shrink: 0;
+      border: 1px solid var(--pc-border);
+      border-radius: var(--pc-radius-card);
+      background: var(--pc-surface);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .side-pane.hidden { display: none; }
+    .side-pane-head {
+      height: 38px;
+      flex-shrink: 0;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .side-pane-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      min-width: 0;
+    }
+    .side-pane-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    /* G-code compact bar + macro drawer */
+    .gcode-quickbar {
+      flex-shrink: 0;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--pc-border);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      background: var(--pc-surface);
+    }
+    .macro-drawer {
+      flex-shrink: 0;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .macro-drawer.hidden { display: none; }
+    .macro-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .gcode-console {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 12px;
+      background: #090b10;
+      color: #d8dee9;
+      font-size: 12px;
+      line-height: 1.65;
+    }
+    .gcode-input-row {
+      flex-shrink: 0;
+      padding: 8px 10px;
+      border-top: 1px solid var(--pc-border);
+      background: var(--pc-surface-alt);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .gcode-input-row input {
+      flex: 1;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: var(--pc-radius-btn);
+      border: 1px solid var(--pc-border-strong);
+      background: var(--pc-surface);
+      color: var(--pc-text);
+      font-size: 12px;
+    }
+
+    .cam-mock {
+      flex: 1;
+      background: radial-gradient(circle at 50% 45%, #1e293b 0%, #090c12 75%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: #94a3b8;
+      font-size: 12px;
+    }
+
+    /* =========================================================================
+       8. DEVICES TABLE VIEW
+       ========================================================================= */
+    .table-wrap {
+      border: 1px solid var(--pc-border);
+      border-radius: var(--pc-radius-card);
+      background: var(--pc-surface);
+      overflow: hidden;
+    }
+    .pc-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .pc-table th, .pc-table td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--pc-border);
+      text-align: left;
+      vertical-align: middle;
+    }
+    .pc-table th {
+      background: var(--pc-surface-alt);
+      color: var(--pc-muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .pc-table tr:last-child td { border-bottom: none; }
+    .pc-table tr.selected td { background: var(--pc-primary-soft); }
+
+    /* =========================================================================
+       9. DESIGN SYSTEM SPEC VIEW (Tokens + Before/After Comparison)
+       ========================================================================= */
+    .spec-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 1024px) {
+      .spec-grid { grid-template-columns: 1fr; }
+    }
+    .spec-card {
+      border: 1px solid var(--pc-border);
+      border-radius: var(--pc-radius-card);
+      background: var(--pc-surface);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .spec-card h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .spec-sub {
+      font-size: 12px;
+      color: var(--pc-muted);
+      margin: -6px 0 0;
+    }
+    .spec-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .diff-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .diff-table th, .diff-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--pc-border);
+      text-align: left;
+      vertical-align: top;
+    }
+    .diff-table th { color: var(--pc-muted); font-weight: 600; }
+    .tag-old {
+      color: var(--pc-red);
+      text-decoration: line-through;
+      opacity: 0.9;
+    }
+    .tag-new {
+      color: var(--pc-green);
+      font-weight: 600;
+    }
+    .bug-compare {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--pc-surface-alt);
+      border: 1px solid var(--pc-border);
+      flex-wrap: wrap;
+    }
+    .broken-btn-demo {
+      height: 30px;
+      padding: 0 14px;
+      border-radius: 6px;
+      border: 1px solid #fafafa;
+      background: #fafafa;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    /* Native Dialog (Destructive / Estop Confirm) */
+    dialog.pc-dialog {
+      padding: 0;
+      border: 1px solid var(--pc-border-strong);
+      border-radius: 12px;
+      background: var(--pc-surface);
+      color: var(--pc-text);
+      width: min(440px, 92vw);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    dialog.pc-dialog::backdrop {
+      background: rgba(0, 0, 0, 0.62);
+      backdrop-filter: blur(2px);
+    }
+    .dialog-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--pc-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .dialog-body {
+      padding: 16px 18px;
+      font-size: 13px;
+      color: var(--pc-text-secondary);
+      line-height: 1.6;
+    }
+    .dialog-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--pc-border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    /* Toast Live Region */
+    .toast-status {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(12px);
+      opacity: 0;
+      pointer-events: none;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: var(--pc-surface);
+      border: 1px solid var(--pc-border-strong);
+      color: var(--pc-text);
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: var(--pc-shadow-pop);
+      z-index: 9999;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .toast-status.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .view-panel { display: none; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+    .view-panel.active { display: flex; }
+  </style>
+</head>
+<body class="show-annotations">
+  <div class="preview-root">
+    <!-- ==================== PREVIEW REVIEW HEADER ==================== -->
+    <div class="review-bar">
+      <div class="review-left">
+        <span class="review-brand">
+          <span class="dot dot-info"></span>
+          PrinterConsole · 按钮体系与布局重整预览
+        </span>
+        <div class="pc-seg" role="group" aria-label="预览视图切换">
+          <button type="button" class="pc-seg-btn" data-preview-view="spec" aria-pressed="false">① 按钮规范 &amp; 改动清单</button>
+          <button type="button" class="pc-seg-btn" data-preview-view="overview" aria-pressed="false">② 设备总览</button>
+          <button type="button" class="pc-seg-btn" data-preview-view="control" aria-pressed="true">③ 单设备控制</button>
+          <button type="button" class="pc-seg-btn" data-preview-view="devices" aria-pressed="false">④ 设备与日志</button>
+        </div>
+      </div>
+
+      <div class="review-right">
+        <button type="button" id="toggle-anno-btn" class="pc-btn pc-btn-xs pc-btn-ghost" aria-pressed="true">
+          显示改动标注
+        </button>
+        <button type="button" id="toggle-theme-btn" class="pc-btn pc-btn-xs pc-btn-secondary">
+          切换浅色主题
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== REALISTIC APP SHELL ==================== -->
+    <div class="app-shell">
+      <!-- Topbar: ONLY system alerts + single discovery entry + primary CTA -->
+      <header class="app-topbar">
+        <div class="topbar-left">
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon" aria-label="收起或展开侧边栏" title="收起或展开侧边栏" onclick="toggleSidebar()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" />
+            </svg>
+          </button>
+          <span class="brand-mark">P</span>
+          <span class="brand-name">Printer Console</span>
+        </div>
+
+        <div class="topbar-right anno-ring">
+          <span class="callout">顶栏瘦身：移除浅/深色，保留唯一发现入口 + 实心蓝主按钮</span>
+
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" onclick="showToast('打开固件升级任务详情（仅在有运行中任务时显示）')">
+            <span class="dot dot-info"></span>
+            <span>升级中 68%</span>
+          </button>
+
+          <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" onclick="showToast('打开局域网发现抽屉（全站唯一入口）')">
+            <span class="dot dot-green"></span>
+            <span>局域网发现</span>
+            <span class="count-badge mono">3</span>
+          </button>
+
+          <button type="button" class="pc-btn pc-btn-md pc-btn-primary" onclick="showToast('打开新增设备弹窗（统一蓝色主按钮 + 34px 标准高度）')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>添加设备</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="app-body">
+        <!-- Sidebar: Pure 1st-level nav + Single-source group filter + Footer theme switch -->
+        <aside class="app-sidebar" id="app-sidebar">
+          <nav class="sidebar-nav anno-ring" aria-label="主导航">
+            <span class="callout" style="margin-bottom:4px">移除“单设备控制”一级项</span>
+            <button type="button" class="pc-nav-item" data-nav="overview" onclick="switchView('overview')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" />
+                <rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" />
+              </svg>
+              <span>设备总览</span>
+            </button>
+            <button type="button" class="pc-nav-item" data-nav="devices" onclick="switchView('devices')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+              </svg>
+              <span>设备与日志</span>
+            </button>
+            <button type="button" class="pc-nav-item" onclick="showToast('进入操作审计页')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M16 13H8M16 17H8" />
+              </svg>
+              <span>操作审计</span>
+            </button>
+            <button type="button" class="pc-nav-item" onclick="showToast('进入系统与 AI 设置页')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+              <span>系统与 AI 设置</span>
+            </button>
+          </nav>
+
+          <div class="sidebar-groups anno-ring">
+            <div class="sidebar-section-label">
+              <span>设备分组</span>
+              <span class="callout">唯一分组入口</span>
+            </div>
+            <button type="button" class="pc-group-item active" onclick="selectGroup(this, '全部设备')">
+              <span>全部设备</span><span class="mono">6</span>
+            </button>
+            <button type="button" class="pc-group-item" onclick="selectGroup(this, '东区产线')">
+              <span>东区产线</span><span class="mono">4</span>
+            </button>
+            <button type="button" class="pc-group-item" onclick="selectGroup(this, '研发测试')">
+              <span>研发测试</span><span class="mono">2</span>
+            </button>
+          </div>
+
+          <div class="sidebar-footer anno-ring">
+            <span class="callout">降级为只读状态 + 主题移至底栏</span>
+            <div class="zeroconf-readonly" aria-label="ZeroConf 监听状态">
+              <div class="zeroconf-row">
+                <span>ZeroConf 监听</span>
+                <span class="mono" style="color: var(--pc-green)">LIVE</span>
+              </div>
+              <div class="truncate">eth0 · 已感知 9 台</div>
+            </div>
+            <div class="sidebar-theme-row">
+              <span style="font-size:12px;color:var(--pc-muted)">外观主题</span>
+              <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="toggleTheme()">
+                <span id="sidebar-theme-label">深色</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- ==================== MAIN CONTENT AREA ==================== -->
+        <main class="app-main control-mode" id="app-main">
+
+          <!-- ==========================================================
+               VIEW 1: DESIGN SPEC & BEFORE/AFTER COMPARISON
+               ========================================================== -->
+          <section class="view-panel" id="view-spec">
+            <div class="page-toolbar">
+              <div class="page-toolbar-left">
+                <h2 style="margin:0;font-size:17px">统一按钮设计规范 &amp; 交互布局重构清单</h2>
+                <span class="pc-status-pill info"><span class="dot"></span>可直接作为重构验收标准</span>
+              </div>
+            </div>
+
+            <div class="spec-grid">
+              <!-- Card 1: Variants & Sizes -->
+              <div class="spec-card">
+                <h3>1. 四层级变体 × 三档尺寸（终结 8 种随机高度）</h3>
+                <p class="spec-sub">彻底收敛全站手写按钮与 Naive UI 按钮，只保留 xs (24px) / sm (28px) / md (34px) 三档。</p>
+                <div class="spec-row">
+                  <button type="button" class="pc-btn pc-btn-md pc-btn-primary">Primary 主操作 (34px)</button>
+                  <button type="button" class="pc-btn pc-btn-md pc-btn-soft">Soft 强调次操作</button>
+                  <button type="button" class="pc-btn pc-btn-md pc-btn-secondary">Secondary 标准</button>
+                  <button type="button" class="pc-btn pc-btn-md pc-btn-ghost">Ghost 轻量</button>
+                  <button type="button" class="pc-btn pc-btn-md pc-btn-danger">Danger 确认</button>
+                </div>
+                <div class="spec-row">
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-primary">sm · 28px 工具栏</button>
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary">sm · 28px 卡片头</button>
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" aria-pressed="true">sm · 激活态 (统一蓝)</button>
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-danger-soft">sm · 急停 / 接管</button>
+                </div>
+                <div class="spec-row">
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-soft">xs · 24px 表格/面板</button>
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary">xs · 24px 过滤</button>
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost">xs · 24px 清屏</button>
+                </div>
+              </div>
+
+              <!-- Card 2: Shape & Color Semantics -->
+              <div class="spec-card">
+                <h3>2. 形状边界 &amp; 语义色解耦</h3>
+                <p class="spec-sub">圆角矩形 (6px) = 可点击按钮；全圆角胶囊 (999px) = 仅展示的状态徽章。绿色退回纯状态语义。</p>
+                <div class="spec-row" style="gap:10px">
+                  <span class="pc-status-pill green"><span class="dot"></span>你正在控制（只读标签）</span>
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary">切回只读（动作按钮）</button>
+                </div>
+                <div class="spec-row" style="gap:10px">
+                  <span class="pc-status-pill amber"><span class="dot"></span>AI 控制中（只读标签）</span>
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary">停止 AI</button>
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-danger-soft">人工接管</button>
+                </div>
+                <div class="bug-compare">
+                  <div style="font-size:12px;color:var(--pc-muted)">顺手修复 <span class="mono">DevicePowerMenu.vue</span> 深色模式白底白字 Bug：</div>
+                  <button type="button" class="broken-btn-demo" disabled title="现状：--pc-accent (#fafafa) + color: #fff">确认重启</button>
+                  <span style="color:var(--pc-muted)">→</span>
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-primary">确认重启</button>
+                </div>
+              </div>
+
+              <!-- Card 3: Functional & Placement Cleanup Table -->
+              <div class="spec-card" style="grid-column: 1 / -1">
+                <h3>3. 功能性与位置重整对照表（点顶部 ②③④ 可直接交互体验）</h3>
+                <table class="diff-table">
+                  <thead>
+                    <tr>
+                      <th style="width:15%">区域</th>
+                      <th style="width:42%">现状问题</th>
+                      <th style="width:43%">重构后方案</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>全局顶栏 &amp; 侧栏</strong></td>
+                      <td><span class="tag-old">浅/深色占顶栏；局域网发现 3 处重复；单设备控制混在一级导航；分组在侧栏和主栏重复</span></td>
+                      <td><span class="tag-new">顶栏仅留任务状态 + 唯一发现入口 + 实心蓝「添加设备」；主题移至侧栏底；移除重复分组下拉框与一级详情项</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>单设备控制页顶栏</strong></td>
+                      <td><span class="tag-old">11 个按钮乱塞两块 Dock；画面控制被拆散；急停紧挨全屏且与 G-code 面板重复；重启服务与运维分工模糊</span></td>
+                      <td><span class="tag-new">清晰 4 分区：[对象与权限] | [VNC 画面组] | [辅助面板组] | [统一「电源与运维 ▾」+ 隔离的红色「急停」]</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>右侧 3 个调试面板</strong></td>
+                      <td><span class="tag-old">与顶栏重复放 Tab 且命名不一（命令行 vs SSH 终端）；摄像头 Tab 高度/颜色跳动；G-code 重复急停且宏有两套入口</span></td>
+                      <td><span class="tag-new">统一 38px 头部，去掉重复 Tab 与重复急停；G-code 的“宏面板”与“指令/宏”合并为单一「宏与指令 ▾」</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>设备卡片头</strong></td>
+                      <td><span class="tag-old">8+ 元素拥挤；改名 3 入口；切 2/3/4 列时按钮凭空消失；双击与点「控制」权限行为矛盾</span></td>
+                      <td><span class="tag-new">固定简洁结构：[勾选+状态+名称] 与右侧 [控制 + 更多 ▾]，任何列数不漂移；双击与点「控制」统一行为</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>批量操作（总览 / 列表）</strong></td>
+                      <td><span class="tag-old">总览只能重连/断开/移分组，列表只能升级/重命名/移分组且未勾选时常驻 3 个 (0) 灰钮</span></td>
+                      <td><span class="tag-new">未勾选保持界面清爽；勾选 1+ 台后，两页统一出现同一套上下文批量栏（重连 / 断开 / 移分组 / 重命名 / 升级固件）</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==========================================================
+               VIEW 2: OVERVIEW VIEW (Cleaned Toolbar + Contextual Batch + Fixed Cards)
+               ========================================================== -->
+          <section class="view-panel" id="view-overview">
+            <div class="page-toolbar anno-ring">
+              <div class="page-toolbar-left">
+                <div class="pc-seg" role="group" aria-label="设备状态筛选">
+                  <button type="button" class="pc-seg-btn" aria-pressed="true" onclick="toggleSeg(this)">全部 <span class="mono">6</span></button>
+                  <button type="button" class="pc-seg-btn" aria-pressed="false" onclick="toggleSeg(this)"><span class="dot dot-green"></span>实时画面 <span class="mono">4</span></button>
+                  <button type="button" class="pc-seg-btn" aria-pressed="false" onclick="toggleSeg(this)"><span class="dot dot-amber"></span>待处理 <span class="mono">1</span></button>
+                  <button type="button" class="pc-seg-btn" aria-pressed="false" onclick="toggleSeg(this)"><span class="dot dot-red"></span>离线 <span class="mono">1</span></button>
+                </div>
+                <input type="search" class="pc-input" placeholder="搜索名称 / IP..." style="width:200px" />
+                <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" onclick="toggleSelectAllOverview()">全选本页</button>
+                <span class="callout">已移除重复的分组下拉框 &amp; 常驻批量断开/重连 Dock</span>
+              </div>
+
+              <div class="page-toolbar-right">
+                <div class="pc-seg" role="group" aria-label="每行列数">
+                  <button type="button" class="pc-seg-btn" aria-pressed="false" onclick="setGridCols(2, this)">2列</button>
+                  <button type="button" class="pc-seg-btn" aria-pressed="true" onclick="setGridCols(3, this)">3列</button>
+                  <button type="button" class="pc-seg-btn" aria-pressed="false" onclick="setGridCols(4, this)">4列</button>
+                </div>
+                <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" aria-pressed="false" onclick="togglePressed(this, '总览全屏')">
+                  全屏
+                </button>
+              </div>
+            </div>
+
+            <!-- Contextual Batch Bar (appears on selection!) -->
+            <div class="batch-bar" id="overview-batch-bar">
+              <div class="batch-bar-left">
+                <span class="batch-count">已选 <span id="overview-sel-count">0</span> 台设备</span>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('批量重连已选在线设备')">重连在线</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('批量移动已选设备分组')">移动分组</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('打开批量重命名弹窗')">批量重命名</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-primary" onclick="showToast('打开批量固件升级向导')">升级固件</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-danger-soft" onclick="showToast('断开已选设备预览流')">断开预览</button>
+              </div>
+              <div class="batch-bar-right">
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="clearOverviewSelection()">取消选择</button>
+              </div>
+            </div>
+
+            <div class="callout" style="align-self:flex-start">
+              勾选任意卡片查看“上下文批量栏”；切换 2/3/4 列，卡片头部按钮始终固定为 [控制 + 更多 ▾] 不会消失搬家
+            </div>
+
+            <div class="device-grid cols-3" id="overview-grid">
+              <!-- Card 1 -->
+              <article class="printer-card" data-card-id="1">
+                <header class="card-head">
+                  <div class="card-head-left">
+                    <input type="checkbox" class="card-check" aria-label="选择 东区-01号机" onchange="syncOverviewSelection()" />
+                    <span class="dot dot-green" title="实时画面"></span>
+                    <span class="card-name truncate">东区-01号机</span>
+                    <span class="card-host mono truncate">192.168.10.101</span>
+                  </div>
+                  <div class="card-head-actions">
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-soft" onclick="switchView('control')">控制</button>
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon" popovertarget="card-more-menu" aria-label="更多操作" title="更多操作">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" />
+                      </svg>
+                    </button>
+                  </div>
+                </header>
+                <div class="card-screen" ondblclick="switchView('control')" title="双击进入单设备控制">
+                  <div class="mock-ui">
+                    <div class="mock-ui-top">
+                      <span class="mono">Composer A4 · VNC 800×480</span>
+                      <span class="pc-status-pill green" style="height:20px;font-size:11px">打印中 64%</span>
+                    </div>
+                    <div class="mock-temp-row mono">
+                      <span>喷嘴 265°C</span>
+                      <span>热床 95°C</span>
+                      <span>剩余 42m</span>
+                    </div>
+                    <div class="mock-progress"><i style="width:64%"></i></div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="truncate">bracket_cf_v3.gcode</span>
+                  <span class="mono" style="color:var(--pc-green)">64%</span>
+                </div>
+              </article>
+
+              <!-- Card 2 (AI Control active) -->
+              <article class="printer-card" data-card-id="2">
+                <header class="card-head">
+                  <div class="card-head-left">
+                    <input type="checkbox" class="card-check" aria-label="选择 东区-02号机" onchange="syncOverviewSelection()" />
+                    <span class="dot dot-green"></span>
+                    <span class="card-name truncate">东区-02号机</span>
+                    <span class="pc-status-pill amber" style="height:20px;padding:0 7px;font-size:11px">AI 控制</span>
+                  </div>
+                  <div class="card-head-actions">
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-soft" onclick="switchView('control'); setLeaseMode('ai')">控制</button>
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon" popovertarget="card-more-menu" aria-label="更多操作" title="更多操作">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" />
+                      </svg>
+                    </button>
+                  </div>
+                </header>
+                <div class="card-screen" ondblclick="switchView('control'); setLeaseMode('ai')">
+                  <div class="mock-ui">
+                    <div class="mock-ui-top">
+                      <span class="mono">Composer A3 · VNC 800×480</span>
+                      <span class="pc-status-pill info" style="height:20px;font-size:11px">待机就绪</span>
+                    </div>
+                    <div class="mock-temp-row mono">
+                      <span>喷嘴 28°C</span>
+                      <span>热床 26°C</span>
+                    </div>
+                    <div class="mock-progress"><i style="width:0%"></i></div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span>空闲 · AI 会话 MCP-01 正在操作</span>
+                  <span class="mono">v2.4.1</span>
+                </div>
+              </article>
+
+              <!-- Card 3 (Attention: SSH Auth Failed) -->
+              <article class="printer-card" data-card-id="3">
+                <header class="card-head">
+                  <div class="card-head-left">
+                    <input type="checkbox" class="card-check" aria-label="选择 研发-01号机" onchange="syncOverviewSelection()" />
+                    <span class="dot dot-amber"></span>
+                    <span class="card-name truncate">研发-01号机</span>
+                    <span class="card-host mono truncate">192.168.10.145</span>
+                  </div>
+                  <div class="card-head-actions">
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-soft" onclick="switchView('control')">控制</button>
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost pc-btn-icon" popovertarget="card-more-menu" aria-label="更多操作" title="更多操作">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" />
+                      </svg>
+                    </button>
+                  </div>
+                </header>
+                <div class="card-screen">
+                  <div class="card-overlay-state">
+                    <span class="pc-status-pill amber"><span class="dot"></span>缺少画面服务 (x11vnc)</span>
+                    <div style="font-size:12px;color:var(--pc-muted)">SSH 连接正常，可一键授权安装 x11vnc</div>
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-primary" onclick="showToast('触发 x11vnc 授权安装')">授权安装并连屏</button>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span>等待连屏</span>
+                  <span class="mono">v2.4.0</span>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- ==========================================================
+               VIEW 3: CONTROL VIEW (The Core Redesign!)
+               ========================================================== -->
+          <section class="view-panel active" id="view-control">
+            <div class="control-view">
+              <!-- 4-Zone Clean Toolbar -->
+              <div class="control-toolbar" role="toolbar" aria-label="单设备控制工具栏">
+                <!-- ZONE 1: Object & Lease Control -->
+                <div class="ctrl-zone-left anno-ring" role="group" aria-label="设备与控制权">
+                  <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" onclick="switchView('overview')">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                    <span>总览</span>
+                  </button>
+
+                  <select class="pc-select" aria-label="切换控制设备" onchange="showToast('已切换至 ' + this.value)">
+                    <option>东区-01号机 (192.168.10.101)</option>
+                    <option>东区-02号机 (192.168.10.102)</option>
+                    <option>研发-01号机 (192.168.10.145)</option>
+                  </select>
+
+                  <span class="pc-sep" role="separator" aria-orientation="vertical"></span>
+
+                  <!-- Clear visual split: 999px Status Pill vs 6px Action Button -->
+                  <span id="lease-status-pill" class="pc-status-pill"><span class="dot"></span>只读观察</span>
+                  <div id="lease-action-slot" class="pc-toolbar-group">
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-primary" onclick="setLeaseMode('mine')">申请控制</button>
+                  </div>
+                </div>
+
+                <!-- ZONE 2 + 3 + 4: Display | Side Tools | Ops & Isolated Estop -->
+                <div class="ctrl-zone-right">
+                  <!-- ZONE 2: VNC Display Group (all together!) -->
+                  <div class="pc-toolbar-group anno-ring" role="group" aria-label="画面显示控制">
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" aria-pressed="true" onclick="togglePressed(this, '适应窗口')" title="适应窗口 / 1:1 原尺寸">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+                      </svg>
+                      <span>适应</span>
+                    </button>
+
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" popovertarget="vnc-quality-popover" aria-haspopup="true" title="VNC 画质与压缩">
+                      <span>画质 <span id="quality-val" class="mono">4</span> ▾</span>
+                    </button>
+
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" onclick="showToast('已保存 VNC 屏幕截图 PNG')" title="保存当前 VNC 屏幕截图">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                        <circle cx="12" cy="13" r="4" />
+                      </svg>
+                      <span>截屏</span>
+                    </button>
+
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" aria-pressed="false" onclick="togglePressed(this, '全屏模式')" title="切换全屏">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" />
+                        <line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  <span class="pc-sep" role="separator" aria-orientation="vertical"></span>
+
+                  <!-- ZONE 3: Auxiliary Side Panes (Single Source of Truth — NO duplicate tabs inside pane!) -->
+                  <div class="pc-toolbar-group anno-ring" role="group" aria-label="右侧调试面板">
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" data-pane-btn="gcode" aria-pressed="true" onclick="toggleSidePane('gcode')">G-code</button>
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" data-pane-btn="terminal" aria-pressed="false" onclick="toggleSidePane('terminal')">SSH 终端</button>
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" data-pane-btn="camera" aria-pressed="false" onclick="toggleSidePane('camera')">摄像头</button>
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-ghost" onclick="showToast('滑出当前设备日志导出抽屉')">日志</button>
+                  </div>
+
+                  <span class="pc-sep" role="separator" aria-orientation="vertical"></span>
+
+                  <!-- ZONE 4: Merged Ops Menu + Isolated Safety-Critical Estop -->
+                  <div class="pc-toolbar-group anno-ring" role="group" aria-label="电源与运维">
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" popovertarget="ops-power-menu" aria-haspopup="menu">
+                      <span>电源与运维 ▾</span>
+                    </button>
+
+                    <!-- Clear safety isolation before Emergency Stop -->
+                    <span class="pc-sep" role="separator" aria-orientation="vertical" style="margin:0 6px"></span>
+
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-danger" onclick="openEstopDialog()" title="紧急停机 (M112)：立即切断电机与加热器">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2" />
+                        <line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
+                      </svg>
+                      <span>急停</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Annotations Strip for ControlView -->
+              <div class="callout" style="justify-content:space-between;flex-wrap:wrap">
+                <span>4 大清晰功能区：① 对象与权限（胶囊状态 vs 矩形动作）｜② 画面控制聚拢｜③ 辅助工具单源切换（右侧面板无重复 Tab）｜④ 合并「电源与运维 ▾」+ 唯一隔离「急停」</span>
+                <span style="display:inline-flex;gap:4px">
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="setLeaseMode('readonly')">模拟只读</button>
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="setLeaseMode('mine')">模拟我控制中</button>
+                  <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="setLeaseMode('ai')">模拟 AI 控制中</button>
+                </span>
+              </div>
+
+              <div class="ctrl-substrip mono">
+                <span>IP: 192.168.10.101 · 画面 800×480 (100% 适应)</span>
+                <span style="color:var(--pc-green);font-weight:500">Moonraker: 正在打印 bracket_cf_v3.gcode · 64%</span>
+              </div>
+
+              <!-- Split Stage + Unified Side Pane -->
+              <div class="control-workspace">
+                <div class="vnc-stage">
+                  <div class="vnc-mock-screen">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                      <span class="mono" style="font-size:13px;color:#93c5fd">Anisoprint Composer A4 · 实体触摸屏镜像</span>
+                      <span class="pc-status-pill green"><span class="dot"></span>实时流 30 FPS</span>
+                    </div>
+                    <div style="text-align:center;color:#94a3b8">
+                      <div style="font-size:16px;font-weight:600;color:#e2e8f0;margin-bottom:6px">VNC 交互画面工作区</div>
+                      <div style="font-size:12px">点击顶栏右侧 G-code / SSH 终端 / 摄像头 体验统一的右侧面板切换</div>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;font-size:12px;color:#64748b" class="mono">
+                      <span>E0: 265.0 / 265°C · E1: 250.2 / 250°C · Bed: 95.0 / 95°C</span>
+                      <span>Layer 142 / 220</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Unified Right Pane: G-code -->
+                <aside class="side-pane" id="pane-gcode" aria-label="G-code 控制台">
+                  <div class="side-pane-head anno-ring">
+                    <div class="side-pane-title">
+                      <span class="dot dot-green"></span>
+                      <span>G-code 控制台</span>
+                      <span class="pc-status-pill green" style="height:20px;font-size:11px;padding:0 7px">Klippy Ready</span>
+                    </div>
+                    <div class="side-pane-actions">
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('打开输出刷屏过滤规则')">过滤</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('已清空当前视图')">清屏</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="关闭面板" title="关闭面板" onclick="toggleSidePane(null)">✕</button>
+                    </div>
+                  </div>
+
+                  <div class="callout" style="margin:6px 10px 0">已移除重复的面板 Tab 和重复「急停」；合并「宏面板 + 指令/宏」为单一入口</div>
+
+                  <div class="gcode-quickbar">
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-soft" onclick="sendMockGcode('G28')">★ 归零 G28</button>
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="sendMockGcode('M105')">查温度</button>
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="sendMockGcode('GET_POSITION')">查位置</button>
+                    <button type="button" id="macro-drawer-toggle" class="pc-btn pc-btn-xs pc-btn-secondary" aria-pressed="false" onclick="toggleMacroDrawer()">
+                      宏与指令 (24) ▾
+                    </button>
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('收藏当前指令为常用')">+ 收藏</button>
+                  </div>
+
+                  <!-- Merged Macro & Command Drawer -->
+                  <div class="macro-drawer hidden" id="macro-drawer">
+                    <div style="display:flex;gap:6px;align-items:center">
+                      <input type="search" class="pc-input" placeholder="搜索自定义宏或 G/M 指令..." style="flex:1;height:24px" />
+                      <div class="pc-seg">
+                        <button type="button" class="pc-seg-btn" aria-pressed="true" onclick="toggleSeg(this)" style="min-block-size:20px;padding:0 6px;font-size:11px">宏</button>
+                        <button type="button" class="pc-seg-btn" aria-pressed="false" onclick="toggleSeg(this)" style="min-block-size:20px;padding:0 6px;font-size:11px">全部指令</button>
+                      </div>
+                    </div>
+                    <div class="macro-grid">
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary mono" onclick="sendMockGcode('PRINT_START')">PRINT_START</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary mono" onclick="sendMockGcode('LOAD_FILAMENT')">LOAD_FILAMENT</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary mono" onclick="sendMockGcode('BED_MESH_CALIBRATE')">BED_MESH_CALIBRATE</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary mono" onclick="sendMockGcode('PAUSE')">PAUSE</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary mono" onclick="sendMockGcode('RESUME')">RESUME</button>
+                    </div>
+                  </div>
+
+                  <div class="gcode-console mono" id="gcode-output">
+                    <div style="color:#64748b">10:08:12  已连接 Moonraker (192.168.10.101:7125)</div>
+                    <div style="color:#93c5fd">10:08:14  &gt; M105</div>
+                    <div>10:08:14  ok T0:265.0 /265.0 T1:250.2 /250.0 B:95.0 /95.0</div>
+                    <div style="color:#93c5fd">10:09:01  &gt; GET_POSITION</div>
+                    <div>10:09:01  // mcu: stepper_x:12040 stepper_y:8820 stepper_z:4400</div>
+                    <div style="color:#34d399">10:09:01  ok</div>
+                  </div>
+
+                  <div class="gcode-input-row">
+                    <span class="mono" style="font-size:12px;color:var(--pc-muted)">G&gt;</span>
+                    <input type="text" id="gcode-input" class="mono" placeholder="输入 G-code，Enter 发送" onkeydown="if(event.key==='Enter') sendInputGcode()" />
+                    <button type="button" class="pc-btn pc-btn-sm pc-btn-primary" onclick="sendInputGcode()">发送</button>
+                  </div>
+                </aside>
+
+                <!-- Unified Right Pane: SSH Terminal -->
+                <aside class="side-pane hidden" id="pane-terminal" aria-label="SSH 终端">
+                  <div class="side-pane-head">
+                    <div class="side-pane-title">
+                      <span class="dot dot-green"></span>
+                      <span>SSH 终端</span>
+                      <span class="mono" style="font-size:11px;color:var(--pc-muted)">pi@192.168.10.101</span>
+                    </div>
+                    <div class="side-pane-actions">
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('已清屏')">清屏</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('正在重连 SSH 会话')">重连</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="关闭面板" onclick="toggleSidePane(null)">✕</button>
+                    </div>
+                  </div>
+                  <div class="gcode-quickbar">
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('执行 systemctl status klipper')">Klipper 状态</button>
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('执行 df -h')">磁盘空间</button>
+                    <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('执行 tail -n 50 klippy.log')">Klippy 日志</button>
+                  </div>
+                  <div class="gcode-console mono">
+                    <div style="color:#34d399">pi@composer-a4:~$ <span style="color:#e2e8f0">systemctl is-active klipper moonraker</span></div>
+                    <div>active</div>
+                    <div>active</div>
+                    <div style="color:#34d399">pi@composer-a4:~$ <span style="color:#94a3b8">_</span></div>
+                  </div>
+                </aside>
+
+                <!-- Unified Right Pane: Camera -->
+                <aside class="side-pane hidden" id="pane-camera" aria-label="机内摄像头">
+                  <div class="side-pane-head">
+                    <div class="side-pane-title">
+                      <span class="dot dot-green"></span>
+                      <span>机内摄像头</span>
+                      <span class="pc-status-pill green" style="height:20px;font-size:11px;padding:0 7px">实时流</span>
+                    </div>
+                    <div class="side-pane-actions">
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('已保存机内摄像头照片')">保存照片</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('刷新摄像头探测')">刷新</button>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="关闭面板" onclick="toggleSidePane(null)">✕</button>
+                    </div>
+                  </div>
+                  <div class="gcode-quickbar" style="justify-content:space-between">
+                    <span style="font-size:12px;font-weight:600">主喷头摄像头 · 15 FPS</span>
+                    <div class="pc-toolbar-group">
+                      <div class="pc-seg">
+                        <button type="button" class="pc-seg-btn" aria-pressed="true" onclick="toggleSeg(this)">实时流</button>
+                        <button type="button" class="pc-seg-btn" aria-pressed="false" onclick="toggleSeg(this)">定时抓拍</button>
+                      </div>
+                      <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" aria-pressed="false" onclick="togglePressed(this, '暂停画面')">暂停</button>
+                    </div>
+                  </div>
+                  <div class="cam-mock">
+                    <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                      <polygon points="23 7 16 12 23 17 23 7" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+                    </svg>
+                    <span>与 G-code / SSH 终端保持完全一致的 38px 头部与蓝色激活态</span>
+                  </div>
+                </aside>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==========================================================
+               VIEW 4: DEVICES TABLE VIEW (No 3 disabled (0) buttons!)
+               ========================================================== -->
+          <section class="view-panel" id="view-devices">
+            <div class="page-toolbar anno-ring">
+              <div class="page-toolbar-left">
+                <h2 style="margin:0;font-size:17px">设备与日志管理</h2>
+                <span style="font-size:12px;color:var(--pc-muted)">显示 3 台，共 6 台</span>
+                <span class="callout">未勾选时不再堆 3 个灰掉的 (0) 批量按钮，右上角仅留「升级记录」</span>
+              </div>
+              <div class="page-toolbar-right">
+                <button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" onclick="showToast('打开固件升级历史记录')">升级记录</button>
+              </div>
+            </div>
+
+            <div class="page-toolbar">
+              <div class="page-toolbar-left">
+                <input type="search" class="pc-input" placeholder="搜索名称 / IP / 版本号..." style="width:220px" />
+                <select class="pc-select" aria-label="状态筛选">
+                  <option>全部状态</option>
+                  <option>实时画面中</option>
+                  <option>待处理异常</option>
+                  <option>离线设备</option>
+                </select>
+                <select class="pc-select" aria-label="固件版本筛选">
+                  <option>全部版本 (6)</option>
+                  <option>v2.4.1 (4)</option>
+                  <option>v2.4.0 (2)</option>
+                </select>
+                <span class="callout">分组由左侧栏统一控制，不再重复放下拉框</span>
+              </div>
+            </div>
+
+            <!-- Same Unified Contextual Batch Bar as Overview -->
+            <div class="batch-bar" id="devices-batch-bar">
+              <div class="batch-bar-left">
+                <span class="batch-count">已选 <span id="devices-sel-count">0</span> 台设备</span>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-primary" onclick="showToast('打开批量固件升级向导')">批量升级固件</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('批量移动分组')">移动分组</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('批量重命名')">批量重命名</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-secondary" onclick="showToast('重连已选在线设备')">重连在线</button>
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-danger-soft" onclick="showToast('断开已选预览')">断开预览</button>
+              </div>
+              <div class="batch-bar-right">
+                <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="clearDevicesSelection()">取消选择</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="pc-table">
+                <thead>
+                  <tr>
+                    <th style="width:36px"><input type="checkbox" id="devices-check-all" class="card-check" onchange="toggleAllDevicesRows(this.checked)" /></th>
+                    <th>设备与地址</th>
+                    <th>分组与状态</th>
+                    <th>固件版本</th>
+                    <th>AI 权限</th>
+                    <th style="width:180px">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><input type="checkbox" class="card-check dev-row-check" onchange="syncDevicesSelection()" /></td>
+                    <td>
+                      <div style="font-weight:600">东区-01号机</div>
+                      <div class="mono" style="font-size:11px;color:var(--pc-muted)">pi@192.168.10.101:22</div>
+                    </td>
+                    <td>
+                      <span class="pc-status-pill" style="margin-right:4px">东区产线</span>
+                      <span class="pc-status-pill green"><span class="dot"></span>实时画面</span>
+                    </td>
+                    <td class="mono">v2.4.1</td>
+                    <td><span class="pc-status-pill info">只读</span></td>
+                    <td>
+                      <div class="pc-toolbar-group">
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-soft" onclick="switchView('control')">控制</button>
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('打开 东区-01号机 日志抽屉')">日志</button>
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" popovertarget="card-more-menu" aria-label="更多操作">⋮</button>
+                      </div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="card-check dev-row-check" onchange="syncDevicesSelection()" /></td>
+                    <td>
+                      <div style="font-weight:600">东区-02号机</div>
+                      <div class="mono" style="font-size:11px;color:var(--pc-muted)">pi@192.168.10.102:22</div>
+                    </td>
+                    <td>
+                      <span class="pc-status-pill" style="margin-right:4px">东区产线</span>
+                      <span class="pc-status-pill amber"><span class="dot"></span>AI 控制中</span>
+                    </td>
+                    <td class="mono">v2.4.1</td>
+                    <td><span class="pc-status-pill amber">交互</span></td>
+                    <td>
+                      <div class="pc-toolbar-group">
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-soft" onclick="switchView('control'); setLeaseMode('ai')">控制</button>
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('打开 东区-02号机 日志抽屉')">日志</button>
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" popovertarget="card-more-menu" aria-label="更多操作">⋮</button>
+                      </div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="card-check dev-row-check" onchange="syncDevicesSelection()" /></td>
+                    <td>
+                      <div style="font-weight:600">研发-01号机</div>
+                      <div class="mono" style="font-size:11px;color:var(--pc-muted)">pi@192.168.10.145:22</div>
+                    </td>
+                    <td>
+                      <span class="pc-status-pill" style="margin-right:4px">研发测试</span>
+                      <span class="pc-status-pill amber"><span class="dot"></span>缺少 x11vnc</span>
+                    </td>
+                    <td class="mono">v2.4.0</td>
+                    <td><span class="pc-status-pill">禁用</span></td>
+                    <td>
+                      <div class="pc-toolbar-group">
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-soft" onclick="switchView('control')">控制</button>
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost" onclick="showToast('打开 研发-01号机 日志抽屉')">日志</button>
+                        <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" popovertarget="card-more-menu" aria-label="更多操作">⋮</button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== NATIVE POPOVERS & DIALOGS ==================== -->
+
+  <!-- Merged Power & Ops Menu (Replaces separate "重启/服务" + "运维 ▾") -->
+  <div id="ops-power-menu" class="pc-menu" popover="auto" style="min-width:236px">
+    <div class="pc-menu-section">Klipper 与上位机</div>
+    <button type="button" class="pc-menu-item" onclick="closePop('ops-power-menu'); showToast('准备重启 Klipper 服务')">
+      <span>重启 Klipper</span><span class="mono" style="font-size:11px;color:var(--pc-muted)">RESTART</span>
+    </button>
+    <button type="button" class="pc-menu-item" onclick="closePop('ops-power-menu'); showToast('准备执行固件重启')">
+      <span>固件重启</span><span class="mono" style="font-size:11px;color:var(--pc-muted)">FIRMWARE</span>
+    </button>
+    <button type="button" class="pc-menu-item" onclick="closePop('ops-power-menu'); showToast('展开系统服务管理 (moonraker / crowsnest...)')">
+      <span>管理系统服务 (4)</span><span style="color:var(--pc-muted)">›</span>
+    </button>
+    <button type="button" class="pc-menu-item danger" onclick="closePop('ops-power-menu'); showToast('弹出上位机重启二次确认')">
+      <span>重启上位机</span>
+    </button>
+    <hr aria-hidden="true" />
+    <div class="pc-menu-section">远程画面与 SSH 通道</div>
+    <button type="button" class="pc-menu-item" onclick="closePop('ops-power-menu'); showToast('正在重新建立 VNC 画面通道')">
+      <span>重连画面通道</span>
+    </button>
+    <button type="button" class="pc-menu-item" onclick="closePop('ops-power-menu'); showToast('正在测试 SSH / VNC 连接')">
+      <span>诊断 SSH / VNC</span>
+    </button>
+    <button type="button" class="pc-menu-item" onclick="closePop('ops-power-menu'); showToast('正在重启远端 x11vnc 服务')">
+      <span>重启远端画面服务 (x11vnc)</span>
+    </button>
+    <button type="button" class="pc-menu-item" onclick="closePop('ops-power-menu'); showToast('触发安装 / 修复 x11vnc')">
+      <span>安装 / 修复 x11vnc</span>
+    </button>
+    <hr aria-hidden="true" />
+    <button type="button" class="pc-menu-item danger" onclick="closePop('ops-power-menu'); showToast('已断开本窗画面预览')">
+      <span>断开预览连接</span>
+    </button>
+  </div>
+
+  <!-- VNC Quality Popover -->
+  <div id="vnc-quality-popover" class="pc-menu" popover="auto" style="width:236px;padding:10px 12px">
+    <div style="font-size:12px;font-weight:600;margin-bottom:8px">VNC 画面质量</div>
+    <div class="pc-seg" style="width:100%;margin-bottom:10px" role="group" aria-label="画质预设">
+      <button type="button" class="pc-seg-btn" style="flex:1" aria-pressed="false" onclick="setQuality(2, this)">极速</button>
+      <button type="button" class="pc-seg-btn" style="flex:1" aria-pressed="true" onclick="setQuality(4, this)">均衡</button>
+      <button type="button" class="pc-seg-btn" style="flex:1" aria-pressed="false" onclick="setQuality(7, this)">高清</button>
+    </div>
+    <label style="display:block;font-size:12px;color:var(--pc-muted)">
+      画质等级 (0-9)
+      <input type="range" min="0" max="9" value="4" id="quality-slider" style="width:100%;margin-top:4px;accent-color:var(--pc-primary)" oninput="document.getElementById('quality-val').textContent=this.value" />
+    </label>
+  </div>
+
+  <!-- Card / Row More Menu -->
+  <div id="card-more-menu" class="pc-menu" popover="auto">
+    <button type="button" class="pc-menu-item" onclick="closePop('card-more-menu'); showToast('打开日志导出面板')">日志导出中心</button>
+    <button type="button" class="pc-menu-item" onclick="closePop('card-more-menu'); showToast('断开预览流')">断开预览流</button>
+    <hr aria-hidden="true" />
+    <button type="button" class="pc-menu-item" onclick="closePop('card-more-menu'); showToast('移动设备分组')">移动分组</button>
+    <button type="button" class="pc-menu-item" onclick="closePop('card-more-menu'); showToast('编辑设备信息与名称')">编辑 / 重命名设备</button>
+    <hr aria-hidden="true" />
+    <button type="button" class="pc-menu-item danger" onclick="closePop('card-more-menu'); showToast('弹出删除设备确认弹窗')">删除设备</button>
+  </div>
+
+  <!-- Estop Confirmation Dialog (Consistent md 34px Footer Buttons) -->
+  <dialog id="estop-dialog" class="pc-dialog">
+    <div class="dialog-head">
+      <span>确认触发紧急停机 (M112)</span>
+      <button type="button" class="pc-btn pc-btn-xs pc-btn-ghost pc-btn-icon" aria-label="关闭" onclick="this.closest('dialog').close()">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div style="margin-bottom:8px">目标设备：<strong class="mono">东区-01号机 (192.168.10.101)</strong></div>
+      <div style="padding:8px 10px;border-radius:6px;background:var(--pc-red-soft);border:1px solid var(--pc-red-border);color:var(--pc-red);font-size:12px;font-weight:600;margin-bottom:10px">
+        当前设备正在打印 bracket_cf_v3.gcode (64%)，急停将立即中断打印且无法恢复！
+      </div>
+      急停会立即切断所有电机与加热器并使 Klipper 进入 Shutdown 状态。
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="pc-btn pc-btn-md pc-btn-secondary" onclick="this.closest('dialog').close()">取消</button>
+      <button type="button" class="pc-btn pc-btn-md pc-btn-danger" onclick="this.closest('dialog').close(); showToast('已发送紧急停机指令 (M112)')">确认急停 (M112)</button>
+    </div>
+  </dialog>
+
+  <div id="toast-status" class="toast-status" role="status" aria-live="polite"></div>
+
+  <script>
+    const toastEl = document.getElementById('toast-status');
+    let toastTimer = null;
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+    }
+
+    /* Switch Preview Views */
+    function switchView(viewId) {
+      document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+      const target = document.getElementById('view-' + viewId);
+      if (target) target.classList.add('active');
+
+      document.querySelectorAll('[data-preview-view]').forEach(b => {
+        b.setAttribute('aria-pressed', String(b.dataset.previewView === viewId));
+      });
+      document.querySelectorAll('[data-nav]').forEach(n => {
+        n.classList.toggle('active', n.dataset.nav === viewId);
+      });
+      document.getElementById('app-main').classList.toggle('control-mode', viewId === 'control');
+    }
+
+    document.querySelectorAll('[data-preview-view]').forEach(btn => {
+      btn.addEventListener('click', () => switchView(btn.dataset.previewView));
+    });
+
+    /* Theme Toggle */
+    function toggleTheme() {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      document.getElementById('toggle-theme-btn').textContent = next === 'dark' ? '切换浅色主题' : '切换深色主题';
+      document.getElementById('sidebar-theme-label').textContent = next === 'dark' ? '深色' : '浅色';
+    }
+    document.getElementById('toggle-theme-btn').addEventListener('click', toggleTheme);
+
+    /* Annotations Toggle */
+    document.getElementById('toggle-anno-btn').addEventListener('click', function () {
+      const on = document.body.classList.toggle('show-annotations');
+      this.setAttribute('aria-pressed', String(on));
+    });
+
+    /* Sidebar Toggle */
+    function toggleSidebar() {
+      const sb = document.getElementById('app-sidebar');
+      sb.style.display = sb.style.display === 'none' ? 'flex' : 'none';
+    }
+
+    function selectGroup(el, name) {
+      document.querySelectorAll('.pc-group-item').forEach(i => i.classList.remove('active'));
+      el.classList.add('active');
+      showToast('已按分组筛选：' + name);
+    }
+
+    function toggleSeg(btn) {
+      const group = btn.parentElement;
+      group.querySelectorAll('.pc-seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    }
+
+    function togglePressed(btn, label) {
+      const next = btn.getAttribute('aria-pressed') !== 'true';
+      btn.setAttribute('aria-pressed', String(next));
+      showToast(label + (next ? '：已开启' : '：已关闭'));
+    }
+
+    /* Overview Grid Density & Contextual Batch */
+    function setGridCols(cols, btn) {
+      toggleSeg(btn);
+      const grid = document.getElementById('overview-grid');
+      grid.className = 'device-grid cols-' + cols;
+      showToast(`已切换为 ${cols} 列视图（卡片头部按钮位置保持不变）`);
+    }
+
+    function syncOverviewSelection() {
+      const cards = [...document.querySelectorAll('#overview-grid .printer-card')];
+      let count = 0;
+      cards.forEach(c => {
+        const checked = c.querySelector('.card-check').checked;
+        c.classList.toggle('selected', checked);
+        if (checked) count++;
+      });
+      document.getElementById('overview-sel-count').textContent = count;
+      document.getElementById('overview-batch-bar').classList.toggle('visible', count > 0);
+    }
+
+    function toggleSelectAllOverview() {
+      const checks = [...document.querySelectorAll('#overview-grid .card-check')];
+      const allOn = checks.every(c => c.checked);
+      checks.forEach(c => (c.checked = !allOn));
+      syncOverviewSelection();
+    }
+
+    function clearOverviewSelection() {
+      document.querySelectorAll('#overview-grid .card-check').forEach(c => (c.checked = false));
+      syncOverviewSelection();
+    }
+
+    /* Devices Table Contextual Batch */
+    function syncDevicesSelection() {
+      const checks = [...document.querySelectorAll('.dev-row-check')];
+      let count = 0;
+      checks.forEach(c => {
+        c.closest('tr').classList.toggle('selected', c.checked);
+        if (c.checked) count++;
+      });
+      document.getElementById('devices-sel-count').textContent = count;
+      document.getElementById('devices-batch-bar').classList.toggle('visible', count > 0);
+      document.getElementById('devices-check-all').checked = count > 0 && count === checks.length;
+    }
+
+    function toggleAllDevicesRows(checked) {
+      document.querySelectorAll('.dev-row-check').forEach(c => (c.checked = checked));
+      syncDevicesSelection();
+    }
+
+    function clearDevicesSelection() {
+      toggleAllDevicesRows(false);
+    }
+
+    /* ControlView: Lease Mode Simulation */
+    function setLeaseMode(mode) {
+      const pill = document.getElementById('lease-status-pill');
+      const slot = document.getElementById('lease-action-slot');
+      if (mode === 'mine') {
+        pill.className = 'pc-status-pill green';
+        pill.innerHTML = '<span class="dot"></span>你正在控制';
+        slot.innerHTML = '<button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" onclick="setLeaseMode(\'readonly\')">切回只读</button>';
+        showToast('已获取屏幕控制权');
+      } else if (mode === 'ai') {
+        pill.className = 'pc-status-pill amber';
+        pill.innerHTML = '<span class="dot"></span>AI 控制中 (MCP-01)';
+        slot.innerHTML =
+          '<button type="button" class="pc-btn pc-btn-sm pc-btn-secondary" onclick="setLeaseMode(\'readonly\')">停止 AI</button>' +
+          '<button type="button" class="pc-btn pc-btn-sm pc-btn-danger-soft" onclick="setLeaseMode(\'mine\')">人工接管</button>';
+        showToast('当前处于 AI 控制状态');
+      } else {
+        pill.className = 'pc-status-pill';
+        pill.innerHTML = '<span class="dot"></span>只读观察';
+        slot.innerHTML = '<button type="button" class="pc-btn pc-btn-sm pc-btn-primary" onclick="setLeaseMode(\'mine\')">申请控制</button>';
+        showToast('已切回只读观察模式');
+      }
+    }
+
+    /* ControlView: Side Pane Single-Source Switcher */
+    let activePane = 'gcode';
+    function toggleSidePane(mode) {
+      activePane = activePane === mode ? null : mode;
+      ['gcode', 'terminal', 'camera'].forEach(id => {
+        document.getElementById('pane-' + id).classList.toggle('hidden', activePane !== id);
+      });
+      document.querySelectorAll('[data-pane-btn]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.paneBtn === activePane));
+      });
+    }
+
+    function toggleMacroDrawer() {
+      const drawer = document.getElementById('macro-drawer');
+      const btn = document.getElementById('macro-drawer-toggle');
+      const open = drawer.classList.toggle('hidden') === false;
+      btn.setAttribute('aria-pressed', String(open));
+      btn.textContent = `宏与指令 (24) ${open ? '▴' : '▾'}`;
+    }
+
+    function sendMockGcode(cmd) {
+      const out = document.getElementById('gcode-output');
+      const now = new Date().toTimeString().slice(0, 8);
+      out.insertAdjacentHTML('beforeend', `<div style="color:#93c5fd">${now}  &gt; ${cmd}</div><div style="color:#34d399">${now}  ok</div>`);
+      out.scrollTop = out.scrollHeight;
+      showToast('已下发指令：' + cmd);
+    }
+
+    function sendInputGcode() {
+      const input = document.getElementById('gcode-input');
+      const val = input.value.trim();
+      if (!val) return;
+      sendMockGcode(val);
+      input.value = '';
+    }
+
+    function setQuality(val, btn) {
+      toggleSeg(btn);
+      document.getElementById('quality-val').textContent = val;
+      document.getElementById('quality-slider').value = val;
+    }
+
+    function openEstopDialog() {
+      document.getElementById('estop-dialog').showModal();
+    }
+
+    function closePop(id) {
+      const el = document.getElementById(id);
+      if (el && el.matches(':popover-open')) el.hidePopover();
+    }
+
+    /* Anchor Positioning Fallback for Browsers without CSS position-area */
+    if (!CSS.supports('position-area', 'block-end')) {
+      let lastTrigger = null;
+      document.addEventListener('click', (e) => {
+        const t = e.target.closest('[popovertarget]');
+        if (t) lastTrigger = t;
+      }, true);
+      document.querySelectorAll('[popover].pc-menu').forEach(menu => {
+        menu.addEventListener('toggle', ({ newState }) => {
+          if (newState !== 'open' || !lastTrigger) return;
+          const r = lastTrigger.getBoundingClientRect();
+          const m = menu.getBoundingClientRect();
+          const top = r.bottom + 6 + m.height <= innerHeight ? r.bottom + 6 : Math.max(8, r.top - m.height - 6);
+          const left = Math.max(8, Math.min(r.right - m.width, innerWidth - m.width - 8));
+          menu.style.top = top + 'px';
+          menu.style.left = left + 'px';
+        });
+      });
+    }
+  </script>
+</body>
+</html>
